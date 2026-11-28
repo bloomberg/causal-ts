@@ -152,7 +152,8 @@ class Cedar:
     n_permutations : int
         Permutations for lag significance (only for circular_shift/permutation).
     normalize : str or None
-        Data normalization: ``"minmax"``, ``"zscore"``, or ``None``.
+        Data normalization: ``"minmax"``, ``"zscore"``, or ``None`` (``False`` is
+        accepted as ``None``).
     filter_children : bool
         Filter potential children using asymmetric dcor.
     direction_threshold : float
@@ -235,6 +236,8 @@ class Cedar:
         _IMPUTE_CHOICES = {None, "pairwise_complete", "var_em"}
         if impute not in _IMPUTE_CHOICES:
             raise ValueError(f"impute must be one of {_IMPUTE_CHOICES}, got {impute!r}")
+        if normalize is False:  # bool spelling used elsewhere in causalts; same as None
+            normalize = None
         for name, value, choices in (
             ("lag_pvalue_method", lag_pvalue_method, _LAG_PVALUE_METHODS),
             ("normalize", normalize, _NORMALIZE_CHOICES),

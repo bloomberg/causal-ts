@@ -59,6 +59,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `Cedar` and `run_cedar` raise `ValueError` for an unknown `lag_pvalue_method`,
+  `normalize`, `multi_lag_keep`, `direction_method` or `target_var` (not a column of
+  `df`), instead of silently changing the method or failing later; `compute_lag_pvalues`
+  raises on an unknown `method` instead of running the permutation test (#206).
 * `detect_confounded_clusters` (and so `check_tetrads`) tested the same tetrad
   twice and never tested `s02*s13 - s03*s12`, so a quartet could be reported as
   vanishing when that tetrad was significant, and the result depended on column

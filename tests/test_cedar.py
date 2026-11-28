@@ -431,10 +431,6 @@ def test_autoreg_self_loops_have_no_pvalue(ar_df, ci_test):
             assert e["pvalue"] is not None and e["pvalue"] < 0.05
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
-
-
 @pytest.mark.parametrize(
     ("kw", "name"),
     [
@@ -459,6 +455,7 @@ def test_run_cedar_rejects_unknown_option(small_df, ci_test, kw, name):
         {"normalize": "minmax"},
         {"normalize": "zscore"},
         {"normalize": None},
+        {"normalize": False},
         {"multi_lag_keep": "first"},
         {"multi_lag_keep": "all"},
         {"direction_method": "dcor", "filter_children": True},
@@ -475,3 +472,7 @@ def test_compute_lag_pvalues_rejects_unknown_method(small_df):
     importance = compute_lag_importance(data, max_lag=2)
     with pytest.raises(ValueError, match="circular-shift"):
         compute_lag_pvalues(data, importance, max_lag=2, method="circular-shift")
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])
