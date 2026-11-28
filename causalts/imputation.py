@@ -28,6 +28,73 @@ def var_em_impute(
 
     Uses the multivariate temporal structure symmetrically (no causal direction assumed).
     Non-NaN positions are always restored exactly after each EM step.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Time series of shape ``(T, K)``: one row per time step, one numeric column
+        per variable. ``NaN`` marks a missing value.
+    p : int, default 1
+        Lag order of the VAR model. Exactly ``p`` lags are fitted; no
+        information criterion is used to choose the order.
+    max_iter : int, default 50
+        Maximum number of EM iterations.
+    tol : float, default 1e-4
+        Convergence threshold. Iteration stops when the largest absolute change
+        in any imputed cell between two iterations is below ``tol``.
+    verbose : bool, default False
+        If True, print the largest change (``delta``) after each iteration.
+
+    Returns
+    -------
+    pandas.DataFrame
+        A new frame with the same index and columns as ``df``, with the missing
+        cells filled in. Observed cells keep their original values. ``df`` is
+        not modified. If ``df`` has no missing values, a copy of it is returned.
+
+    Warns
+    -----
+    UserWarning
+        If ``T - p < 2 * K`` (too few rows to fit the VAR). The function then
+        returns the column-mean fill without fitting a model.
+    UserWarning
+        If the VAR fit hits a singular matrix. Iteration stops early and the
+        values from the last completed iteration are returned (the column-mean
+        fill if the first fit fails).
+
+    Notes
+    -----
+    Missing values start as the column means of the observed values. Each
+    iteration fits a VAR(``p``) with a constant term (statsmodels) to the
+    filled frame and replaces every missing cell with its fitted value.
+    Observed cells are never changed.
+
+    The first ``p`` rows have no fitted value, because the model needs ``p``
+    earlier rows. Missing cells in those rows keep the column-mean fill.
+
+    Reaching ``max_iter`` without convergence does not raise a warning; use
+    ``verbose=True`` to see whether ``delta`` fell below ``tol``.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import pandas as pd
+    >>> from causalts.imputation import var_em_impute
+    >>> rng = np.random.default_rng(0)
+    >>> x = np.zeros((60, 2))
+    >>> for t in range(1, 60):
+    ...     x[t] = 0.5 * x[t - 1] + rng.standard_normal(2)
+    >>> df = pd.DataFrame(x, columns=["a", "b"])
+    >>> df.iloc[[10, 25, 40], 0] = np.nan
+    >>> df.iloc[[15, 30], 1] = np.nan
+    >>> filled = var_em_impute(df, p=1)
+    >>> bool(filled.isna().any().any())
+    False
+
+    Observed cells are unchanged:
+
+    >>> filled.mask(df.isna()).equals(df)
+    True
     """
     nan_mask = df.isna()
     if not nan_mask.any().any():
