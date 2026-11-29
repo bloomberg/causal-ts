@@ -66,6 +66,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `run_cdnots`, `run_cdnots_plus`, `run_cedar` and `run_baseline`: those columns
   are read as `float64` with `pd.NA` as `NaN`, and a low-cardinality `Int64`
   column is detected as discrete like an `int64` one.
+* `Cedar` and `run_cedar` raise `ValueError` for an unknown `lag_pvalue_method`,
+  `normalize`, `multi_lag_keep`, `direction_method` or `target_var` (not a column of
+  `df`), instead of silently changing the method or failing later; `compute_lag_pvalues`
+  raises on an unknown `method` instead of running the permutation test (#206).
 * `CausalResult.plot()`, `CdnotsResult.plot()`, `TigramiteResult.plot()`,
   `StabilitySelector.plot_stability_path()`, and `plot_graph(..., target_node=...)`
   now accept `pandas.Index` and NumPy arrays for `var_names` (such as
