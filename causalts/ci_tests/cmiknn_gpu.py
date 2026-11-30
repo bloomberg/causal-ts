@@ -89,7 +89,7 @@ class CMIknnGPU(CIT_Base):
             f"cmiknn_gpu-k{self.k}-sn{self.shuffle_neighbors}-ss{self.sig_samples}"
             f"-{self.transform}-es{self.early_stop}-q{self.target_quantile}"
             f"-bl{self.sig_blocklength}-seed{self._base_seed}-ms{self._min_samples}"
-            f"{self._oi_tag}"
+            f"{self._oi_tag}-c1"  # c1: a constant X or Y gives p = 1; older entries differ
         )
         cached = self.pvalue_cache.get((cache_key, param_hash))
         if cached is not None:

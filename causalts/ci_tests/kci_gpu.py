@@ -405,6 +405,7 @@ class KCIGPU(CIT_Base):
             f"-u{ui['width_x']}-{ui['width_y']}"
             f"-c{ci['width_xz']}-{ci['width_y']}-{ci['width_z']}"
             f"-lam{self.lamda}-th{self.thresh}-ms{self._min_samples}{self._oi_tag}"
+            "-c1"  # c1: a constant X or Y gives p = 1; older entries differ
         )
         if self.approx in ("perm", "bootstrap"):
             # Only these nulls draw random numbers; analytic p-values stay
