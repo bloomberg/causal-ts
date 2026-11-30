@@ -61,6 +61,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `kci`, `cmiknn`, `cmiknn-gpu` and `cmiknn-mixed-gpu` return `p = 1` (statistic 0)
+  when a tested variable is constant on the rows used, including after NaN rows are
+  dropped. `kci` raised `RuntimeError` for it when conditioning, and the k-NN tests
+  returned a seed-dependent p-value, sometimes 0. A constant conditioning column, or
+  one constant component of a multivariate X or Y, still runs the full test.
 * Frames with pandas nullable numeric columns (`Float64`, `Int64`, `UInt32`, ...,
   with `pd.NA` for missing values) no longer crash `inspect_df`, `discover_df`,
   `run_cdnots`, `run_cdnots_plus`, `run_cedar` and `run_baseline`: those columns
