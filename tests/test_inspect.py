@@ -467,6 +467,15 @@ def test_diagnostics_cover_observed_block_with_c_names():
     }
 
 
+def test_empty_c_names_on_a_graph_without_c_rows():
+    from causalts.inspection import diagnostics_from_graph, edges_from_graph
+
+    g = _repro_graph()[:2, :2]
+    d = diagnostics_from_graph(g, ["A", "C2"], c_names=[])
+    assert d["n_edges"] == 1 and d["nonstationary_vars"] == []
+    assert [e["source"] for e in edges_from_graph(g, ["A", "C2"], c_names=[])] == ["A"]
+
+
 def test_c_only_links_give_empty_diagnostics():
     from causalts.inspection import diagnostics_from_graph, edges_from_graph
 

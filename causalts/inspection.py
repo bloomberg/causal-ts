@@ -175,9 +175,12 @@ def diagnostics_from_graph(graph, var_names, saturated_frac=0.5, *, c_names=None
     nonstationary = None
     if c_names is not None:
         n_obs = min(len(var_names), g.shape[0])
-        c_to_x = np.moveaxis(g[n_obs:, :n_obs], 1, 0).reshape(n_obs, -1)
-        x_to_c = g[:n_obs, n_obs:].reshape(n_obs, -1)
-        linked = (c_to_x != 0).any(axis=1) | (x_to_c != 0).any(axis=1)
+        # `any` over a zero-length axis is False, so a graph with no C rows works.
+        c_axes = tuple(a for a in range(g.ndim) if a != 1)
+        x_axes = tuple(range(1, g.ndim))
+        linked = (g[n_obs:, :n_obs] != 0).any(axis=c_axes) | (
+            g[:n_obs, n_obs:] != 0
+        ).any(axis=x_axes)
         nonstationary = [str(var_names[k]) for k in np.flatnonzero(linked)]
         g = g[:n_obs, :n_obs]
     d = g.shape[0]
