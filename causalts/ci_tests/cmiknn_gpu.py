@@ -4,7 +4,7 @@
 import numpy as np
 import torch
 
-from .cit_test import CIT_Base
+from .cit_test import CIT_Base, is_constant
 
 
 class CMIknnGPU(CIT_Base):
@@ -89,7 +89,7 @@ class CMIknnGPU(CIT_Base):
             f"cmiknn_gpu-k{self.k}-sn{self.shuffle_neighbors}-ss{self.sig_samples}"
             f"-{self.transform}-es{self.early_stop}-q{self.target_quantile}"
             f"-bl{self.sig_blocklength}-seed{self._base_seed}-ms{self._min_samples}"
-            f"{self._oi_tag}"
+            f"{self._oi_tag}-c1"  # c1: a constant X or Y gives p = 1; older entries differ
         )
         cached = self.pvalue_cache.get((cache_key, param_hash))
         if cached is not None:
@@ -122,6 +122,9 @@ class CMIknnGPU(CIT_Base):
             y = y.reshape(-1, 1)
         if z is not None and z.ndim == 1:
             z = z.reshape(-1, 1)
+        if is_constant(x) or is_constant(y):
+            self.pvalue_cache[(cache_key, param_hash)] = [1.0, 0.0]
+            return 1.0, 0.0
 
         if z is not None:
             array = np.hstack([x, y, z]).T  # (dim, T)
