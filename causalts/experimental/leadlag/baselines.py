@@ -25,7 +25,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.stats import chi2
 
-from .core import _as_1d, _prepare, _unit
+from .core import _as_1d, _prepare, _unit, _warmup
 
 __all__ = [
     "DistributedLagResult",
@@ -504,8 +504,9 @@ def sticky_hmm_lags(
     target-history terms.
 
     The series are prewhitened with one common filter and standardized (as in
-    :func:`causalts.experimental.leadlag.lag_instability`). Time points before ``max_lag`` have no full lag
-    set and are not modelled (NaN posterior, path ``-2``).
+    :func:`causalts.experimental.leadlag.lag_instability`). Time points before ``max_lag`` (plus the two
+    start-up samples of the prewhitening filter) have no full lag set and are not
+    modelled (NaN posterior, path ``-2``).
 
     ``n_starts`` EM runs (the first from the per-lag least-squares gains, the others
     from randomly scaled gains) are made and the one with the highest likelihood is
@@ -525,7 +526,7 @@ def sticky_hmm_lags(
     lags = np.arange(min_lag, max_lag + 1)
     k = len(lags)
     s = k + int(null_state)
-    warm = max_lag
+    warm = max_lag + _warmup(prewhiten, "pearson")  # filter start-up rows are not data
     y = e[warm:]
     x = np.column_stack([c[warm - lag : n - lag] for lag in lags])
     gain_ls = (x * y[:, None]).sum(axis=0) / np.maximum((x**2).sum(axis=0), 1e-12)

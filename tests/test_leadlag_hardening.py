@@ -276,3 +276,15 @@ def test_alias_scan_stays_inside_a_short_filtered_series():
     res = SimpleNamespace(cg_tig=g, var_names=["x", "y"], c_node_names=[], _df=df)
     row = lead_lag_profile(res, max_lag=78, window=79).table.iloc[0]
     assert row["graph_lags"] == [1]
+
+
+def test_short_cross_fit_folds_keep_scored_training_samples():
+    from causalts.experimental.leadlag.core import blocked_lag_selection
+
+    rng = np.random.default_rng(11)
+    n = 100
+    x = rng.normal(size=n)
+    y = 0.01 * rng.normal(size=n)
+    y[3:] += x[:-3]
+    chosen, _ = blocked_lag_selection(x, y, max_lag=20, window=20)
+    assert chosen == [3, 3]

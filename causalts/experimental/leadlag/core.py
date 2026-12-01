@@ -1278,7 +1278,10 @@ def blocked_lag_selection(
             f"each of the {n_folds} folds has {size} samples, too few for "
             f"max_lag={max_lag} and window={win}; use fewer folds or a smaller window"
         )
-    need = max(win, max_lag + 1, 20 if prewhiten else 0)  # shortest usable span
+    # shortest usable span: the filter start-up and the largest lag come before the
+    # first scored sample, and a full window (or 20 samples to fit the filter) after it
+    warm = _warmup(prewhiten, evidence)
+    need = warm + max_lag + max(win, 20 if prewhiten else 1)
     if purge is None:  # as much as fits: a short series trades purge for training data
         gap = min(max_lag + win // 2, max(size - need, 0))
     else:

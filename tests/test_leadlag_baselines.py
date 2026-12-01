@@ -368,3 +368,17 @@ def test_partial_evidence_is_zero_for_a_constant_effect():
         cause, np.zeros(400), 6, window=40, n_folds=2, evidence="partial", degree=2
     )
     assert scores.max() < 1e-6
+
+
+def test_hmm_skips_the_prewhitening_start_up_rows():
+    from causalts.experimental.leadlag import sticky_hmm_lags
+
+    rng = np.random.default_rng(10)
+    x = rng.normal(size=60)
+    y = 0.1 * rng.normal(size=60)
+    y[3:] += x[:-3]
+    on = sticky_hmm_lags(x, y, max_lag=8)
+    off = sticky_hmm_lags(x, y, max_lag=8, prewhiten=False)
+    assert on.warmup == 10 and off.warmup == 8
+    assert np.isnan(on.posterior[:10]).all() and np.isfinite(on.posterior[10:]).all()
+    assert (on.viterbi_path[:10] == -2).all()
