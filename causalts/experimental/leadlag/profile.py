@@ -377,9 +377,19 @@ def _data_columns(result, df: pd.DataFrame) -> tuple[list[str], np.ndarray]:
 
 def _edge_labels(names: list[str]) -> list[str]:
     """Names that identify each variable: a repeated name gets its position,
-    ``"a[0]"``, ``"a[1]"``, so edges from different columns keep separate keys."""
+    ``"a[0]"``, ``"a[1]"``, so edges from different columns keep separate keys. A
+    generated label that is already taken gets a ``'`` until it is unique."""
     seen = pd.Series(names).duplicated(keep=False).to_numpy()
-    return [f"{nm}[{k}]" if dup else nm for k, (nm, dup) in enumerate(zip(names, seen))]
+    taken = {nm for nm, dup in zip(names, seen) if not dup}
+    labels = []
+    for k, (nm, dup) in enumerate(zip(names, seen)):
+        if dup:
+            nm = f"{nm}[{k}]"
+            while nm in taken:
+                nm += "'"
+            taken.add(nm)
+        labels.append(nm)
+    return labels
 
 
 def _lag_values(result, graph: np.ndarray) -> np.ndarray:
@@ -632,7 +642,7 @@ def lead_lag_profile(
         raise ValueError(f"prewhiten must be True, False or 'auto', got {prewhiten!r}")
     if not np.isfinite(step) or step <= 0:
         raise ValueError(f"step must be a finite positive number, got {step!r}")
-    win = _default_window(x.shape[0], ml) if window is None else window
+    win = _default_window(x.shape[0], ml, evidence) if window is None else window
     if ml >= x.shape[0]:
         raise ValueError(f"max_lag={ml} must be smaller than the series length")
 

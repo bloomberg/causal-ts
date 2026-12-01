@@ -651,16 +651,29 @@ def plot_lag_probability(
     else:
         fig = ax.figure
     xs = np.arange(prob.shape[0]) if index is None else np.arange(len(x))
-    step = (lags[-1] - lags[0]) / max(len(lags) - 1, 1) or 1.0
-    mesh = ax.imshow(
-        prob.T,
-        aspect="auto",
-        origin="lower",
-        extent=(xs[0], xs[-1], lags[0] - step / 2, lags[-1] + step / 2),
-        cmap="Blues",
-        vmin=0.0,
-        vmax=vmax,
-    )
+    gaps = np.diff(lags)
+    if np.any(gaps <= 0):
+        raise ValueError("lags must be strictly increasing")
+    if gaps.size == 0 or np.allclose(gaps, gaps[0]):
+        step = gaps[0] if gaps.size else 1.0
+        mesh = ax.imshow(
+            prob.T,
+            aspect="auto",
+            origin="lower",
+            extent=(xs[0], xs[-1], lags[0] - step / 2, lags[-1] + step / 2),
+            cmap="Blues",
+            vmin=0.0,
+            vmax=vmax,
+        )
+    else:  # uneven lags: each row spans halfway to its neighbours
+        mid = (lags[:-1] + lags[1:]) / 2
+        y_edges = np.concatenate(
+            [[lags[0] - gaps[0] / 2], mid, [lags[-1] + gaps[-1] / 2]]
+        )
+        x_edges = np.linspace(xs[0], xs[-1], prob.shape[0] + 1)
+        mesh = ax.pcolormesh(
+            x_edges, y_edges, prob.T, cmap="Blues", vmin=0.0, vmax=vmax
+        )
     if band is not None:
         lo, hi = (np.asarray(b, dtype=float) for b in band)
         ax.fill_between(

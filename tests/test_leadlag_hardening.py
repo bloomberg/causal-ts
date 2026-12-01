@@ -235,3 +235,30 @@ def test_cross_fitted_score_uses_the_huber_weights():
     off = lead_lag_profile(res, cross_fit=True, huber=False).table.iloc[0]
     assert on["cf_lag_score"] != pytest.approx(off["cf_lag_score"])
     assert on["cf_lag_score"] > off["cf_lag_score"]
+
+
+def test_generated_labels_do_not_collide_with_existing_names():
+    from causalts.experimental.leadlag.profile import _edge_labels
+
+    labels = _edge_labels(["a", "a", "a[1]", "y"])
+    assert labels == ["a[0]", "a[1]'", "a[1]", "y"]
+    assert len(set(labels)) == len(labels)
+
+
+@pytest.mark.parametrize("evidence", ["pearson", "partial", "auto", "poly"])
+def test_default_window_fits_the_evidence_model_on_short_series(evidence):
+    from causalts.experimental.leadlag import best_lag
+
+    rng = np.random.default_rng(8)
+    n = 80
+    x = rng.normal(size=n)
+    y = 0.5 * rng.normal(size=n)
+    y[1:] += x[:-1]
+    lag, _ = best_lag(x, y, max_lag=1, prewhiten=False, evidence=evidence)
+    assert lag == 1
+    df = pd.DataFrame({"x": x, "y": y})
+    g = np.zeros((2, 2, 2), dtype=int)
+    g[0, 1, 1] = 1
+    res = SimpleNamespace(cg_tig=g, var_names=["x", "y"], c_node_names=[], _df=df)
+    prof = lead_lag_profile(res, evidence=evidence, prewhiten=False)
+    assert prof.table.iloc[0]["best_predictive_lag"] == 1

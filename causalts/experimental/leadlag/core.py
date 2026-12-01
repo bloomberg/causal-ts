@@ -982,8 +982,13 @@ def switching_gain(
     return gain, int(lags[const.argmax()]), lags[path]
 
 
-def _default_window(n: int, max_lag: int) -> int:
-    return int(min(max(8 * max_lag, n // 10), n // 2))
+def _default_window(
+    n: int, max_lag: int, evidence: str = "pearson", degree: int = 3
+) -> int:
+    """``max(8 max_lag, n / 10)``, at least the evidence model's minimum window, and
+    at most ``n / 2``."""
+    need = _min_window(evidence, degree)
+    return int(min(max(8 * max_lag, n // 10, need), max(n // 2, need)))
 
 
 def best_lag(
@@ -999,7 +1004,9 @@ def best_lag(
 ) -> tuple[int, float]:
     """Best constant lag and its summed evidence (descriptive, not a test)."""
     c, e, coef = _prepare(cause, effect, prewhiten, evidence)
-    win = _default_window(len(c), max_lag) if window is None else window
+    win = (
+        _default_window(len(c), max_lag, evidence, degree) if window is None else window
+    )
     lags, ev = lag_evidence(
         c,
         e,
@@ -1112,7 +1119,7 @@ def lag_instability(
         # at least ~10 sign blocks, or the wild bootstrap has too few draws to vary
         poly_like = evidence in ("poly", "partial_poly", "auto")
         block = max(min(100 if poly_like else 50, n // 10), 5)
-    win = _default_window(n, max_lag) if window is None else window
+    win = _default_window(n, max_lag, evidence, degree) if window is None else window
     pen = 3.0 * np.log(n) if penalty is None else float(penalty)
     _check_lags(n, min_lag, max_lag, win)
     if block < 1 or n_boot < 0 or pen < 0:
@@ -1265,7 +1272,7 @@ def blocked_lag_selection(
         raise ValueError("n_folds must be >= 2")
     edges = np.linspace(0, n, n_folds + 1).astype(int)
     size = int(np.diff(edges).min())
-    win = _default_window(size, max_lag) if window is None else window
+    win = _default_window(size, max_lag, evidence, degree) if window is None else window
     if size - 2 * (win // 2) < 1 or size <= max_lag:
         raise ValueError(
             f"each of the {n_folds} folds has {size} samples, too few for "

@@ -99,6 +99,18 @@ def test_plot_lag_probability_draws_and_validates():
         plot_lag_probability(prob, [1, 2, 3])
 
 
+def test_plot_lag_probability_places_uneven_lags_at_their_values():
+    prob = np.zeros((20, 3))
+    prob[:, 1] = 1.0  # all weight on lag 2
+    fig, ax = plot_lag_probability(prob, [1, 2, 10])
+    assert not ax.images and len(ax.collections) == 1
+    mesh = ax.collections[0]
+    y_edges = np.unique(mesh.get_coordinates()[..., 1])
+    np.testing.assert_allclose(y_edges, [0.5, 1.5, 6.0, 14.0])
+    with pytest.raises(ValueError, match="strictly increasing"):
+        plot_lag_probability(prob, [3, 2, 1])
+
+
 def test_ring_layout_draws_one_attached_arrow_per_link():
     from matplotlib.patches import Polygon
 
