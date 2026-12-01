@@ -652,6 +652,8 @@ def plot_lag_probability(
     else:
         fig = ax.figure
     xs = np.arange(prob.shape[0]) if index is None else np.arange(len(x))
+    # column t spans [t, t + 1), like the step="post" paths drawn over it
+    x_edges = np.arange(prob.shape[0] + 1, dtype=float)
     gaps = np.diff(lags)
     if np.any(gaps <= 0):
         raise ValueError("lags must be strictly increasing")
@@ -661,7 +663,7 @@ def plot_lag_probability(
             prob.T,
             aspect="auto",
             origin="lower",
-            extent=(xs[0], xs[-1], lags[0] - step / 2, lags[-1] + step / 2),
+            extent=(x_edges[0], x_edges[-1], lags[0] - step / 2, lags[-1] + step / 2),
             cmap="Blues",
             vmin=0.0,
             vmax=vmax,
@@ -671,7 +673,6 @@ def plot_lag_probability(
         y_edges = np.concatenate(
             [[lags[0] - gaps[0] / 2], mid, [lags[-1] + gaps[-1] / 2]]
         )
-        x_edges = np.linspace(xs[0], xs[-1], prob.shape[0] + 1)
         mesh = ax.pcolormesh(
             x_edges, y_edges, prob.T, cmap="Blues", vmin=0.0, vmax=vmax
         )

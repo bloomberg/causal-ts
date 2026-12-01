@@ -395,3 +395,12 @@ def test_lag_plots_compose_in_a_constrained_layout_figure():
     plot_lag_path(np.full(50, 2.0), ax=axes[1])
     assert fig.get_layout_engine().__class__.__name__ == "ConstrainedLayoutEngine"
     plt.close(fig)
+
+
+def test_lag_probability_columns_line_up_with_post_steps():
+    fig, ax = plot_lag_probability(np.full((4, 2), 0.5), [1, 2])
+    assert ax.images[0].get_extent()[:2] == [0.0, 4.0]
+    fig, ax = plot_lag_probability(np.full((4, 3), 1 / 3), [1, 2, 5])
+    x_edges = np.unique(ax.collections[0].get_coordinates()[..., 0])
+    np.testing.assert_allclose(x_edges, [0, 1, 2, 3, 4])
+    plt.close("all")
