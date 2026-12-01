@@ -191,3 +191,47 @@ def test_huber_weights_include_own_lags_where_the_evidence_does():
     # pearson and a basis-filtered 'auto' have no own lags in their evidence
     wp = huber_weights(x, y, 2, 200, evidence="pearson")
     assert np.array_equal(wp, huber_weights(x, y, 2, 200, evidence="pearson", n_own=0))
+
+
+def test_repeated_labels_keep_one_surface_and_path_per_edge():
+    rng = np.random.default_rng(5)
+    n = 800
+    first, second = rng.normal(size=n), rng.normal(size=n)
+    target = 0.3 * rng.normal(size=n)
+    target[1:] += first[:-1]
+    target[3:] += second[:-3]
+    df = pd.DataFrame(np.column_stack([first, second, target]), columns=["a", "a", "c"])
+    g = np.zeros((3, 3, 4), dtype=int)
+    g[0, 2, 1] = g[1, 2, 3] = 1
+    res = SimpleNamespace(cg_tig=g, var_names=["a", "a", "c"], c_node_names=[], _df=df)
+    prof = lead_lag_profile(res)
+    assert list(prof.table["cause"]) == ["a[0]", "a[1]"]
+    assert (
+        set(prof.lag_surfaces) == set(prof.lag_paths) == {("a[0]", "c"), ("a[1]", "c")}
+    )
+    assert list(prof.table["best_predictive_lag"]) == [1, 3]
+
+
+def test_cross_fitted_score_uses_the_huber_weights():
+    from causalts.experimental.leadlag.core import blocked_lag_selection
+
+    rng = np.random.default_rng(6)
+    n = 1200
+    x = rng.normal(size=n)
+    y = 0.5 * rng.normal(size=n)
+    y[2:] += 0.6 * x[:-2]
+    y[rng.choice(n, 30, replace=False)] += 25.0  # spikes no lag explains
+    kw = dict(max_lag=4, window=150, penalized=True)
+    plain = blocked_lag_selection(x, y, **kw)
+    ones = blocked_lag_selection(x, y, sample_weight=np.ones(n), **kw)
+    np.testing.assert_allclose(plain[1], ones[1])
+    with pytest.raises(ValueError, match="one value per sample"):
+        blocked_lag_selection(x, y, sample_weight=np.ones(n - 1), **kw)
+    df = pd.DataFrame({"x": x, "y": y})
+    g = np.zeros((2, 2, 5), dtype=int)
+    g[0, 1, 2] = 1
+    res = SimpleNamespace(cg_tig=g, var_names=["x", "y"], c_node_names=[], _df=df)
+    on = lead_lag_profile(res, cross_fit=True, huber=True).table.iloc[0]
+    off = lead_lag_profile(res, cross_fit=True, huber=False).table.iloc[0]
+    assert on["cf_lag_score"] != pytest.approx(off["cf_lag_score"])
+    assert on["cf_lag_score"] > off["cf_lag_score"]

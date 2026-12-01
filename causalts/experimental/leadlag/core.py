@@ -1211,6 +1211,7 @@ def blocked_lag_selection(
     controls=None,
     penalized: bool = False,
     kernel: str = "boxcar",
+    sample_weight=None,
 ) -> tuple[list[int], np.ndarray]:
     """Select the lag on the other blocks and score that lag on the held-out block.
 
@@ -1234,6 +1235,9 @@ def blocked_lag_selection(
     regressed out of the effect with coefficients fitted on the training blocks only.
     ``penalized=True`` scores with the BIC-penalized evidence (see
     :func:`lag_evidence`), so 0 means no dependence, as for ``lag_score``.
+    ``sample_weight`` (one per sample, for example Huber weights) weighs every local
+    fit, in training and held-out blocks alike; weights computed on all the data are
+    used as given.
 
     Returns
     -------
@@ -1252,6 +1256,11 @@ def blocked_lag_selection(
         ctl = ctl[:, None] if ctl.ndim == 1 else ctl
         if ctl.shape[0] != n:
             raise ValueError("controls must have one row per sample")
+    sw = None
+    if sample_weight is not None:
+        sw = np.asarray(sample_weight, dtype=float)
+        if sw.shape != (n,):
+            raise ValueError("sample_weight must have one value per sample")
     if n_folds < 2:
         raise ValueError("n_folds must be >= 2")
     edges = np.linspace(0, n, n_folds + 1).astype(int)
@@ -1315,6 +1324,7 @@ def blocked_lag_selection(
                 penalized=penalized,
                 basis_filter=basis,
                 kernel=kernel,
+                sample_weight=None if sw is None else sw[a:b],
                 warmup=len(coef) if prewhiten and basis is None else 0,
             )
             if g == f:

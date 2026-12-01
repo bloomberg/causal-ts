@@ -42,7 +42,8 @@ class LagProfile:
     ----------
     table : DataFrame
         One row per lagged edge of the discovered graph. Columns: ``cause``,
-        ``effect``, ``evidence``, ``graph_lags`` (lags marked in the graph),
+        ``effect`` (a name repeated in ``var_names`` gets its column position,
+        ``"a[1]"``, here and in the dictionary keys below), ``evidence``, ``graph_lags`` (lags marked in the graph),
         ``best_predictive_lag`` (the lag with the highest summed evidence) and
         ``lag_score`` (that summed evidence divided by samples times window, after the
         BIC penalty ``0.5 q log n`` per window, ``q`` the number of identifiable cause terms: about
@@ -374,6 +375,13 @@ def _data_columns(result, df: pd.DataFrame) -> tuple[list[str], np.ndarray]:
     )
 
 
+def _edge_labels(names: list[str]) -> list[str]:
+    """Names that identify each variable: a repeated name gets its position,
+    ``"a[0]"``, ``"a[1]"``, so edges from different columns keep separate keys."""
+    seen = pd.Series(names).duplicated(keep=False).to_numpy()
+    return [f"{nm}[{k}]" if dup else nm for k, (nm, dup) in enumerate(zip(names, seen))]
+
+
 def _lag_values(result, graph: np.ndarray) -> np.ndarray:
     """Actual lag of each graph slot (CDNOTS with ``lag_list`` skips lags)."""
     lag_list = getattr(result, "lag_list", None)
@@ -585,6 +593,7 @@ def lead_lag_profile(
             )
     graph = np.asarray(result.cg_tig)
     names, x = _data_columns(result, df)
+    labels = _edge_labels(names)
     d = len(names)
     if graph.ndim != 3 or graph.shape[0] != graph.shape[1] or graph.shape[0] < d:
         raise ValueError(
@@ -701,8 +710,8 @@ def lead_lag_profile(
             k = int(lag_grid[tot.argmax()])
             alias, alias_acf = _scored_alias(cause, ml, pw, ev_kind)
             row = {
-                "cause": names[i],
-                "effect": names[j],
+                "cause": labels[i],
+                "effect": labels[j],
                 "evidence": ev_kind,
                 "graph_lags": [int(v) for v in lags],
                 "best_predictive_lag": k,
@@ -722,6 +731,7 @@ def lead_lag_profile(
                     controls=design,
                     penalized=True,
                     kernel=kernel,
+                    sample_weight=weights,
                 )
                 row["cf_lag_score"] = float(np.mean(cf))
                 row["cf_agree"] = max(chosen.count(v) for v in set(chosen)) / len(
@@ -778,9 +788,11 @@ def lead_lag_profile(
                 )
                 row["tail_probability"] = res.tail_probability
                 row["instability_per_n"] = res.instability_per_n
-                raw_paths[(names[i], names[j])] = np.asarray(res.lag_path, dtype=float)
+                raw_paths[(labels[i], labels[j])] = np.asarray(
+                    res.lag_path, dtype=float
+                )
             # the committed path needs only the surface, not the bootstrap
-            key = (names[i], names[j])
+            key = (labels[i], labels[j])
             lag_surfaces[key] = (lag_grid, surf)
             # step-resolution path; a committed lag must also show in its window
             _, em = step_emissions(
