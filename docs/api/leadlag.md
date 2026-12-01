@@ -238,21 +238,19 @@ run_validation_suite(n=3000, n_seeds=80, n_jobs=8)
 .. autofunction:: causalts.experimental.leadlag.calibrate
 ```
 
-Results, generator list, baseline comparison and case studies:
-[validation and case studies](leadlag_validation.md).
+Results and the generator list: [validation](leadlag_validation.md).
 
 ## Limitations
 
 - **Predictive, not physical.** The predictive lag moves when the target's own dynamics
-  or the weights of several fixed lags change. On highway data (NGSIM) the windowed lag
-  path did not recover vehicle travel time, and the whole-record lag depended on
-  preprocessing.
+  or the weights of several fixed lags change, and a lag between fluctuations of two
+  series need not equal a physical travel time.
 - **The whole-record lag was the most stable output in our checks.** The lag path, the instability
   score and the model-based baselines are exploratory; read committed stretches with
   the surface, not as an estimated delay trajectory.
-- **Lag path.** Compared with a window-level rule it is more precise on the steps it
-  commits and commits far less often without an edge, at lower coverage and slightly
-  lower recovery over all true-edge steps. Its margins (3 and 2) are conservative
+- **Lag path.** It favors precision over coverage: in the validation it was right on
+  95-98% of the steps it committed and rarely committed without an edge, but committed
+  on only about half of the time. Its margins (3 and 2) are conservative
   defaults, not calibrated thresholds. On lags that switch every few dozen steps, an EM model with
   a per-step likelihood (STRETCH) was more accurate in our comparison.
 - **Instability score.** Conservative: on fixed lags it rejected far less often than
@@ -279,5 +277,3 @@ Results, generator list, baseline comparison and case studies:
   (remove trends and breaks first), are not exact randomization p-values because
   shifts near the observed alignment are excluded, and are bounded below by about
   `1 / C` with `C` cycles. An incomplete final cycle is dropped.
-- **Case studies** (Colorado River, NGSIM) and the baseline comparison were measured on
-  earlier versions of the module.

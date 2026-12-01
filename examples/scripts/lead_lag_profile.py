@@ -414,5 +414,5 @@ pd.DataFrame(rows)
 #   `"pearson"` did not.
 # - For lags set by the calendar, use the phase table (section 6).
 # - With heavy tails or outliers, compare with the experimental `robust=True` (section 8).
-# - Full reference: [lead-lag API page](../api/leadlag.md); validation results and
-#   real-data case studies: [validation](../api/leadlag_validation.md).
+# - Full reference: [lead-lag API page](../api/leadlag.md); validation results:
+#   [validation](../api/leadlag_validation.md).
