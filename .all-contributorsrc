@@ -147,7 +147,8 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/45832367",
       "profile": "https://github.com/alibb007",
       "contributions": [
-        "maintenance"
+        "maintenance",
+        "doc"
       ]
     },
     {
@@ -311,6 +312,96 @@
       "contributions": [
         "code",
         "test"
+      ]
+    },
+    {
+      "login": "amarjithkumar2007-wq",
+      "name": "Amarjith Sah",
+      "avatar_url": "https://avatars.githubusercontent.com/u/230118264",
+      "profile": "https://github.com/amarjithkumar2007-wq",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "DharmPatel02",
+      "name": "Dharm Patel",
+      "avatar_url": "https://avatars.githubusercontent.com/u/103331241",
+      "profile": "https://github.com/DharmPatel02",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "harryhawwy69",
+      "name": "harryhawwy69",
+      "avatar_url": "https://avatars.githubusercontent.com/u/316354895",
+      "profile": "https://github.com/harryhawwy69",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "Hung1510",
+      "name": "Phạm Trần Gia Hưng",
+      "avatar_url": "https://avatars.githubusercontent.com/u/170997721",
+      "profile": "https://github.com/Hung1510",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "isyanpcr",
+      "name": "Muhammad Isyan Maulana",
+      "avatar_url": "https://avatars.githubusercontent.com/u/213363776",
+      "profile": "https://github.com/isyanpcr",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "orshih6",
+      "name": "Бат-Орших",
+      "avatar_url": "https://avatars.githubusercontent.com/u/34618353",
+      "profile": "https://github.com/orshih6",
+      "contributions": [
+        "code",
+        "test",
+        "doc"
+      ]
+    },
+    {
+      "login": "Pratham2511",
+      "name": "Pratham Pansare",
+      "avatar_url": "https://avatars.githubusercontent.com/u/145864145",
+      "profile": "https://github.com/Pratham2511",
+      "contributions": [
+        "code",
+        "test",
+        "doc"
+      ]
+    },
+    {
+      "login": "redwing509",
+      "name": "redwing509",
+      "avatar_url": "https://avatars.githubusercontent.com/u/201856840",
+      "profile": "https://github.com/redwing509",
+      "contributions": [
+        "doc"
+      ]
+    },
+    {
+      "login": "RitikBhardwaj-programmer",
+      "name": "Ritik Bhardwaj",
+      "avatar_url": "https://avatars.githubusercontent.com/u/232613954",
+      "profile": "https://github.com/RitikBhardwaj-programmer",
+      "contributions": [
+        "doc"
       ]
     }
   ]
