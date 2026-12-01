@@ -56,6 +56,16 @@ Full API documentation auto-generated from source docstrings (NumPy format).
 `plot_graph` · `plot_time_series_graph` · `compare_graphs` · `plot_metrics_summary` · `plot_lag_metrics` · `plot_pvalue_distribution` · `corrplot` · `corr_table` · `pairs_panel` · `extract_subgraph`
 :::
 
+:::{grid-item-card} {fas}`stopwatch;1.2em;sd-text-primary` &nbsp; Lead-Lag Profiles
+:link: leadlag
+:link-type: doc
+:shadow: md
+
+`lead_lag_profile` · `LagProfile` · `lag_instability` · `best_lag` · `run_validation_suite` · `plot_lag_path` · `plot_phase_links`
+
+{bdg-warning-line}`experimental`
+:::
+
 :::{grid-item-card} {fas}`terminal;1.2em;sd-text-primary` &nbsp; CLI Reference
 :link: ../cli
 :link-type: doc
@@ -78,5 +88,7 @@ effects
 confounders
 data
 plotting
+leadlag
+leadlag_validation
 autoapi/causalts/index
 ```

@@ -11,6 +11,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+* `causalts.experimental.leadlag` (experimental): post-discovery timing of
+  discovered edges. `lead_lag_profile` (also `result.lead_lag_profile()`) gives each
+  lagged edge its best predictive lag, a lag-score surface over time and lag, and a lag
+  path that follows a drifting lag and abstains where no lag wins; `lag_instability`
+  scores whether the lag changes (a bootstrap tail score under a constant-lag fit, not a
+  calibrated p-value; `evidence="pearson"`, `"partial"`, `"poly"` or `"auto"`);
+  `phase_lag_table` finds lags set by a cycle such as the calendar month;
+  `sticky_hmm_lags` and `tv_distributed_lag` are model-based baselines;
+  `run_validation_suite` runs the synthetic stress tests. A predictive lag is not a
+  physical or causal delay.
+* Lead-lag plots in `causalts.plotting`: `plot_lag_path`, `plot_lag_probability` and
+  `plot_phase_links` (rows of arrows, or `layout="ring"` with source phases outside and
+  target phases inside, each arrow turning clockwise by its lag; options `scale=`,
+  `cmap=`, `colorbar=`, `inner_radius=`, `ring_labels=`), plus
+  `phase_links_from_table` and `phase_links_from_lags`. New example notebook
+  `examples/lead_lag_profile.ipynb`, a section in the plotting notebook, and a
+  "Post-Discovery: Lead-Lag Profiles" section on the Algorithms page.
 * `PeltRegimeDetector(dense_labels=True)`: when PELT finds no more segments than
   `n_regimes`, the segments' distinct mean levels are labelled `0, 1, ...` in increasing
   order instead of by quantile bin (which gives one segment `n_regimes - 1`), with a `UserWarning`
