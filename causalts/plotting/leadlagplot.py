@@ -594,7 +594,8 @@ def plot_lag_path(
     if title:
         ax.set_title(title)
     ax.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout()
+    if fig.get_layout_engine() is None:  # keep a layout engine the caller chose
+        fig.tight_layout()
     return fig, ax
 
 

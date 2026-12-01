@@ -127,8 +127,13 @@ def test_profile_rejects_a_range_below_the_graph_lag_and_a_bad_step():
     g = np.zeros((2, 2, 6), dtype=int)
     g[0, 1, 5] = 1
     res = SimpleNamespace(cg_tig=g, var_names=["a", "b"], c_node_names=[], _df=df)
-    with pytest.raises(ValueError, match="smaller than the largest lag"):
+    with pytest.raises(ValueError, match="smaller than the largest discovered lag"):
         lead_lag_profile(res, max_lag=2)
+    # unused slots above the discovered lags do not bind the range
+    wide = np.zeros((2, 2, 13), dtype=int)
+    wide[0, 1, 3] = wide[1, 1, 12] = 1  # a lag-12 self-loop is not profiled
+    res_w = SimpleNamespace(cg_tig=wide, var_names=["a", "b"], c_node_names=[], _df=df)
+    assert lead_lag_profile(res_w, max_lag=6).table.iloc[0]["graph_lags"] == [3]
     for bad in (0.0, -1.0, float("nan")):
         with pytest.raises(ValueError, match="step"):
             lead_lag_profile(res, step=bad)

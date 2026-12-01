@@ -387,3 +387,11 @@ def test_rows_draw_arrows_by_default():
         assert 2.0 < gap < 15.0  # the head stops at the dot's edge, not its centre
     _, ax = plot_phase_links(links, arrows=False)
     assert len(ax.lines) == 3 and not ax.patches
+
+
+def test_lag_plots_compose_in_a_constrained_layout_figure():
+    fig, axes = plt.subplots(2, 1, layout="constrained")
+    plot_lag_probability(np.full((50, 3), 1 / 3), [1, 2, 3], ax=axes[0])
+    plot_lag_path(np.full(50, 2.0), ax=axes[1])
+    assert fig.get_layout_engine().__class__.__name__ == "ConstrainedLayoutEngine"
+    plt.close(fig)

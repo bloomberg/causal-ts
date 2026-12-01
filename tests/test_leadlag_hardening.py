@@ -262,3 +262,17 @@ def test_default_window_fits_the_evidence_model_on_short_series(evidence):
     res = SimpleNamespace(cg_tig=g, var_names=["x", "y"], c_node_names=[], _df=df)
     prof = lead_lag_profile(res, evidence=evidence, prewhiten=False)
     assert prof.table.iloc[0]["best_predictive_lag"] == 1
+
+
+def test_alias_scan_stays_inside_a_short_filtered_series():
+    rng = np.random.default_rng(9)
+    n = 80
+    x = rng.normal(size=n)
+    y = 0.5 * rng.normal(size=n)
+    y[1:] += x[:-1]
+    df = pd.DataFrame({"x": x, "y": y})
+    g = np.zeros((2, 2, 2), dtype=int)
+    g[0, 1, 1] = 1
+    res = SimpleNamespace(cg_tig=g, var_names=["x", "y"], c_node_names=[], _df=df)
+    row = lead_lag_profile(res, max_lag=78, window=79).table.iloc[0]
+    assert row["graph_lags"] == [1]

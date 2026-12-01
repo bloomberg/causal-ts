@@ -194,6 +194,7 @@ def _lag_alias(cause: np.ndarray, max_lag: int) -> tuple[float, float]:
     """
     c = np.asarray(cause, float) - np.mean(cause)
     n, var = len(c), float(c @ c)
+    max_lag = min(max_lag, n - 2)  # the peak test reads acf at max_lag + 1
     if var <= 0 or max_lag < 3:
         return float("nan"), float("nan")
     acf = np.array([c[: n - k] @ c[k:] / var for k in range(max_lag + 2)])
@@ -627,10 +628,15 @@ def lead_lag_profile(
         if max_lag is None
         else _int_arg("max_lag", max_lag, 1)
     )
-    if ml < int(lag_values.max()):
+    # only lags of profiled edges (no self-loops) must fit, not every graph slot
+    sub = graph[:d, :d, 1:].copy()
+    sub[np.arange(d), np.arange(d)] = 0
+    used = np.flatnonzero(sub.any(axis=(0, 1))) + 1
+    top = int(lag_values[used].max()) if used.size else 0
+    if ml < top:
         raise ValueError(
-            f"max_lag={ml} is smaller than the largest lag in the graph "
-            f"({int(lag_values.max())}); profile at least the discovered lags"
+            f"max_lag={ml} is smaller than the largest discovered lag ({top}); "
+            "profile at least the discovered lags"
         )
     if evidence not in _LINEAR_PW:
         raise ValueError(
