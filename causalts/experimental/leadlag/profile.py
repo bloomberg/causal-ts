@@ -662,6 +662,15 @@ def lead_lag_profile(
     # fold keeps one window after purging the training samples next to it
     fold = x.shape[0] // max(n_folds, 1)
     cf_win = max(min(win, 2 * (fold - ml) // 3), _min_window(evidence, 3))
+    if cross_fit:  # the fold rule of blocked_lag_selection, stated in profile terms
+        pw0 = _LINEAR_PW.get(evidence, False) if prewhiten == "auto" else prewhiten
+        need = _warmup(pw0, evidence) + ml + max(cf_win, 20 if pw0 else 1)
+        if fold < need:
+            raise ValueError(
+                f"cross_fit needs folds of at least {need} samples (filter start-up "
+                f"+ max_lag + max(window, 20)), got {fold} with n_folds={n_folds}; "
+                "use fewer n_folds, a smaller max_lag or a longer series"
+            )
     if positions is not None:
         absent = [nm for nm in names if nm not in positions]
         if absent:

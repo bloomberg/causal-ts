@@ -39,6 +39,26 @@ edge, gets 0.96.
 well-behaved data it costs coverage (0.81 to 0.76 on the other families, 0.46 to 0.40
 on the oracle graphs).
 
+## Window length at short T
+
+The default window (48 steps at T 300 with `max_lag=6`) against fixed floors, on the 15
+validation families (100 seeds per cell) and the Cornanguer, Kaltenpoth and Vreeken
+generator with moving lags, all with the current code:
+
+| Measure | default | window 100 | window 150 |
+|---|---|---|---|
+| fixed-lag coverage, T 300 | 0.33 | 0.63 | 0.74 |
+| fixed-lag committed accuracy, T 300 | 0.94 | 0.97 | 1.00 |
+| steps committed on pairs without an edge, T 300 | 0.005 | 0.003 | 0.001 |
+| steps committed while an on/off edge is off, T 300 | 0.04 | 0.34 | 0.32 |
+| commit share on a common-driver pair without a direct edge, T 300 | 0.53 | 0.93 | 0.99 |
+| moving lags, share of true-edge steps right, T 250 / 500 / 1000 | 0.74 / 0.78 / 0.75 | 0.71 / 0.78 / 0.75 | 0.72 / 0.76 / 0.74 |
+
+A longer window commits more fixed-lag steps and barely changes moving-lag accuracy,
+but commits through short gaps in an edge and more often on a lag set by a common
+driver. The default was kept for that reason; pass a larger `window=` when the lag is
+expected to be constant and the edge continuous.
+
 ## Calibration of the instability test
 
 With 100 seeds per cell (T 500 and 2000, `tail_probability <= 0.05`, 99 bootstrap

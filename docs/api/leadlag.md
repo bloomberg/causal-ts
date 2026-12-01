@@ -61,8 +61,9 @@ boxcar window, kernel convolution for `kernel="gaussian"`).
 **Short records.** With a few hundred steps the default window is short (48 steps at
 `n = 300` with `max_lag=6`), and moderate edges often stay unidentified. If the lag is
 expected to be constant, pass a larger `window=` (for example 100 to 150). In our
-validation this raised the committed share of fixed-lag steps at `n = 300` from 0.33 to
-0.63 (window 100) or 0.74 (window 150), with no rise in commits on unrelated series. The
+validation ([window length](leadlag_validation.md#window-length-at-short-t)) this
+raised the committed share of fixed-lag steps at `n = 300` from 0.33 to 0.63 (window
+100) or 0.74 (window 150), with no rise in commits on unrelated series. The
 cost: a long window commits a lag through short gaps in an edge (an edge switching on and
 off every 50 steps had 34% of its off steps committed at window 100, against 4% by
 default), and more often on a predictive lag without a direct edge (a common driver).
@@ -264,7 +265,8 @@ Results and the generator list: [validation](leadlag_validation.md).
   95-98% of the steps it committed and rarely committed without an edge, but committed
   on only about half of the time. Its margins (3 and 2) are conservative
   defaults, not calibrated thresholds. On lags that switch every few dozen steps, an EM model with
-  a per-step likelihood (STRETCH) was more accurate in our comparison.
+  a per-step likelihood (STRETCH) was more accurate in our comparison (0.96 against 0.76
+  of true-edge steps; see [validation](leadlag_validation.md)).
 - **Instability score.** Conservative: on fixed lags it rejected far less often than
   its nominal level, and it misses a lag spread that changes around a fixed mean.
   Power to detect small departures grows with the record length, so read the size of

@@ -288,3 +288,18 @@ def test_short_cross_fit_folds_keep_scored_training_samples():
     y[3:] += x[:-3]
     chosen, _ = blocked_lag_selection(x, y, max_lag=20, window=20)
     assert chosen == [3, 3]
+
+
+def test_profile_cross_fit_names_the_fold_size_it_needs():
+    rng = np.random.default_rng(16)
+    n = 60
+    x = rng.normal(size=n)
+    y = 0.3 * rng.normal(size=n)
+    y[12:] += x[:-12]
+    df = pd.DataFrame({"x": x, "y": y})
+    g = np.zeros((2, 2, 13), dtype=int)
+    g[0, 1, 12] = 1
+    res = SimpleNamespace(cg_tig=g, var_names=["x", "y"], c_node_names=[], _df=df)
+    with pytest.raises(ValueError, match="cross_fit needs folds of at least"):
+        lead_lag_profile(res, cross_fit=True)
+    assert len(lead_lag_profile(res).table) == 1  # without cross_fit it runs

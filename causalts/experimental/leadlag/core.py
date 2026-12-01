@@ -1290,8 +1290,10 @@ def blocked_lag_selection(
         raise ValueError("purge must be >= 0")
     if size - gap < need:
         raise ValueError(
-            f"purging {gap} samples leaves too few in a {size}-sample fold; "
-            "use fewer folds, a smaller window or a smaller purge"
+            f"each fold needs at least {need} samples after purging (filter "
+            f"start-up + max_lag + max(window, 20)); a {size}-sample fold purged "
+            f"by {gap} leaves {size - gap}. Use fewer folds, a smaller max_lag or "
+            "window, or a smaller purge"
         )
     spans = list(zip(edges[:-1], edges[1:]))
     chosen, scores = [], []
