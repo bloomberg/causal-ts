@@ -53,16 +53,20 @@ def var_em_impute(
         A new frame with the same index and columns as ``df``, with the missing
         cells filled in. Observed cells keep their original values. ``df`` is
         not modified. If ``df`` has no missing values, a copy of it is returned.
-        A column with no observed values has no column mean to start from and
-        is not supported: it stays ``NaN`` and makes the VAR fit fail or
-        return ``NaN``, so the other columns may not be imputed either. Drop
-        such columns before calling this function.
+
+    Raises
+    ------
+    ValueError
+        If ``df`` has missing values and a column has no observed values, since
+        there is nothing to impute that column from. The message names the
+        column(s).
 
     Warns
     -----
     UserWarning
-        If ``T - p < 2 * K`` (too few rows to fit the VAR). The function then
-        returns the column-mean fill without fitting a model.
+        If ``T - p < 2 * K`` (too few rows to fit the VAR), where ``K`` counts
+        only the non-constant columns. The function then returns the
+        column-mean fill without fitting a model.
     UserWarning
         If the VAR fit hits a singular matrix. Iteration stops early and the
         values from the last completed iteration are returned (the column-mean
@@ -77,6 +81,12 @@ def var_em_impute(
 
     The first ``p`` rows have no fitted value, because the model needs ``p``
     earlier rows. Missing cells in those rows keep the column-mean fill.
+
+    A column whose observed values are all equal (including a column with a
+    single observed value) is filled with that value and left out of the VAR,
+    which is fitted on the other columns only. Such a column carries no
+    information beyond the constant term, and statsmodels refuses to fit a VAR
+    with a constant term to it.
 
     Reaching ``max_iter`` without convergence does not raise a warning; use
     ``verbose=True`` to see whether ``delta`` fell below ``tol``.
@@ -106,13 +116,39 @@ def var_em_impute(
     if not nan_mask.any().any():
         return df.copy()
 
+    all_nan = nan_mask.all().to_numpy()
+    if all_nan.any():
+        raise ValueError(
+            "var_em_impute: no observed values in column(s) "
+            f"{list(df.columns[all_nan])}; drop or fill them before imputing."
+        )
+
+    constant = (df.nunique() == 1).to_numpy()
+    if not constant.any():
+        return _var_em(df, p, max_iter, tol, verbose)
+
+    filled = df.copy()
+    for j in np.flatnonzero(constant):
+        col = df.iloc[:, j]
+        filled.isetitem(j, col.fillna(col.dropna().iloc[0]).to_numpy())
+    varying = ~constant
+    if nan_mask.to_numpy()[:, varying].any():
+        fitted = _var_em(df.iloc[:, varying], p, max_iter, tol, verbose)
+        for pos, j in enumerate(np.flatnonzero(varying)):
+            filled.isetitem(j, fitted.iloc[:, pos].to_numpy())
+    return filled
+
+
+def _var_em(df, p, max_iter, tol, verbose):
+    """VAR-EM loop of :func:`var_em_impute` for a frame with missing values."""
+    nan_mask = df.isna()
     T, K = df.shape
     if T - p < 2 * K:
         warnings.warn(
             f"var_em_impute: too few observations (T={T}, p={p}, K={K}) for VAR fitting; "
             "falling back to column-mean fill.",
             UserWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
         return _initial_fill(df)
 
@@ -133,7 +169,7 @@ def var_em_impute(
             warnings.warn(
                 "var_em_impute: VAR fitting failed (singular matrix); stopping early.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=3,
             )
             break
 
