@@ -63,6 +63,7 @@ warnings.filterwarnings("ignore", message="IProgress not found")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from IPython.display import display
 
 from causalts.cedar import run_cedar
 from causalts.ci_tests import PartialCorr

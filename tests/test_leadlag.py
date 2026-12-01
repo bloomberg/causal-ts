@@ -300,9 +300,10 @@ def test_gaussian_kernel_matches_window_effective_size_and_finds_the_lag():
         assert lags[surf.sum(axis=0).argmax()] == 2
         # the kernel surface changes more smoothly from one time step to the next
         mid = slice(200, 1000)
-        assert np.abs(np.diff(surf[mid], axis=0)).mean() < np.abs(
-            np.diff(box[mid], axis=0)
-        ).mean()
+        assert (
+            np.abs(np.diff(surf[mid], axis=0)).mean()
+            < np.abs(np.diff(box[mid], axis=0)).mean()
+        )
     res = lag_instability(x, y, 6, 100, n_boot=9, evidence="auto", kernel="gaussian")
     assert res.best_lag == 2 and 0 < res.tail_probability <= 1
     with pytest.raises(ValueError, match="kernel"):
