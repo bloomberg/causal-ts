@@ -198,6 +198,9 @@ def test_pooled_block_results_are_refused_unless_allowed():
     assert len(res.lead_lag_profile(allow_seams=True).table) == 1
     # one contiguous block passed explicitly cannot contain the seams
     assert len(res.lead_lag_profile(df.iloc[:300]).table) == 1
+    # a single contiguous block has no seam
+    res.block_id = np.zeros(600, dtype=int)
+    assert len(res.lead_lag_profile().table) == 1
 
 
 def test_conditioning_is_unit_free():

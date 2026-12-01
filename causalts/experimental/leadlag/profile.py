@@ -574,9 +574,9 @@ def lead_lag_profile(
         and len(df) == len(block_id)
         and not allow_seams
     ):
-        from ...contexts.embedding import block_run_ids
-
-        if int(block_run_ids(block_id).max()) > 0:
+        labels = pd.Series(np.asarray(block_id))
+        # more than one contiguous run of block labels means at least one seam
+        if bool((labels != labels.shift()).iloc[1:].any()):
             raise ValueError(
                 "the result was discovered on pooled blocks (block_id) and this "
                 "function would run lags and windows across the block seams; pass "
