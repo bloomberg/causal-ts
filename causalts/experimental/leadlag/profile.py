@@ -550,7 +550,12 @@ def lead_lag_profile(
         Pooled results (``block_id`` with several runs) are refused by default because
         lags and windows would span the block seams.
     window, n_boot, seed
-        Window length (default ~10% of T), bootstrap draws and seed for ``instability``.
+        Window length, bootstrap draws and seed for ``instability``. The default
+        window is ``max(8 * max_lag, T // 10)``, at least the evidence model's
+        minimum and at most ``T // 2``. At short T (a few hundred steps) it is short
+        and moderate edges often stay unidentified; for a lag expected to be constant,
+        pass a larger window (e.g. 100 to 150), at the cost of committing through
+        short gaps in an edge (see the API page).
     robust : bool
         Experimental, off by default. Shortcut for ``normal_scores=True`` and
         ``huber=True``. It cuts commits without an edge on heavy-tailed data but costs

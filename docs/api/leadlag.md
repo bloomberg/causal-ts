@@ -49,12 +49,23 @@ version; timings depend on the hardware.
 ## How it works
 
 **Windows.** A window is a run of consecutive time steps centred on each time point, by
-default about 10% of the record and at least `8 * max_lag` steps. Inside it, for each
+default `max(8 * max_lag, n // 10)` steps (about 10% of a long record), at least the
+evidence model's minimum and at most half the record. Inside it, for each
 candidate lag `k`, the effect is regressed on the cause at `t - k` and compared with a
 model of the effect without the cause. The score is the improvement minus a BIC
 penalty for the model size; 0 or below means the model with the cause did not beat the
 one without. All fits are closed-form least squares (cumulative sums for the default
 boxcar window, kernel convolution for `kernel="gaussian"`).
+
+**Short records.** With a few hundred steps the default window is short (48 steps at
+`n = 300` with `max_lag=6`), and moderate edges often stay unidentified. If the lag is
+expected to be constant, pass a larger `window=` (for example 100 to 150). In our
+validation this raised the committed share of fixed-lag steps at `n = 300` from 0.33 to
+0.63 (window 100) or 0.74 (window 150), with no rise in commits on unrelated series. The
+cost: a long window commits a lag through short gaps in an edge (an edge switching on and
+off every 50 steps had 34% of its off steps committed at window 100, against 4% by
+default), and more often on a predictive lag without a direct edge (a common driver).
+The default was kept for that reason.
 
 **Default evidence.** `evidence="auto"` averages a linear and a polynomial local model
 with BIC weights, so linear and nonlinear edges are both seen. `prewhiten="auto"`
