@@ -143,7 +143,8 @@ class LagProfile:
         edges is visible.
 
         The committed path is orange, with the plausible lags shaded around it;
-        ``true`` overlays a known lag (synthetic data). Returns ``(fig, ax)``.
+        ``true`` overlays a known lag (synthetic data): a number for a constant lag or
+        one value per time step. Returns ``(fig, ax)``.
         """
         from ...plotting import plot_lag_probability
 

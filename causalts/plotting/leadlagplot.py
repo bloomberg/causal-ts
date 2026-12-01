@@ -546,6 +546,18 @@ def _arc_text(
         )
 
 
+def _per_step(value, n: int, name: str) -> np.ndarray:
+    """A number broadcast to ``n`` time steps, or an array that must have ``n``."""
+    arr = np.asarray(value, dtype=float)
+    if arr.ndim == 0:
+        return np.full(n, float(arr))
+    if arr.shape != (n,):
+        raise ValueError(
+            f"{name} must be a number or have one value per time step ({n})"
+        )
+    return arr
+
+
 def plot_lag_path(
     path,
     index=None,
@@ -563,8 +575,9 @@ def plot_lag_path(
         Estimated delay per time step (negative or NaN entries are left blank).
     index : array-like, optional
         x-axis values (for example a ``DatetimeIndex``); default ``arange(T)``.
-    true : array-like, optional
-        Known delay, drawn dashed for comparison on synthetic data.
+    true : float or array-like of shape (T,), optional
+        Known delay, drawn dashed for comparison on synthetic data; a number is a
+        constant delay.
 
     Returns
     -------
@@ -581,7 +594,7 @@ def plot_lag_path(
     if true is not None:
         ax.step(
             x,
-            np.asarray(true, dtype=float),
+            _per_step(true, len(path), "true"),
             where="post",
             color="#bf616a",
             linestyle="--",
@@ -625,9 +638,10 @@ def plot_lag_probability(
         Lag value of each column.
     index : array-like, optional
         x-axis values; default ``arange(T)``.
-    path, true : array-like, shape (T,), optional
-        A point estimate drawn as a solid orange line (NaN gaps are left blank), and
-        the known delay drawn dashed.
+    path : array-like, shape (T,), optional
+        A point estimate drawn as a solid orange line (NaN gaps are left blank).
+    true : float or array-like of shape (T,), optional
+        The known delay, drawn dashed; a number is a constant delay.
     band : tuple of array-like, optional
         ``(low, high)`` per time step, drawn as a shaded orange band (for example
         ``LagProfile.plausible_lags``).
@@ -693,7 +707,7 @@ def plot_lag_probability(
     if true is not None:
         ax.step(
             xs,
-            np.asarray(true, dtype=float),
+            _per_step(true, prob.shape[0], "true"),
             where="post",
             color="#bf616a",
             linestyle="--",

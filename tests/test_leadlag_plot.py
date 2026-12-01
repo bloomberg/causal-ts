@@ -404,3 +404,34 @@ def test_lag_probability_columns_line_up_with_post_steps():
     x_edges = np.unique(ax.collections[0].get_coordinates()[..., 0])
     np.testing.assert_allclose(x_edges, [0, 1, 2, 3, 4])
     plt.close("all")
+
+
+def test_true_lag_may_be_a_number_or_one_value_per_step():
+    prob = np.full((40, 3), 1 / 3)
+    fig, ax = plot_lag_probability(prob, [1, 2, 3], true=2)
+    np.testing.assert_array_equal(ax.lines[-1].get_ydata(), np.full(40, 2.0))
+    fig, ax = plot_lag_path(np.full(40, 2.0), true=3)
+    np.testing.assert_array_equal(ax.lines[-1].get_ydata(), np.full(40, 3.0))
+    with pytest.raises(ValueError, match="one value per time step"):
+        plot_lag_probability(prob, [1, 2, 3], true=np.ones(39))
+    plt.close("all")
+
+
+def test_profile_surface_accepts_a_constant_true_lag():
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    from causalts.experimental.leadlag import lead_lag_profile
+
+    rng = np.random.default_rng(12)
+    x = rng.normal(size=500)
+    y = 0.5 * rng.normal(size=500)
+    y[2:] += x[:-2]
+    g = np.zeros((2, 2, 4), dtype=int)
+    g[0, 1, 2] = 1
+    df = pd.DataFrame({"x": x, "y": y})
+    res = SimpleNamespace(cg_tig=g, var_names=["x", "y"], c_node_names=[], _df=df)
+    fig, ax = lead_lag_profile(res).plot_surface("x", "y", true=2)
+    assert np.all(ax.lines[-1].get_ydata() == 2)
+    plt.close(fig)
