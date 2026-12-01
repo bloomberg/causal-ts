@@ -551,8 +551,8 @@ def lead_lag_profile(
         lags and windows would span the block seams.
     window, n_boot, seed
         Window length, bootstrap draws and seed for ``instability``. The default
-        window is ``max(8 * max_lag, T // 10)``, at least the evidence model's
-        minimum and at most ``T // 2``. At short T (a few hundred steps) it is short
+        window is ``max(8 * max_lag, T // 10)``, capped at ``T // 2`` but never
+        below the evidence model's minimum (which wins on very short series). At short T (a few hundred steps) it is short
         and moderate edges often stay unidentified; for a lag expected to be constant,
         pass a larger window (e.g. 100 to 150), at the cost of committing through
         short gaps in an edge (see the API page).

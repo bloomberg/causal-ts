@@ -985,8 +985,8 @@ def switching_gain(
 def _default_window(
     n: int, max_lag: int, evidence: str = "pearson", degree: int = 3
 ) -> int:
-    """``max(8 max_lag, n / 10)``, at least the evidence model's minimum window, and
-    at most ``n / 2``."""
+    """``max(8 max_lag, n / 10)``, capped at ``n / 2``, but never below the evidence
+    model's minimum window (which wins on very short series)."""
     need = _min_window(evidence, degree)
     return int(min(max(8 * max_lag, n // 10, need), max(n // 2, need)))
 

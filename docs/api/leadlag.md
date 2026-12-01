@@ -49,8 +49,9 @@ version; timings depend on the hardware.
 ## How it works
 
 **Windows.** A window is a run of consecutive time steps centred on each time point, by
-default `max(8 * max_lag, n // 10)` steps (about 10% of a long record), at least the
-evidence model's minimum and at most half the record. Inside it, for each
+default `max(8 * max_lag, n // 10)` steps (about 10% of a long record), capped at half
+the record but never below the evidence model's minimum (which wins on very short
+series). Inside it, for each
 candidate lag `k`, the effect is regressed on the cause at `t - k` and compared with a
 model of the effect without the cause. The score is the improvement minus a BIC
 penalty for the model size; 0 or below means the model with the cause did not beat the
