@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+* `PeltRegimeDetector(dense_labels=True)`: when PELT finds no more segments than
+  `n_regimes`, the segments' distinct mean levels are labelled `0, 1, ...` in increasing
+  order instead of by quantile bin (which gives one segment `n_regimes - 1`), with a `UserWarning`
+  when there are fewer levels than `n_regimes`. Off by default (#196).
 * `TigramiteResult` (`causalts.tigramite_result`), a `CausalResult` for tigramite runs:
   `run_pcmci`, `run_pcmciplus` and `run_lpcmci` return it with `return_result=True`
   (the `(G_hat, info)` tuple stays the default). It has `.plot()`, `.to_marks()` with
