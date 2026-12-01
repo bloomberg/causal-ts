@@ -119,6 +119,11 @@ Experiments in the settings of the GRACE paper ([arXiv:2606.23880](https://arxiv
   <span class="ct-gallery-title">Regime Discovery</span>
 </a>
 
+<a href="lead_lag_profile.html" class="ct-gallery-item" data-tooltip="Lead-lag profiles of discovered edges: the predictive lag of each edge, the lag-score surface, a drifting-lag path and when it is identified, a lag that moves while the delay stays fixed, El Niño -> Indian monsoon links whose lag is set by the calendar month, periodic causes and outliers. Experimental.">
+  <img src="../_static/img/thumbnails/lead_lag_profile_thumb.png" alt="Lead-Lag Profiles" />
+  <span class="ct-gallery-title">Lead-Lag Profiles</span>
+</a>
+
 <a href="background_knowledge.html" class="ct-gallery-item" data-tooltip="Forbid and require edges using domain knowledge — showing how domain constraints can meaningfully improve discovery results.">
   <img src="../_static/img/thumbnails/background_knowledge_thumb.png" alt="Background Knowledge" />
   <span class="ct-gallery-title">Background Knowledge</span>
@@ -277,6 +282,7 @@ elbe_river
 
 multi_c_nonstationarity
 regime_discovery
+lead_lag_profile
 background_knowledge
 feature_selection
 latent_confounder_detection

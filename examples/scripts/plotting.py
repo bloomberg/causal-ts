@@ -630,6 +630,85 @@ fig = tp.plot_lag_dependence(
 plt.show()
 
 # %% [markdown]
+# ## 15. Lead-lag plots
+#
+# Three plots describe the timing of a discovered edge; the [lead-lag notebook](lead_lag_profile.ipynb) shows how to compute and read them. `plot_lag_path` draws the lag in force at each time step, here on a pair whose lag drifts from 1 to 4.
+
+# %%
+import numpy as np
+
+from causalts.experimental.leadlag import (
+    lag_instability,
+    phase_lag_table,
+    sticky_hmm_lags,
+)
+from causalts.plotting import (
+    phase_links_from_table,
+    plot_lag_path,
+    plot_lag_probability,
+    plot_phase_links,
+)
+
+rng = np.random.default_rng(3)
+n = 2000
+true_lag = np.repeat([1, 2, 3, 4], n // 4)  # the lag drifts from 1 to 4
+x = rng.normal(size=n)
+y = rng.normal(size=n)
+for t in range(4, n):
+    y[t] += 0.8 * x[t - true_lag[t]]
+
+r = lag_instability(x, y, max_lag=6, evidence="auto", n_boot=19, seed=0)
+fig, ax = plot_lag_path(
+    r.lag_path, true=true_lag, title="plot_lag_path: estimated lag over time"
+)
+
+# %% [markdown]
+# `plot_lag_probability` shows how likely each lag is at each time, here the posterior of the sticky-HMM baseline, with its own most probable (Viterbi) path on top.
+
+# %%
+hmm = sticky_hmm_lags(x, y, max_lag=6)
+fig, ax = plot_lag_probability(
+    hmm.posterior[:, : len(hmm.lags)],
+    hmm.lags,
+    path=hmm.viterbi_path,
+    true=true_lag,
+    title="plot_lag_probability: probability of each lag",
+)
+
+# %% [markdown]
+# `plot_phase_links` draws lags set by a cycle, such as the day of the week: a weekend cause lands on Monday, and Tuesday to Friday act the same day. The default layout draws the cause phases on top and the effect phases below, with an arrow per link; `layout="ring"` wraps the cycle around two rings, with color and width by link strength.
+
+# %%
+days = 7 * 300  # daily data, Monday first
+d = np.arange(days) % 7
+cause = rng.normal(size=days)
+effect = rng.normal(size=days)
+for t in range(7, days):
+    if d[t] == 0:
+        effect[t] += 0.6 * (cause[t - 1] + cause[t - 2])  # weekend -> Monday
+    elif d[t] <= 4:
+        effect[t] += 0.6 * cause[t]  # Tuesday to Friday: same day
+tab = phase_lag_table(cause, effect, period=7, max_lag=3, n_perm=199, seed=0)
+links = phase_links_from_table(tab.corr, tab.pvalue_fwer, alpha=0.05)
+DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+fig, ax = plot_phase_links(
+    links, labels=DAYS, source_label="cause", target_label="effect", figsize=(6, 2)
+)
+
+# %%
+fig, ax = plot_phase_links(
+    links,
+    labels=DAYS,
+    source_label="cause",
+    target_label="effect",
+    layout="ring",
+    scale="global",
+    cmap="viridis_r",
+    colorbar=True,
+    figsize=(6, 4.5),
+)
+
+# %% [markdown]
 # ## `corrplot` — Correlation & Association Matrix
 #
 # Matrix visualization inspired by R's `corrplot` package. Supports 7 glyph methods, arbitrary pairwise metrics (Pearson, Spearman, dcor, custom callables), significance overlays, confidence intervals, hierarchical ordering, and upper/lower triangle splits.

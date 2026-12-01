@@ -1,6 +1,6 @@
 # Algorithms
 
-Causal-TS covers the main families of time-series causal discovery: the constraint-based **CDNOTS** and **CDNOTS+**, the pairwise **CEDAR** for autoregressive processes, the hybrid grow-shrink refinements **GRACE** and **REAP**, which refine a candidate graph from any method (CDNOTS by default), and the score-based **LGES**, **TGES**, **GES**, **Lasso-VAR**, **VARLiNGAM** and **Granger causality**. Latent-confounder correction ([LUCID](api/confounders.md)) and [regime discovery](examples/regime_discovery.ipynb) work on top of any of them.
+Causal-TS covers the main families of time-series causal discovery: the constraint-based **CDNOTS** and **CDNOTS+**, the pairwise **CEDAR** for autoregressive processes, the hybrid grow-shrink refinements **GRACE** and **REAP**, which refine a candidate graph from any method (CDNOTS by default), and the score-based **LGES**, **TGES**, **GES**, **Lasso-VAR**, **VARLiNGAM** and **Granger causality**. Latent-confounder correction ([LUCID](api/confounders.md)) and [regime discovery](examples/regime_discovery.ipynb) work on top of any of them, and [lead-lag profiles](api/leadlag.md) describe the edges of any discovery result object (for a bare graph array, for example from `lges_discovery`, call `causalts.experimental.leadlag.lead_lag_profile(obj, df)` with an object that has `cg_tig` and `var_names`).
 
 For a recommended configuration for your data, run `inspect_df(df)` or `causal-ts inspect data.csv` (see [Choosing a configuration](getting_started/index.md#choosing-a-configuration)).
 
@@ -364,3 +364,20 @@ Stability selection runs GRACE on random subsamples without a pre-filtered skele
 
 **DoWhy integration:** `run_grace` and `run_reap` return a `GraceResult`, so `res.estimate_effect(...)`, `res.fit_scm()` and `res.counterfactual(...)` are available directly.
 :::
+
+## {fas}`stopwatch;1em;sd-text-primary` Post-Discovery: Lead-Lag Profiles
+
+**Timing of discovered edges** {bdg-secondary}`post-hoc` {bdg-secondary-line}`any result object` {bdg-warning-line}`experimental`
+
+Discovery marks which lags link a cause to an effect. `lead_lag_profile()` asks two follow-up questions about each linked pair: at which lag does the cause best predict the effect, and does that lag change over time? For every candidate lag it compares a local model of the effect with and without the lagged cause, in sliding windows, with a BIC penalty. The result per pair is the best lag over the whole record, a lag-score surface over time and lag, and a lag path that follows a drifting lag and abstains where no lag clearly wins. A phase table (`phase_lag_table`) covers lags set by the calendar, for example El Niño in any month from January to June showing up in June monsoon rainfall.
+
+```python
+from causalts import run_cedar
+from causalts.ci_tests import ParCorrGPU
+
+res = run_cedar(df, ParCorrGPU(df.values, device="cpu"), max_lag=8)
+prof = res.lead_lag_profile()       # one row per discovered pair
+prof.plot_surface("A", "B")         # lag-score surface with the lag path
+```
+
+The outputs are descriptive: a predictive lag is not a physical or causal delay. See the [Lead-Lag Profiles API](api/leadlag) for the options and how to read the results, and the [example notebook](examples/lead_lag_profile.ipynb) for a drifting lag, weak coupling and the El Niño case.

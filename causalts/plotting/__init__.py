@@ -17,4 +17,11 @@ from .compare import (  # noqa: F401
 )
 from .corrplot import compute_association_matrix, corr_table, corrplot  # noqa: F401
 from .lagplot import compute_lag_dependence, plot_lag_dependence  # noqa: F401
+from .leadlagplot import (  # noqa: F401
+    phase_links_from_lags,
+    phase_links_from_table,
+    plot_lag_path,
+    plot_lag_probability,
+    plot_phase_links,
+)
 from .pairs import pairs_panel  # noqa: F401

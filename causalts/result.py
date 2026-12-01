@@ -658,6 +658,12 @@ class CausalResult:
         """
         return self._bridge().distribution_change(data_new, target, **kwargs)
 
+    def lead_lag_profile(self, df=None, **kwargs):
+        """Per-edge lag summary (experimental); see :func:`causalts.experimental.leadlag.lead_lag_profile`."""
+        from .experimental.leadlag import lead_lag_profile
+
+        return lead_lag_profile(self, df, **kwargs)
+
     def summary(self, mechanism_type="linear", top_k=5):
         """Print a one-page diagnostic report of the discovered graph.
 
