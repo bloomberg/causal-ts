@@ -64,6 +64,9 @@ def var_em_impute(
     Warns
     -----
     UserWarning
+        If fewer than two non-constant columns are left to fit the VAR. The
+        function then returns the column-mean fill without fitting a model.
+    UserWarning
         If ``T - p < 2 * K`` (too few rows to fit the VAR), where ``K`` counts
         only the non-constant columns. The function then returns the
         column-mean fill without fitting a model.
@@ -143,6 +146,14 @@ def _var_em(df, p, max_iter, tol, verbose):
     """VAR-EM loop of :func:`var_em_impute` for a frame with missing values."""
     nan_mask = df.isna()
     T, K = df.shape
+    if K < 2:
+        warnings.warn(
+            "var_em_impute: a VAR needs at least two non-constant columns, got "
+            f"{K}; falling back to column-mean fill.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return _initial_fill(df)
     if T - p < 2 * K:
         warnings.warn(
             f"var_em_impute: too few observations (T={T}, p={p}, K={K}) for VAR fitting; "

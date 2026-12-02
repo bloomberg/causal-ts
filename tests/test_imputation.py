@@ -97,6 +97,26 @@ def test_var_em_warns_on_too_few_obs():
     assert not result.isna().any().any()
 
 
+@pytest.mark.parametrize("with_constant", [False, True], ids=["alone", "plus_constant"])
+def test_var_em_one_varying_column_falls_back_to_mean(with_constant):
+    df = _make_var1_data(T=60, K=1)
+    df.iloc[[5, 20, 41], 0] = np.nan
+    if with_constant:
+        df["C"] = np.nan
+        df.loc[[3, 30], "C"] = 0.1
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        result = var_em_impute(df)
+    msgs = [x for x in w if "at least two non-constant columns" in str(x.message)]
+    assert len(msgs) == 1
+    assert msgs[0].filename == __file__  # warning points at the caller
+    expected = df.copy()
+    expected["X0"] = df["X0"].fillna(df["X0"].mean())
+    if with_constant:
+        expected["C"] = 0.1
+    pd.testing.assert_frame_equal(result, expected)
+
+
 def test_var_em_impute_docstring_example():
     import doctest
 
