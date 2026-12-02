@@ -186,6 +186,56 @@ Detectors (all subclass `causalts.regime.RegimeDetector`):
 `QuantileRegimeDetector`, `SeasonalRegimeDetector`, `ColumnRegimeDetector`,
 `EnsembleRegimeDetector`.
 
+### Calendar regimes
+
+`SeasonalRegimeDetector` assigns each row a regime from its date, so the frame
+needs a `DatetimeIndex` (otherwise it raises `ValueError`). The labels depend on
+`grouping`:
+
+| `grouping` | Labels | Meaning |
+| --- | --- | --- |
+| `"season"` (default) | 0–3 | Dec–Feb, Mar–May, Jun–Aug, Sep–Nov |
+| `"quarter"` | 0–3 | Q1–Q4 |
+| `"month"` | 0–11 | January–December |
+
+Set `RegimeConfig(n_regimes=...)` to the number of labels: `RegimeConfig`
+defaults to `n_regimes=3`, which leaves out label 3 (Sep–Nov) for
+`grouping="season"` and warns. Use `n_regimes=12` for `grouping="month"`.
+
+```python
+import numpy as np
+import pandas as pd
+
+from causalts import run_cedar
+from causalts.ci_tests import ParCorrGPU
+from causalts.regime import RegimeConfig, SeasonalRegimeDetector, run_regime_discovery
+
+idx = pd.date_range("2020-01-01", periods=4 * 365, freq="D")
+df = pd.DataFrame(
+    np.random.default_rng(0).normal(size=(len(idx), 3)), columns=list("abc"), index=idx
+)
+
+
+def discovery_fn(seg, max_lag, alpha, **kw):
+    # Forward the regime's alpha; a callback that ignores it uses Cedar's defaults.
+    return run_cedar(
+        seg,
+        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        max_lag=max_lag,
+        alpha_cond1=alpha,
+        alpha_cond2=alpha,
+    )
+
+
+res = run_regime_discovery(
+    df,
+    discovery_fn,
+    detector=SeasonalRegimeDetector(grouping="season"),
+    config=RegimeConfig(n_regimes=4, regime_names=["DJF", "MAM", "JJA", "SON"]),
+)
+print(sorted(res.regime_graphs))  # [0, 1, 2, 3]
+```
+
 ## Tigramite wrappers
 
 Run PCMCI, PCMCI+ and LPCMCI with causal-ts CI tests and get the same result
