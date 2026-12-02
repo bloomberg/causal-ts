@@ -1098,6 +1098,8 @@ def lges_discovery(df, max_lag=1, mode="lges", lambda_value=None):
     info : dict
         ``method``, ``mode``, ``score``, ``cpdag``, ``metrics``.
     """
+    if max_lag < 0:
+        raise ValueError("max_lag must be >= 0")
     data = df.values if isinstance(df, pd.DataFrame) else np.asarray(df)
     T_orig, d = data.shape
 

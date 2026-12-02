@@ -1342,6 +1342,8 @@ def run_cdnots(
     fact with ``result.to_binary(undirected=...)``, or losslessly with
     ``result.to_marks()``.
     """
+    if lag_list is None and num_lags is not None and num_lags < 0:
+        raise ValueError("num_lags must be >= 0")
     df = normalize_nullable_numeric(df)
     disc_out = cdnots_discovery(
         df=df,
@@ -1557,6 +1559,8 @@ def run_cdnots_plus(
     ``result.to_binary(undirected="bidirected")``, or losslessly with
     ``result.to_marks()``.
     """
+    if lag_list is None and num_lags is not None and num_lags < 0:
+        raise ValueError("num_lags must be >= 0")
     df = normalize_nullable_numeric(df)
     validate_priority(priority)
     validate_majority_gamma(majority_gamma)

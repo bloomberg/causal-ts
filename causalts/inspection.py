@@ -639,6 +639,8 @@ def inspect_df(df, max_lag=None):
         If no numeric column is left once non-numeric columns (dates, labels,
         timedeltas) are dropped. Subclass of ``ValueError``.
     """
+    if max_lag is not None and max_lag < 0:
+        raise ValueError("max_lag must be >= 0")
     # Booleans become 0/1 (numeric_frame). Any other non-numeric column (a
     # date, a label) is left out of everything, since discrete detection fails
     # on strings and discovery cannot read it either, and named in a warning.
