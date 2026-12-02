@@ -6,6 +6,7 @@ Original License: MIT License
 
 # SPDX-License-Identifier: MIT
 
+import functools
 import warnings
 from copy import deepcopy
 from dataclasses import dataclass
@@ -15,9 +16,10 @@ import pandas as pd
 import torch
 
 from .._warnings import external_stacklevel
+from ..ci_tests.abstain import last_outcome
 from ..ci_tests.kci_gpu import apply_H, rbf_kernel_gpu
 from ..utils.helpers import normalize_nullable_numeric
-from .ancestral import count_c_cols
+from .ancestral import count_c_cols, strict_lag_window
 from .meek import completes_forbidden_path, meek, reaches
 from .result import CdnotsResult
 from .skeleton_discovery import (
@@ -25,6 +27,7 @@ from .skeleton_discovery import (
     initialize_graph,
     lag_verification_pass,
     mci_skeleton,
+    release_sepsets,
     skeleton_cnst,
     skeleton_discovery,
     skeleton_discovery_pervar,
@@ -540,6 +543,12 @@ def _deep_lags(lags):
     return list(lags) + sorted(sums - set(lags))
 
 
+def _lagged_array(df, lags, n_drop):
+    """``df`` embedded at ``lags`` (lag 0 first), ``n_drop`` leading rows
+    dropped: the layout of the CDNOTS ``data`` arrays."""
+    return pd.concat([df.shift(i) for i in lags], axis=1).iloc[n_drop:].values
+
+
 def _deep_array(df, lags):
     """``(deep_lags, data_ext)``: ``df`` embedded at :func:`_deep_lags`."""
     ext_lags = _deep_lags(lags)
@@ -633,13 +642,22 @@ def _lag_refine_step(
     veto_alpha,
     skip=(),
     tested=None,
+    abstaining=False,
+    abstainer=None,
 ):
     """Run :func:`~.lag_refine.refine_lagged` on the deep embedding of ``df``.
 
     ``cg`` (an oriented graph) is modified in place and the changes returned.
     Swaps ``indep_test.data`` (and discrete indices) like
     :func:`_majority_collider_step` and restores them afterwards, also on
-    error.
+    error. With ``abstaining`` (data with gaps, or ``impute="mi"``) rows are
+    not pre-counted on the observed array: the test's own sample rule decides,
+    a query with too few rows is retested on a reduced set
+    (:class:`~causalts.ci_tests.abstain.ReducingCIT`; only its independence
+    counts, as a veto), and one it still abstains on is skipped (no change).
+    ``abstainer`` (the run's
+    :class:`~causalts.ci_tests.abstain.AbstainingCIT`) tags its audit log with
+    the ``"addback"`` / ``"veto"`` steps.
     """
     from ..ci_tests.stratified_cit import compute_discrete_indices
     from .lag_refine import refine_lagged
@@ -655,6 +673,8 @@ def _lag_refine_step(
     n_inst = data.shape[1] // (num_lags + 1)
 
     def enough_rows(cols):
+        if abstaining:
+            return True
         # cols = [X, Y] + Z, so len(cols) + 1 == |Z| + 3
         return int(complete[:, cols].all(axis=1).sum()) >= max(min_rows, len(cols) + 1)
 
@@ -692,6 +712,12 @@ def _lag_refine_step(
             enough_rows=enough_rows,
             skip=skip,
             tested=tested,
+            outcome=lambda: last_outcome(indep_test),
+            set_step=(
+                (lambda step, a: None)
+                if abstainer is None
+                else (lambda step, a: abstainer.set_context(step, a))
+            ),
         )
     finally:
         indep_test.data = data
@@ -712,6 +738,431 @@ def _is_discrete_aware(indep_test):
     return isinstance(indep_test, (StratifiedCIT, CMIknnMixedGPU)) or bool(
         getattr(indep_test, "handles_discrete", False)
     )
+
+
+#: ``impute_kwargs`` accepted by ``impute="mi"`` and their defaults.
+_MI_DEFAULTS = {
+    "m": 10,
+    "seed": 0,
+    "n_lags": None,
+    "n_sweeps": 50,
+    "ridge": 1.0,
+    "allow_short_imputation_lag": False,
+    "pooling": "auto",
+}
+
+
+def _mi_imputer_kwargs(mi_kw):
+    """The :func:`~causalts.imputation.mi_impute` subset of ``mi_kw``."""
+    return {k: v for k, v in mi_kw.items() if k != "pooling"}
+
+
+def _mi_check(test, impute_kwargs):
+    """Raise before imputing if ``test`` cannot be pooled with the chosen rule."""
+    from ..ci_tests.mi_pooled import resolve_mi_pool
+
+    return resolve_mi_pool(test, (impute_kwargs or {}).get("pooling", "auto"))
+
+
+def _mi_settings(impute_kwargs, max_lag):
+    """Resolved ``mi_impute`` keyword arguments from ``impute_kwargs``.
+
+    ``n_lags`` (the VAR order of the imputation model) defaults to the
+    algorithm's maximum tested lag exactly, so ``max_lag=0`` gives a VAR(0)
+    (no serial dependence in the imputation model); pass ``n_lags`` to use
+    more. ``n_lags`` below the maximum tested lag imputes every direct effect
+    at the deeper lags as absent, which biases those tests towards the null,
+    so it raises unless ``allow_short_imputation_lag=True`` (then it warns).
+    ``pooling`` (see :func:`~causalts.ci_tests.mi_pooled.resolve_mi_pool`)
+    goes to the wrapper; discovery imputes with the BVAR model only.
+    The returned dict has no ``allow_short_imputation_lag`` key.
+    """
+    unknown = set(impute_kwargs or {}) - set(_MI_DEFAULTS)
+    if unknown:
+        hint = ""
+        if "max_iter" in unknown:
+            hint = " ('max_iter' is now 'n_sweeps')"
+        if "model" in unknown or "order" in unknown:
+            hint = (
+                " (discovery imputes with the BVAR model only; the experimental "
+                "spline imputer is the standalone function "
+                "causalts.imputation.mi_impute(model='spline'))"
+            )
+        raise ValueError(
+            f"impute='mi' takes impute_kwargs {sorted(_MI_DEFAULTS)}, got unknown "
+            f"{sorted(unknown)}{hint}"
+        )
+    kw = {**_MI_DEFAULTS, **(impute_kwargs or {})}
+    max_lag = int(max_lag)
+    if kw["n_lags"] is None:
+        kw["n_lags"] = max_lag
+
+    def _is_int(v):
+        return isinstance(v, (int, np.integer)) and not isinstance(v, bool)
+
+    for key, low in (("m", 2), ("n_lags", 0), ("n_sweeps", 1), ("seed", None)):
+        if not _is_int(kw[key]) or (low is not None and kw[key] < low):
+            bound = "" if low is None else f" >= {low}"
+            raise ValueError(
+                f"impute='mi': impute_kwargs[{key!r}] must be an integer{bound}, "
+                f"got {kw[key]!r}"
+            )
+        kw[key] = int(kw[key])
+    from ..ci_tests.mi_pooled import POOLING_RULES
+
+    if kw["pooling"] not in POOLING_RULES:
+        raise ValueError(
+            f"impute='mi': impute_kwargs['pooling'] must be one of "
+            f"{POOLING_RULES}, got {kw['pooling']!r}"
+        )
+    r = kw["ridge"]
+    if (
+        isinstance(r, bool)
+        or not isinstance(r, (int, float, np.integer, np.floating))
+        or not np.isfinite(r)
+        or r <= 0
+    ):
+        raise ValueError(
+            f"impute='mi': impute_kwargs['ridge'] must be a finite number > 0, "
+            f"got {r!r}"
+        )
+    kw["ridge"] = float(r)
+    allow = kw.pop("allow_short_imputation_lag")
+    if not isinstance(allow, (bool, np.bool_)):
+        raise ValueError(
+            "impute='mi': impute_kwargs['allow_short_imputation_lag'] must be a "
+            f"bool, got {allow!r}"
+        )
+    if kw["n_lags"] < max_lag:
+        msg = (
+            f"impute='mi': n_lags={kw['n_lags']} is below the maximum tested lag "
+            f"{max_lag}. The imputation model then has no direct effect deeper "
+            "than n_lags, so the tests at those lags are biased towards "
+            "independence."
+        )
+        if not allow:
+            raise ValueError(
+                msg + " Use n_lags >= the maximum lag, or pass "
+                "allow_short_imputation_lag=True to accept the bias."
+            )
+        warnings.warn(msg, UserWarning, stacklevel=3)
+    return kw
+
+
+def _mi_wrap(indep_test, data, frames, df, lags, n_drop, mi_kw, extra=()):
+    """Wrap ``indep_test`` to pool over the imputed ``frames``.
+
+    Each frame goes through the embedding ``data`` came from: the same C
+    columns (the trailing columns of ``df``, which are never imputed), the
+    same lags and the same ``n_drop`` leading rows dropped. ``extra`` lists
+    further embeddings the engine will assign as ``indep_test.data``, as
+    ``(observed, lags, n_drop)``; their copies are registered with
+    :meth:`~causalts.ci_tests.mi_pooled.MIPooledCIT.add_mi_data`.
+    """
+    from ..ci_tests.mi_pooled import MIPooledCIT
+
+    n_x = frames[0].shape[1]
+    c_part = df.iloc[:, n_x:].reset_index(drop=True)
+    full = []
+    for f in frames:
+        g = pd.concat([f.reset_index(drop=True), c_part], axis=1)
+        g.columns = df.columns
+        full.append(g)
+
+    def copies(lg, n_rows_drop):
+        return [_lagged_array(g, lg, n_rows_drop) for g in full]
+
+    wrapper = MIPooledCIT(
+        indep_test, m=mi_kw["m"], seed=mi_kw["seed"], pooling=mi_kw["pooling"]
+    )
+    wrapper.set_mi_data(data, copies(lags, n_drop))
+    for observed, lg, n_rows_drop in extra:
+        wrapper.add_mi_data(observed, copies(lg, n_rows_drop))
+    return wrapper
+
+
+class _PlanStrengths:
+    """``strengths(var)`` for :func:`_reduction_plan`.
+
+    During phase 1 (:meth:`start_phase1`, then :meth:`hook` as the
+    ``rank_hook`` of :func:`~.skeleton_discovery.skeleton_discovery_pervar`)
+    only the current target's live strengths are known; every other variable
+    reads None, so phase 1 treats targets alike whatever order it processes
+    them in. After :meth:`finish`, phase 1's final strengths.
+    """
+
+    def __init__(self):
+        self.current = None  # (var, val_min, unknown) during phase 1
+        self.final = {}
+
+    def start_phase1(self):
+        self.current = (None, {}, set())
+
+    def hook(self, j, val_min, unknown):
+        self.current = (j, val_min, unknown)
+
+    def finish(self, parent_strength):
+        self.current = None
+        self.final = dict(parent_strength or {})
+
+    def __call__(self, var):
+        if self.current is None:
+            return self.final.get(var)
+        j, vm, unknown = self.current
+        if var != j:
+            return None
+        return {p: 0.0 if (p in unknown and v == np.inf) else v for p, v in vm.items()}
+
+
+#: Reduced-conditioning rule of CDNOTS+ with gaps (see :func:`_reduction_plan`):
+#: ``"tiered"`` (the default: the cause's shifted parents, then nodes neither
+#: endpoint ranks, then the effect's parents, weakest first within a tier, one
+#: at a time), ``"min_strength"`` (fewest removals, least strength discarded)
+#: or None (no reduction: abstain). Private; the alternatives are for
+#: ablations. The default was chosen in simulation: on 48 cells (10-60%
+#: missing) "tiered" had significantly higher F1 than "min_strength" in 14
+#: and lower in none, and lower SHD in 8 (higher in 2).
+_REDUCE_RULE = "tiered"
+
+
+def _reduction_plan(
+    rule,
+    n_inst,
+    c_start,
+    strengths,
+    slice_lags=None,
+    window_lags=None,
+    all_rows=False,
+    min_samples=lambda: 30,
+):
+    """``plan(X, Y, Z, data)`` for :class:`~causalts.ci_tests.abstain.ReducingCIT`.
+
+    Roles of a CDNOTS+ query's conditioning nodes: the effect is the endpoint
+    at the smaller lag (``Y`` on a tie). Nodes at the effect's lag (the
+    contemporaneous set MCI and the collider votes test) and C columns are
+    never dropped; dropping C reopens trend confounding; nor are the nodes in
+    ``protect`` (e.g. lag verification's other lags). Every other node is
+    droppable, with a strength: its strength as a parent of the effect
+    (``Y``-side) or, shifted back, of the cause (``X``-side; the larger if
+    both), or 0 if neither holds it. ``strengths(var)`` returns the strength
+    map ``{window node: s}`` of a variable's parents: during phase 1 the
+    engine's current one (the order phase 1 itself picks conditioning sets
+    by), afterwards phase 1's final strengths.
+
+    ``"min_strength"``: among the conditioning sets with the fewest removals
+    that pass the shared sample rule, the one that discards the least total
+    strength; ties keep the effect's parents, then the set with more rows.
+    Rows are predicted from the missing-value pattern of ``data`` (or, with
+    ``all_rows`` for imputed copies, every row counts); the CI test has the
+    last word: if it rejects the best sets (at most four of the minimum
+    size), the best one loses its weakest remaining node, one at a time. See
+    :func:`~causalts.ci_tests.abstain.min_removal_plan` for the search.
+
+    ``"tiered"``: the cause's shifted parents first, then nodes neither
+    holds, then the effect's parents, weakest first within a tier, one at a
+    time. A node's strength is its strongest phase-1 link to either endpoint,
+    so an effect-parent that is also a strong parent of the cause is kept
+    longer (the rule chosen in simulation).
+
+    ``slice_lags`` is the lag of each slice of the deepest array the test
+    reads (the window's slices come first, so it covers the window too) and
+    ``window_lags`` the window's; both default to contiguous lags (slice ==
+    lag), and are needed for a non-contiguous ``lag_list``.
+    """
+    from ..ci_tests.abstain import min_removal_plan
+
+    def lag_of(node):
+        s = int(node) // n_inst
+        return s if slice_lags is None else slice_lags[s]
+
+    win_slice = (
+        None if window_lags is None else {lag: k for k, lag in enumerate(window_lags)}
+    )
+
+    def strength_of(node, end):
+        diff = lag_of(node) - lag_of(end)
+        if diff <= 0:
+            return None
+        k = diff if win_slice is None else win_slice.get(diff)
+        if k is None:
+            return None
+        win = int(node) % n_inst + k * n_inst
+        return (strengths(int(end) % n_inst) or {}).get(win)
+
+    def roles(X, Y, Z, protect=frozenset()):
+        eff, cause = (X, Y) if lag_of(X) < lag_of(Y) else (Y, X)
+        eff_lag = lag_of(eff)
+        prot, drop = [], []
+        for pos, z in enumerate(Z):
+            z = int(z)
+            if z % n_inst >= c_start or lag_of(z) == eff_lag or z in protect:
+                prot.append(z)
+                continue
+            sy = strength_of(z, eff)
+            sx = strength_of(z, cause)
+            side = "y" if sy is not None else ("x" if sx is not None else "other")
+            vals = [float(v) for v in (sy, sx) if v is not None]
+            drop.append((z, max(vals) if vals else 0.0, side, pos))
+        return prot, drop
+
+    def info(dropped):
+        sides = {"x": 0, "y": 0, "other": 0}
+        for _z, _s, side, _p in dropped:
+            sides[side] += 1
+        return {"sides": sides}
+
+    def tiered(X, Y, Z, prot, drop):
+        tier = {"x": 0, "other": 1, "y": 2}
+        order = sorted(
+            drop,
+            key=lambda d: (tier[d[2]], d[1] if d[2] != "other" else -d[3]),
+        )
+        cur = [int(z) for z in Z]
+        gone = []
+        for d in order:
+            cur.remove(d[0])
+            gone.append(d)
+            yield tuple(cur), info(gone)
+
+    def min_strength(X, Y, Z, prot, drop, data):
+        if data is None:
+            yield from tiered(X, Y, Z, prot, drop)
+            return
+        arr = np.asarray(data)
+        n_min = int(min_samples())
+        n_prot = len(prot)
+
+        def need(n_kept):
+            # rows sample_adequate asks for with n_prot + n_kept conditions
+            return max(n_min, n_prot + n_kept + 4)
+
+        cols = [int(X), int(Y)] + prot
+        dcols = [d[0] for d in drop]
+        if len(dcols) > 62:  # beyond the bit patterns' width
+            yield from tiered(X, Y, Z, prot, drop)
+            return
+        if all_rows:
+            patterns = np.zeros(1, dtype=np.uint64)
+            counts = np.array([arr.shape[0]])
+        else:
+            ok = np.isfinite(arr[:, cols]).all(axis=1)
+            miss = ~np.isfinite(arr[ok][:, dcols])
+            w = np.left_shift(np.uint64(1), np.arange(len(dcols), dtype=np.uint64))
+            bits = (miss.astype(np.uint64) * w).sum(axis=1, dtype=np.uint64)
+            patterns, counts = np.unique(bits, return_counts=True)
+        cands = min_removal_plan(
+            dcols,
+            [d[1] for d in drop],
+            [d[2] == "y" for d in drop],
+            patterns,
+            counts,
+            need,
+        )
+        for dropped, _rows in cands[:4]:
+            gone = {dcols[i] for i in dropped}
+            yield (
+                tuple(int(z) for z in Z if int(z) not in gone),
+                info([drop[i] for i in dropped]),
+            )
+        # A test can be stricter than the shared sample rule (e.g. RAFT's
+        # feature check): then keep dropping from the best set, weakest
+        # first (parents of the effect last on ties).
+        if cands:
+            best = list(cands[0][0])
+            rest = sorted(
+                (i for i in range(len(dcols)) if i not in best),
+                key=lambda i: (drop[i][1], drop[i][2] == "y", i),
+            )
+            for i in rest:
+                best.append(i)
+                gone = {dcols[k] for k in best}
+                yield (
+                    tuple(int(z) for z in Z if int(z) not in gone),
+                    info([drop[k] for k in best]),
+                )
+
+    def plan(X, Y, Z, data=None, protect=frozenset()):
+        if not isinstance(X, (int, np.integer)) or not isinstance(Y, (int, np.integer)):
+            return iter(())
+        prot, drop = roles(X, Y, Z, protect)
+        if not drop:
+            return iter(())
+        if rule == "tiered":
+            return tiered(X, Y, Z, prot, drop)
+        return min_strength(X, Y, Z, prot, drop, data)
+
+    return plan
+
+
+def _stationarity_summary(frames):
+    """Aggregate ``attrs["mi_stationarity"]`` over the imputed copies
+    (frames, or their ``attrs`` dicts)."""
+    tot = {"rejected_draws": 0, "kept_previous": 0, "sweeps": 0}
+    for f in frames or []:
+        st = (f.attrs if hasattr(f, "attrs") else f).get("mi_stationarity") or {}
+        for k in tot:
+            tot[k] += int(st.get(k, 0))
+    return tot
+
+
+def _impute_info(impute, mi_kw, frames, pooling, untested_counts, abstainer=None):
+    """The resolved missing-data configuration and its diagnostics.
+
+    ``untested_counts`` is ``{reason: n}`` when the engine abstained on
+    untestable queries (data with gaps), else ``None``. With a CDNOTS+
+    ``abstainer`` it also records the reduced answers and the per-phase
+    outcome counts. Returns ``None`` when there is nothing to record
+    (complete data, no imputation).
+    """
+    if impute is None and untested_counts is None:
+        return None
+    info = {"impute": impute}
+    if impute == "mi" and mi_kw is not None:
+        info["mi"] = {**mi_kw, "pooling": pooling}
+        info["stationarity"] = _stationarity_summary(frames)
+    if untested_counts is not None:
+        info["untested_queries"] = int(sum(untested_counts.values()))
+        info["untested_by_reason"] = dict(untested_counts)
+    if abstainer is not None:
+        reduced = abstainer.reduced_info
+        by_n, sides, sizes = {}, {"x": 0, "y": 0, "other": 0}, {}
+        for (_x, _y, z, zu), plan_info in reduced.items():
+            k = len(z) - len(zu)
+            by_n[k] = by_n.get(k, 0) + 1
+            sizes[len(zu)] = sizes.get(len(zu), 0) + 1
+            for side, n in ((plan_info or {}).get("sides") or {}).items():
+                sides[side] += n
+        info["reduced_queries"] = len(reduced)
+        info["reduced_by_n_dropped"] = {int(k): v for k, v in sorted(by_n.items())}
+        info["reduced_tested_size"] = {int(k): v for k, v in sorted(sizes.items())}
+        info["reduced_dropped_by_side"] = sides
+        info["ci_outcomes"] = abstainer.outcome_counts()
+    return info
+
+
+def _attach_impute_info(result, indep_test, impute, mi_kw, frames, plus=False):
+    """Set ``result.impute_info`` and ``result.untested_queries`` (and, for
+    CDNOTS+ with gaps -- ``plus`` -- ``result.reduced_queries`` and
+    ``result.ci_audit``)."""
+    from ..ci_tests.abstain import AbstainingCIT
+
+    abstainer = indep_test if isinstance(indep_test, AbstainingCIT) else None
+    pooling = None
+    if frames is not None:
+        inner = abstainer.inner if abstainer is not None else indep_test
+        pooling = inner.pooling_name
+    counts = None if abstainer is None else abstainer.untested_counts
+    plus = abstainer if (plus and abstainer is not None) else None
+    result.impute_info = _impute_info(impute, mi_kw, frames, pooling, counts, plus)
+    result.untested_queries = [] if abstainer is None else abstainer.untested
+    if plus is not None:
+        result.reduced_queries = plus.reduced
+        result.ci_audit = plus.events
+        if result.impute_info is not None:
+            cg = getattr(result, "cg_sepset", None)
+            result.impute_info["collider_undecided_unknown"] = len(
+                getattr(cg, "undecided_by_unknown", ()) or ()
+            )
 
 
 def _resolve_discrete(df, indep_test, discrete_cols):
@@ -745,24 +1196,160 @@ def _resolve_discrete(df, indep_test, discrete_cols):
 
 
 def _resolve_knowledge(
-    knowledge, background_knowledge, var_names, num_lags, include_C, num_c_cols
+    knowledge,
+    background_knowledge,
+    var_names,
+    num_lags,
+    include_C,
+    num_c_cols,
+    lags=None,
+    algorithm="CDNOTS",
 ):
-    """AncestralKnowledge -> (BackgroundKnowledge, forbidden-ancestor pairs).
+    """CausalKnowledge -> (BackgroundKnowledge, forbidden-ancestor pairs,
+    "require any" groups, :class:`~.ancestral.ConstraintPlan`).
 
-    An explicit ``background_knowledge`` wins over ``knowledge``'s edge
-    constraints; the pairs are None when there are no forbidden ancestors.
+    Edge constraints in ``knowledge`` together with an explicit
+    ``background_knowledge`` raise; the pairs are None when there are no forbidden ancestors.
+    The groups are an :class:`~.lag_groups.AnyLagGroups`, or None; the plan
+    is None without knowledge.
     """
     forb_ancestor_pairs = None
+    any_groups = None
+    plan = None
     if knowledge is not None:
+        from ..knowledge_support import check_supported
+
+        check_supported(knowledge, algorithm)
+        from .ancestral import KIND_ANCESTOR
+
+        # any edge kind, from the same source records as check_supported
+        if background_knowledge is not None and knowledge.kinds() - {KIND_ANCESTOR}:
+            raise ValueError(
+                "knowledge has edge constraints and background_knowledge is also "
+                "given; pass the edge constraints through one of them only "
+                "(ancestor-only knowledge can be combined with background_knowledge)."
+            )
+        lags = list(range(num_lags + 1)) if lags is None else list(lags)
+        # Every edge constraint (legacy ones included) is validated and
+        # compiled once: unknown or duplicate names, a required edge out of
+        # the window or backwards in time, required-and-forbidden, lag-0
+        # cycles. Legacy edge lags are window slots.
+        plan = knowledge.compile(var_names, lags, legacy_edges=True, legacy_window=lags)
         if background_knowledge is None:
-            background_knowledge = knowledge.to_background_knowledge(
-                var_names, num_lags, include_C, num_c_cols=num_c_cols
+            background_knowledge = plan_background_knowledge(
+                plan, num_lags, include_C, num_c_cols, window=lags
+            )
+        if plan.any_groups:
+            from .lag_groups import AnyLagGroups
+
+            slot = {lag: s for s, lag in enumerate(lags)}
+            groups = {
+                pair: tuple(slot[lg] for lg in group) for pair, group in plan.any_groups
+            }
+            n_per_lag = len(var_names) + count_c_cols(include_C, num_c_cols)
+            required0 = sorted({(c, e) for c, e, lg in plan.required if lg == 0})
+            any_groups = AnyLagGroups(
+                groups, n_per_lag, var_names, lags, required0=required0
             )
         if knowledge._forbidden_ancestors:
             forb_ancestor_pairs = knowledge.resolve_forbidden_ancestor_pairs(
                 var_names, num_lags, include_C, num_c_cols=num_c_cols
             )
-    return background_knowledge, forb_ancestor_pairs
+    return background_knowledge, forb_ancestor_pairs, any_groups, plan
+
+
+def _report_knowledge_dropped(result):
+    """``result.knowledge_dropped`` from the graph's record (see
+    ``skeleton_discovery._remove_knowledge_class``), named, and warned."""
+    names = list(result.var_names)
+    d = len(names)
+
+    def name(i):
+        return names[i] if i < d else f"C{i - d}"
+
+    raw = getattr(result.graph, "knowledge_dropped", None) or []
+    result.knowledge_dropped = [(name(x), name(y), 0, why) for x, y, why in raw]
+    if result.knowledge_dropped:
+        listed = "; ".join(
+            f"{c} - {e} ({why})" for c, e, _, why in result.knowledge_dropped
+        )
+        warnings.warn(
+            "the knowledge removed lag-0 adjacencies the data kept (one "
+            f"direction forbidden, the other not allowed): {listed}. See "
+            "result.knowledge_dropped.",
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
+
+
+def _check_cdnots_output(result):
+    """Final invariant on the result for the knowledge plan: forbidden cells
+    absent (an undirected lag-0 pair counts as present: it permits both
+    directions), required cells and a lag of every any-group present and
+    directed, the required lag-0 edges acyclic.
+
+    ``cg_tig``'s lag axis is the window slots, ``[0] + lag_list`` in the
+    order given (``plan.lags`` is sorted), so the plan's cells are mapped to
+    slots first. CDNOTS+ drops undirected lag-0 pairs from
+    ``cg_tig``; the lag-0 marks put them back as set both ways."""
+    plan = getattr(result, "knowledge_plan", None)
+    if plan is None:
+        return
+    from .ancestral import check_plan_output
+
+    lag_list = getattr(result, "lag_list", None)
+    window = [0] + list(lag_list) if lag_list is not None else list(plan.lags)
+    slot = {lag: s for s, lag in enumerate(window)}
+    g = np.array(result.cg_tig, dtype=int, copy=True)
+    marks = result.to_marks() if hasattr(result, "to_marks") else None
+    if marks is not None and marks.shape == g.shape:
+        both = (marks[:, :, 0] == "o-o") | (marks[:, :, 0] == "x-x")
+        g[:, :, 0][both | both.T] = 1
+
+    def cells(cs):
+        return {(c, e, slot[lg]) for c, e, lg in cs}
+
+    check_plan_output(
+        g,
+        cells(plan.forbidden),
+        cells(plan.required),
+        [(pair, tuple(slot[lg] for lg in lags)) for pair, lags in plan.any_groups],
+        list(plan.var_names),
+        "CDNOTS",
+        cpdag_lag0=True,
+        # AnyLagGroups.pin checks the kept copies; other lag-0 copies of a
+        # group are oriented by the data
+        group_arcs=False,
+        lag_labels=window,
+    )
+
+
+def plan_background_knowledge(plan, num_lags, include_C, num_c_cols=None, window=None):
+    """A :class:`~.ancestral.ConstraintPlan`'s cells as a causal-learn
+    BackgroundKnowledge over the CDNOTS window. ``window`` is the lag of each
+    window slot (``[0] + lag_list``; default ``plan.lags``). An
+    ``add_required_edge`` copy away from lag 0 stays required too, as it was
+    given."""
+    names = list(plan.var_names)
+    window = plan.lags if window is None else window
+    slot = {lag: s for s, lag in enumerate(window)}
+
+    def tuples(cells):
+        return [(names[c], names[e], slot[lg], 0) for c, e, lg in sorted(cells)]
+
+    required = tuples(plan.required) + [
+        (names[c], names[e], c_slot, e_slot)
+        for c, e, c_slot, e_slot in plan.legacy_required_slots
+        if min(c_slot, e_slot) > 0
+    ]
+    return make_background_knowledge(
+        var_names=names,
+        num_lags=num_lags,
+        include_C=include_C,
+        num_c_cols=num_c_cols,
+        forbidden=tuples(plan.forbidden) or None,
+        required=required or None,
+    )
 
 
 def make_background_knowledge(
@@ -869,7 +1456,7 @@ def make_background_knowledge(
     return bk
 
 
-def cdnots_discovery(
+def _cdnots_discovery_impl(
     df,
     indep_test,
     num_lags=1,
@@ -897,6 +1484,7 @@ def cdnots_discovery(
     orient_margin=0.0,
     collider_search="full",
     majority_gamma=0.5,
+    skeleton_early_stop=False,
     _skeleton_only=False,
 ):
     """Discover a CDNOTS causal graph.
@@ -934,6 +1522,12 @@ def cdnots_discovery(
         non-collider in at least ``1 - majority_gamma``; shares in between
         leave the triple ambiguous. ``0.5`` is the plain majority rule.
         Ignored when ``contemp_collider_rule`` is None.
+    skeleton_early_stop : bool, default False
+        Opt-in skeleton speed-up; requires ``stable=True`` (ignored
+        otherwise). It can change the skeleton under
+        ``max_combinations``, and leaves ``pvalue_matrix`` and
+        ``graph.sepset`` incomplete. See
+        :func:`~causalts.cdnots.skeleton_discovery.skeleton_discovery`.
     _skeleton_only : bool, default False
         Private. Stop after the skeleton and the time ordering of lagged edges:
         no collider, Meek or C-node orientation. The binary graph's lagged slices
@@ -945,6 +1539,9 @@ def cdnots_discovery(
     """
     validate_priority(priority)
     validate_majority_gamma(majority_gamma)
+    if lag_list is not None:
+        # each lag labels one graph slot: a repeat or a 0 would alias slots
+        lag_list = strict_lag_window(lag_list, "lag_list")
     if _skeleton_only and knowledge is not None and knowledge.has_path_constraints:
         raise ValueError(
             "_skeleton_only cannot honour path-level knowledge (required or "
@@ -960,13 +1557,34 @@ def cdnots_discovery(
         raise ValueError(
             "collider_search must be 'full' or 'sepset', " f"got {collider_search!r}"
         )
-    discrete_cols, indep_test = _resolve_discrete(df, indep_test, discrete_cols)
-
-    _IMPUTE_CHOICES = {None, "pairwise_complete", "var_em", "causal_iterative"}
+    _IMPUTE_CHOICES = {None, "pairwise_complete", "var_em", "causal_iterative", "mi"}
     impute_kwargs = impute_kwargs or {}
+    _mi_kw = None
     if impute not in _IMPUTE_CHOICES:
         raise ValueError(f"impute must be one of {_IMPUTE_CHOICES}, got {impute!r}")
-    if impute in ("var_em", "causal_iterative") and not df.isna().any().any():
+    if impute == "mi":
+        # Fail before the (expensive) imputation, and before discrete
+        # detection could wrap the test in StratifiedCIT.
+        _mi_kw = _mi_settings(impute_kwargs, max(lag_list) if lag_list else num_lags)
+        _mi_check(indep_test, _mi_kw)
+        # Discrete columns matter only once imputation happens: on complete
+        # data impute='mi' is skipped and behaves exactly as impute=None.
+        if df.isna().any().any():
+            found = (
+                _detect_discrete_cols(df, df.shape[0])
+                if discrete_cols is None
+                else discrete_cols
+            )
+            if found:
+                raise NotImplementedError(
+                    f"impute='mi' does not support discrete columns "
+                    f"({list(found)}); pass discrete_cols=[] to treat them as "
+                    "continuous, or use impute=None"
+                )
+            discrete_cols = []
+    discrete_cols, indep_test = _resolve_discrete(df, indep_test, discrete_cols)
+
+    if impute in ("var_em", "causal_iterative", "mi") and not df.isna().any().any():
         warnings.warn(
             f"impute='{impute}' was set but the DataFrame has no NaN values; "
             "skipping imputation.",
@@ -974,6 +1592,7 @@ def cdnots_discovery(
             stacklevel=2,
         )
         impute = None
+    _mi_frames = None
     if impute == "var_em":
         from ..imputation import var_em_impute
 
@@ -1024,14 +1643,34 @@ def cdnots_discovery(
         num_c_cols = 0
         _c_node_names = None
 
+    if impute == "mi":
+        from ..imputation import mi_impute
+
+        # The C columns are predictors in the imputation model: a CI test that
+        # conditions on C needs draws that respect each variable's relation
+        # to it. The CI tests read every copy; the observed df (with NaN)
+        # stays the one phase three, the result and the ancestral pass see,
+        # as with impute=None.
+        _mi_frames = mi_impute(
+            _df_orig,
+            exog=C_data if include_C else None,
+            **_mi_imputer_kwargs(_mi_kw),
+        )
+
     # Needs the number of C columns, so it comes after C is built.
-    background_knowledge, _forb_ancestor_pairs = _resolve_knowledge(
+    (
+        background_knowledge,
+        _forb_ancestor_pairs,
+        _any_groups,
+        _knowledge_plan,
+    ) = _resolve_knowledge(
         knowledge,
         background_knowledge,
         _var_names_orig,
         num_lags,
         include_C,
         num_c_cols,
+        lags=lags,
     )
 
     data_lagged = pd.concat([df.shift(i) for i in lags], axis=1)
@@ -1039,7 +1678,22 @@ def cdnots_discovery(
     n_drop = 2 * max(lags) if lags else 0
     data = data_lagged.iloc[n_drop:].values
 
-    indep_test.data = data
+    if _mi_frames is not None:
+        indep_test = _mi_wrap(indep_test, data, _mi_frames, df, lags, n_drop, _mi_kw)
+    else:
+        indep_test.data = data
+    if _mi_frames is not None or np.isnan(data).any():
+        # Missing values: an untestable query (too few complete rows, a
+        # numerical failure) is an explicit status, not p = 1. The skeleton
+        # and collider searches keep the adjacency and record the query.
+        from ..ci_tests.abstain import AbstainingCIT
+
+        indep_test = AbstainingCIT(indep_test)
+    else:
+        from ..ci_tests.abstain import enable_strict
+
+        # A test left strict by an earlier run with gaps answers as before.
+        enable_strict(indep_test, False)
 
     if hasattr(indep_test, "set_lag_structure"):
         indep_test.set_lag_structure(n_vars=df.shape[1], lags=lags)
@@ -1070,15 +1724,27 @@ def cdnots_discovery(
         max_combinations=max_combinations,
         num_lags=num_lags,
         background_knowledge=background_knowledge,
+        skeleton_early_stop=skeleton_early_stop,
+        any_groups=_any_groups,
     )
     if return_pvals:
         cg_skel, pvals = skel_result
+        if hasattr(indep_test, "is_untested"):
+            # An abstained query has no p-value: keep its UNTESTED_P out of
+            # the records, so the matrix shows NaN (or the tested evidence).
+            pvals = [r for r in pvals if not indep_test.is_untested(*r[:3])]
         num_inst_vars = data.shape[1] // (num_lags + 1)
         pvalue_matrix = build_pvalue_matrix(pvals, num_inst_vars, num_lags)
     else:
         cg_skel = skel_result
         pvals = None
         pvalue_matrix = None
+    _knowledge_unsupported = []
+    if _any_groups:
+        # The kept copy of each "require any" group is required from here on.
+        background_knowledge, _knowledge_unsupported = _any_groups.pin(
+            cg_skel, background_knowledge
+        )
 
     _lv_stats = None
     if lag_verify:
@@ -1103,6 +1769,7 @@ def cdnots_discovery(
         forbidden_ancestor_pairs=_forb_ancestor_pairs,
     )
     if _skeleton_only:
+        release_sepsets(cg_skel_cnst)
         cg_tig = cdnots_to_tigramite_graph(
             cg_skel_cnst,
             num_lags=num_lags,
@@ -1129,6 +1796,9 @@ def cdnots_discovery(
             c_node_names=_c_node_names,
             undirected_policy="bidirected",
         )
+        _attach_impute_info(result, indep_test, impute, _mi_kw, _mi_frames)
+        result.knowledge_unsupported = _knowledge_unsupported
+        result.knowledge_plan = _knowledge_plan
         return (result, cg_tig, pvals) if return_pvals else (result, cg_tig)
     # The majority rule searches the window neighbours of both endpoints,
     # lagged ones included, as PC on the window does. Restricting it to
@@ -1150,6 +1820,9 @@ def cdnots_discovery(
         majority_gamma=majority_gamma,
         parentless=_c_nodes(cg_skel_cnst, num_lags, include_C, num_c_cols),
     )
+    # Nothing reads the separating sets after the collider step: let go of
+    # the CI test the lazy ones (skeleton_early_stop) hold, and store plain tuples.
+    release_sepsets(cg_skel_cnst, cg_sepset)
     cg_meek = meek(
         cg_sepset,
         background_knowledge=background_knowledge,
@@ -1224,11 +1897,48 @@ def cdnots_discovery(
         undirected_policy="bidirected",
     )
     result.ancestral_violations = _anc_violations
+    result.knowledge_unsupported = _knowledge_unsupported
+    result.knowledge_plan = _knowledge_plan
+    _check_cdnots_output(result)
+    _report_knowledge_dropped(result)
     _report_ancestral_violations(_anc_violations)
+    _attach_impute_info(result, indep_test, impute, _mi_kw, _mi_frames)
 
     if return_pvals:
         return result, cg_tig, pvals
     return result, cg_tig
+
+
+def _public_wraps(impl):
+    """``functools.wraps`` that keeps the wrapper's own ``__name__`` and
+    ``__qualname__``, so the public function still pickles (multiprocessing)."""
+
+    def deco(wrapper):
+        name, qualname = wrapper.__name__, wrapper.__qualname__
+        out = functools.wraps(impl)(wrapper)
+        out.__name__, out.__qualname__ = name, qualname
+        return out
+
+    return deco
+
+
+@_public_wraps(_cdnots_discovery_impl)
+def cdnots_discovery(*args, **kwargs):
+    # With gaps the CI test is put in strict mode (an untestable query raises
+    # CIUntestableError); give the caller's object back in the mode it came
+    # in, whatever happens, so other engines still get the legacy answers.
+    import inspect
+
+    from ..ci_tests.abstain import enable_strict
+
+    bound = inspect.signature(_cdnots_discovery_impl).bind_partial(*args, **kwargs)
+    test = bound.arguments.get("indep_test")
+    prev = bool(getattr(test, "strict_untestable", False))
+    try:
+        return _cdnots_discovery_impl(*args, **kwargs)
+    finally:
+        if test is not None:
+            enable_strict(test, prev)
 
 
 from ..algorithms import register_algorithm  # noqa: E402
@@ -1262,6 +1972,7 @@ def run_cdnots(
     orient_margin=0.0,
     collider_search="full",
     majority_gamma=0.5,
+    skeleton_early_stop=False,
 ):
     """CDNOTS causal discovery — returns a single :class:`CdnotsResult` object.
 
@@ -1277,7 +1988,8 @@ def run_cdnots(
     num_lags : int
         Maximum lag for time-embedding.
     lag_list : list of int or None
-        Explicit lag list (overrides num_lags).
+        Explicit lag list (overrides num_lags): distinct integers >= 1, in
+        any order (the order of the graph's lag slots).
     include_C : bool
         Include the time-index nonstationarity node C.
     alpha : float
@@ -1296,16 +2008,55 @@ def run_cdnots(
     show_progress : bool
         Show tqdm progress bar.
     impute : str or None
-        Imputation strategy (None, 'pairwise_complete', 'var_em',
-        'causal_iterative').
+        Imputation strategy. ``None`` / ``'pairwise_complete'``: each CI test
+        drops its rows with a NaN (per-test complete case). ``'mi'``: multiple
+        imputation; ``m`` stochastic completions
+        (:func:`causalts.imputation.mi_impute`, a Bayesian VAR) each go
+        through the lag / C embedding and every CI test is pooled over them
+        (:class:`~causalts.ci_tests.mi_pooled.MIPooledCIT`): Rubin's rules for
+        ``ParCorrGPU`` (``GCM`` / ``PCM`` experimental); for KCI, SplitKCI,
+        RCoT, CMIknn, RAFT, DFCIT and WGCM experimental pooled p-values
+        (``pooling="auto"`` picks D2 with an
+        :class:`~causalts.ci_tests.mi_pooled.ExperimentalMIPoolingWarning`;
+        ``"licht_rubin"`` by name). The imputer stays linear-Gaussian with a
+        nonlinear test, so nonlinear value-dependent (MAR) gaps can make the
+        pooled test over-reject. Assumes MAR and a roughly stationary series;
+        measured cost at ``m=10`` about 14x complete-case discovery with
+        ``ParCorrGPU``, 3-26x with RaFT and 12-65x with RCoT. Phase three still scores the
+        observed rows. ``'var_em'`` / ``'causal_iterative'``: a single fill
+        before discovery, which inflates false positives. With gaps (``None``,
+        ``'pairwise_complete'``, ``'mi'``) an untestable query (too few
+        complete rows, a numerical failure) is not read as independence: the
+        adjacency is kept and the query recorded in ``result.untested_queries``
+        and ``result.impute_info``.
     impute_kwargs : dict or None
-        Extra kwargs for imputation.
+        Extra kwargs for imputation; for ``'mi'``: ``m`` (10), ``seed`` (0),
+        ``n_lags`` (the maximum lag; lower raises unless
+        ``allow_short_imputation_lag=True``), ``n_sweeps`` (50) and ``ridge``
+        (1.0), and ``pooling`` (``"auto"``, ``"rubin"``, ``"d2"``,
+        ``"licht_rubin"``). The resolved values, including the pooling rule,
+        are in ``result.impute_info["mi"]``. The experimental spline imputer is
+        the standalone ``mi_impute(model="spline")``, not a discovery option.
     discrete_cols : list or None
         Discrete column names (auto-detected if None; ``[]`` opts out). A CI
         test that cannot handle discrete columns is wrapped in
         ``StratifiedCIT``.
     background_knowledge : BackgroundKnowledge or None
         Domain constraints (forbidden/required edges).
+    knowledge : CausalKnowledge or None
+        Edge and path constraints. Lag ranges from
+        :meth:`~causalts.cdnots.ancestral.CausalKnowledge.forbid_edge` /
+        :meth:`~causalts.cdnots.ancestral.CausalKnowledge.require_edge` are
+        enforced in the skeleton: forbidden lags are never tested,
+        ``quantifier="all"`` lags are required, and under ``quantifier="any"`` a removal
+        that would delete every lag copy of the pair is vetoed for the copy
+        with the smallest max p-value; the strongest surviving copy is then
+        protected through the later steps. Groups kept only by the veto are
+        listed in ``result.knowledge_unsupported``. A kept copy stays an
+        adjacency, so it enters the conditioning sets of the effect's other
+        tests (and its neighbours'): those tests can change, and a wrong prior
+        adds a noise node to them. Lag-range constraints cannot be combined
+        with ``background_knowledge`` (raises).
     lag_verify : bool
         Run multi-lag redundancy pass after skeleton.
     alpha_lv : float or None
@@ -1326,6 +2077,20 @@ def run_cdnots(
         0.5, the plain majority rule). A collider needs the middle node in at
         most this share of the separating sets, a non-collider in at least
         ``1 - majority_gamma``; shares in between leave the triple ambiguous.
+    skeleton_early_stop : bool
+        Opt-in speed-up of the skeleton search (default False); requires
+        ``stable=True`` and is ignored otherwise. Faster: it
+        stops testing a pair at a depth once it is found independent, and
+        tests a pair's remaining separating sets only if a collider rule
+        reads them. With ``max_combinations=None`` and a deterministic test
+        the skeleton and the orientation are unchanged; ``pvalue_matrix``
+        and ``graph.sepset`` are not (skipped tests leave gaps). **It can change the
+        skeleton when the** ``max_combinations`` **cap is active**: it then
+        freezes the neighbour ranking at the start of each depth (canonical
+        PC-stable, Colombo & Maathuis 2014).
+        In a benchmark at cap 20, about 4-6% of skeletons differed with GCM
+        and SplitKCI, at equivalent accuracy; batched ParCorr is unchanged.
+        See :func:`~causalts.cdnots.skeleton_discovery.skeleton_discovery`.
 
     Returns
     -------
@@ -1371,12 +2136,12 @@ def run_cdnots(
         orient_margin=orient_margin,
         collider_search=collider_search,
         majority_gamma=majority_gamma,
+        skeleton_early_stop=skeleton_early_stop,
     )
     return disc_out[0]
 
 
-@register_algorithm("cdnots+")
-def run_cdnots_plus(
+def _run_cdnots_plus_impl(
     df,
     indep_test,
     num_lags=1,
@@ -1425,7 +2190,8 @@ def run_cdnots_plus(
     num_lags : int
         Maximum lag for time-embedding.
     lag_list : list of int or None
-        Explicit lag list (overrides num_lags).
+        Explicit lag list (overrides num_lags): distinct integers >= 1, in
+        any order (the order of the graph's lag slots).
     include_C : bool
         Include the time-index nonstationarity node C.
     alpha : float
@@ -1446,16 +2212,73 @@ def run_cdnots_plus(
     show_progress : bool
         Show tqdm progress bar.
     impute : str or None
-        Imputation strategy (None, 'pairwise_complete', 'var_em',
-        'causal_iterative').
+        Imputation strategy, as in :func:`run_cdnots`. ``None`` /
+        ``'pairwise_complete'``: each CI test drops its rows with a NaN.
+        ``'mi'``: multiple imputation; every CI test, in every phase (skeleton,
+        MCI, collider votes, lag verification, add-back / veto), is pooled
+        over ``m`` imputed copies, each embedded at that phase's lags (same
+        supported tests, pooling rules and caveats as :func:`run_cdnots`).
+        ``'var_em'`` / ``'causal_iterative'``: a single fill before discovery.
+        With gaps (``None``, ``'pairwise_complete'``, ``'mi'``) each CI test
+        uses the rows complete for that query (test-wise complete-case
+        deletion), and a query with too few such rows is retested on a
+        smaller conditioning set, in every phase (skeleton, MCI, collider
+        votes, lag verification, add-back / veto). Nodes at the effect's lag
+        and C columns are never dropped (nor, in lag verification, the other
+        lags under test). The rest are dropped one at a time until the test
+        answers, in tiers: first the cause's shifted parents, then nodes
+        neither endpoint ranks as a parent, then the effect's parents;
+        weakest first within a tier by phase-1 strength, a node's strongest
+        link to either endpoint. During phase 1 only the current target's
+        strengths exist (the strength phase 1 currently ranks the effect's
+        parents by), so for a query between two variables the cause's
+        shifted parents are unranked and fall in the middle tier. Only an
+        independence found on the smaller set is used: it removes the link,
+        and the set tested is its p-value record; its explicit part (inside
+        the engine's conditioning set) is the separating set. Under the causal
+        Markov and adjacency-faithfulness assumptions that rules out a direct
+        edge when the data are missing completely at random; when
+        missingness depends on observed values (MAR), deleting rows per test
+        can hide separating sets and leave extra edges. A dependence found on
+        the smaller set answers a different query (a dropped node can leave
+        a confounding path open), so it is treated like an untestable query:
+        the link stays, it updates no numeric strength (a parent with no
+        usable full answer yet is ranked last) and gives no p-value, it
+        contributes an unknown collider vote (a collider is oriented only if
+        every outcome of such votes gives the same class), and the add-back
+        / veto leave the link as it is.
+        Reduced answers are in ``result.reduced_queries`` as ``(X, Y, Z,
+        Z_used)``, abstentions in ``result.untested_queries``, and every call
+        not answered in full in ``result.ci_audit``;
+        ``result.impute_info["ci_outcomes"]`` counts full, reduced-independent,
+        reduced-dependent, untestable and numerical-failure answers per phase
+        (events and distinct queries): five kinds read from the three-way
+        ``CIOutcome.status`` (full, reduced, untestable) and the level.
     impute_kwargs : dict or None
-        Extra kwargs for imputation.
+        Extra kwargs for imputation; for ``'mi'`` the same keys and defaults
+        as :func:`run_cdnots` (``m``, ``seed``, ``n_lags``, ``n_sweeps``,
+        ``ridge``, ``allow_short_imputation_lag``, ``pooling``), resolved in
+        ``result.impute_info["mi"]``.
     discrete_cols : list or None
         Discrete column names (auto-detected if None; ``[]`` opts out). A CI
         test that cannot handle discrete columns is wrapped in
         ``StratifiedCIT``.
     background_knowledge : BackgroundKnowledge or None
         Domain constraints (forbidden/required edges).
+    knowledge : CausalKnowledge or None
+        Edge and path constraints. Lag ranges from
+        :meth:`~causalts.cdnots.ancestral.CausalKnowledge.forbid_edge` /
+        :meth:`~causalts.cdnots.ancestral.CausalKnowledge.require_edge` are
+        enforced in the skeleton: forbidden lags are never tested,
+        ``quantifier="all"`` lags are required, and under ``quantifier="any"`` a removal
+        that would delete every lag copy of the pair is vetoed for the copy
+        with the smallest max p-value; the strongest surviving copy is then
+        protected through the later steps. Groups kept only by the veto are
+        listed in ``result.knowledge_unsupported``. A kept copy stays an
+        adjacency, so it enters the conditioning sets of the effect's other
+        tests (and its neighbours'): those tests can change, and a wrong prior
+        adds a noise node to them. Lag-range constraints cannot be combined
+        with ``background_knowledge`` (raises).
     lag_verify : bool
         Run multi-lag redundancy pass after skeleton.
     alpha_lv : float or None
@@ -1564,6 +2387,9 @@ def run_cdnots_plus(
     df = normalize_nullable_numeric(df)
     validate_priority(priority)
     validate_majority_gamma(majority_gamma)
+    if lag_list is not None:
+        # each lag labels one graph slot: a repeat or a 0 would alias slots
+        lag_list = strict_lag_window(lag_list, "lag_list")
     if lag0_orient not in (None, "lingam"):
         raise ValueError(f"lag0_orient must be None or 'lingam', got {lag0_orient!r}")
     for _name, _a in (
@@ -1601,13 +2427,34 @@ def run_cdnots_plus(
                 f"addback_alpha / veto_alpha need an integer num_lags >= 1, got "
                 f"{num_lags!r}"
             )
-    discrete_cols, indep_test = _resolve_discrete(df, indep_test, discrete_cols)
-
-    _IMPUTE_CHOICES = {None, "pairwise_complete", "var_em", "causal_iterative"}
+    _IMPUTE_CHOICES = {None, "pairwise_complete", "var_em", "causal_iterative", "mi"}
     impute_kwargs = impute_kwargs or {}
+    _mi_kw = None
     if impute not in _IMPUTE_CHOICES:
         raise ValueError(f"impute must be one of {_IMPUTE_CHOICES}, got {impute!r}")
-    if impute in ("var_em", "causal_iterative") and not df.isna().any().any():
+    if impute == "mi":
+        # As in CDNOTS: fail before the (expensive) imputation, and before
+        # discrete detection could wrap the test in StratifiedCIT.
+        _mi_kw = _mi_settings(impute_kwargs, max(lag_list) if lag_list else num_lags)
+        _mi_check(indep_test, _mi_kw)
+        # On complete data impute='mi' is skipped (== impute=None), so
+        # discrete columns matter only when there are gaps.
+        if df.isna().any().any():
+            found = (
+                _detect_discrete_cols(df, df.shape[0])
+                if discrete_cols is None
+                else discrete_cols
+            )
+            if found:
+                raise NotImplementedError(
+                    f"impute='mi' does not support discrete columns "
+                    f"({list(found)}); pass discrete_cols=[] to treat them as "
+                    "continuous, or use impute=None"
+                )
+            discrete_cols = []
+    discrete_cols, indep_test = _resolve_discrete(df, indep_test, discrete_cols)
+
+    if impute in ("var_em", "causal_iterative", "mi") and not df.isna().any().any():
         warnings.warn(
             f"impute='{impute}' was set but the DataFrame has no NaN values; "
             "skipping imputation.",
@@ -1664,14 +2511,34 @@ def run_cdnots_plus(
         num_c_cols = 0
         _c_node_names = None
 
+    _mi_frames = None
+    if impute == "mi":
+        from ..imputation import mi_impute
+
+        # As in CDNOTS: C is a predictor of the imputation model, the CI
+        # tests read every copy, and the observed df (with NaN) is what the
+        # orientation tail and the result see.
+        _mi_frames = mi_impute(
+            _df_orig,
+            exog=C_data if include_C else None,
+            **_mi_imputer_kwargs(_mi_kw),
+        )
+
     # Needs the number of C columns, so it comes after C is built.
-    background_knowledge, _forb_ancestor_pairs = _resolve_knowledge(
+    (
+        background_knowledge,
+        _forb_ancestor_pairs,
+        _any_groups,
+        _knowledge_plan,
+    ) = _resolve_knowledge(
         knowledge,
         background_knowledge,
         _var_names_orig,
         num_lags,
         include_C,
         num_c_cols,
+        lags=lags,
+        algorithm="CDNOTS+",
     )
 
     data_lagged = pd.concat([df.shift(i) for i in lags], axis=1)
@@ -1680,8 +2547,63 @@ def run_cdnots_plus(
     # PCMCI+'s _get_array which uses T - 2*tau_max samples.
     n_drop = 2 * max(lags) if lags else 0
     data = data_lagged.iloc[n_drop:].values
+    # The deeper array that MCI, the collider votes and the lagged-link
+    # refinement read (see _deep_lags).
+    ext_lags, data_ext = _deep_array(df, lags) if num_lags > 0 else (lags, None)
 
-    indep_test.data = data
+    if _mi_frames is not None:
+        # Those phases assign indep_test.data = data_ext; the wrapper switches
+        # to the copies embedded the same way (registered here).
+        indep_test = _mi_wrap(
+            indep_test,
+            data,
+            _mi_frames,
+            df,
+            lags,
+            n_drop,
+            _mi_kw,
+            extra=[] if data_ext is None else [(data_ext, ext_lags, 2 * max(lags))],
+        )
+    else:
+        indep_test.data = data
+    _abstainer = None
+    _strengths = _PlanStrengths()
+
+    # data_ext reads max(lags) earlier rows of df than data does, so check both.
+    if (
+        _mi_frames is not None
+        or np.isnan(data).any()
+        or (data_ext is not None and np.isnan(data_ext).any())
+    ):
+        # Missing values: an untestable query (too few complete rows, a
+        # numerical failure) is an explicit status, not p = 1. Every phase
+        # that removes a link on a CI result keeps it; the add-back and veto
+        # skip the query (see _lag_refine_step).
+        from ..ci_tests.abstain import AbstainingCIT, ReducingCIT
+
+        if _REDUCE_RULE is not None:
+            # Too few rows for a conditioning set: retest on a smaller one
+            # (see _reduction_plan); only an independence found on it counts.
+            _base_test = indep_test
+            indep_test = ReducingCIT(
+                indep_test,
+                _reduction_plan(
+                    _REDUCE_RULE,
+                    df.shape[1],
+                    df.shape[1] - num_c_cols,
+                    _strengths,
+                    slice_lags=ext_lags,
+                    window_lags=lags,
+                    all_rows=_mi_frames is not None,
+                    min_samples=lambda: getattr(_base_test, "_min_samples", 30),
+                ),
+            )
+        indep_test = _abstainer = AbstainingCIT(indep_test)
+    else:
+        from ..ci_tests.abstain import enable_strict
+
+        # A test left strict by an earlier run with gaps answers as before.
+        enable_strict(indep_test, False)
 
     if hasattr(indep_test, "set_lag_structure"):
         indep_test.set_lag_structure(n_vars=df.shape[1], lags=lags)
@@ -1701,24 +2623,30 @@ def run_cdnots_plus(
     )
 
     # --- Phase 1: Per-variable skeleton (like PCMCI+'s run_pc_stable) ---
-    skel_result = skeleton_discovery_pervar(
-        cg=cg_i_cnst,
-        ci_test=indep_test,
-        alpha=alpha,
-        max_combinations=1,
-        verbose=verbose,
-        show_progress=show_progress,
-        return_pvals=return_pvals,
-        max_degree=max_degree,
-        num_lags=num_lags,
-        background_knowledge=background_knowledge,
-        include_C=include_C,
-        num_c_cols=num_c_cols,
-    )
-    if return_pvals:
-        cg_skel, pvals_phase1 = skel_result
-    else:
-        cg_skel, pvals_phase1 = skel_result, []
+    def _phase1():
+        if _abstainer is not None:
+            _abstainer.set_context("phase1", alpha)
+            _strengths.start_phase1()
+        res = skeleton_discovery_pervar(
+            cg=cg_i_cnst,
+            ci_test=indep_test,
+            alpha=alpha,
+            max_combinations=1,
+            verbose=verbose,
+            show_progress=show_progress,
+            return_pvals=return_pvals,
+            max_degree=max_degree,
+            num_lags=num_lags,
+            background_knowledge=background_knowledge,
+            include_C=include_C,
+            num_c_cols=num_c_cols,
+            rank_hook=None if _abstainer is None else _strengths.hook,
+            any_groups=_any_groups,
+        )
+        return res if return_pvals else (res, [])
+
+    cg_skel, pvals_phase1 = _phase1()
+    _strengths.finish(getattr(cg_skel, "parent_strength", {}))
 
     # --- Extract parent sets from phase 1 skeleton ---
     no_of_inst_var = data.shape[1] // (num_lags + 1)
@@ -1740,10 +2668,8 @@ def run_cdnots_plus(
     swap_disc = (
         num_lags > 0 and bool(discrete_cols) and hasattr(indep_test, "discrete_cols")
     )
-    ext_lags = lags
     try:
         if num_lags > 0:
-            ext_lags, data_ext = _deep_array(df, lags)
             indep_test.data = data_ext
             no_of_var_ext = data_ext.shape[1]
             if hasattr(indep_test, "set_lag_structure"):
@@ -1763,6 +2689,8 @@ def run_cdnots_plus(
             no_of_var_ext = data.shape[1]
 
         # --- Phase 2: MCI re-test ---
+        if _abstainer is not None:
+            _abstainer.set_context("mci", alpha if alpha_mci is None else alpha_mci)
         mci_result = mci_skeleton(
             cg=cg_skel,
             ci_test=indep_test,
@@ -1780,6 +2708,7 @@ def run_cdnots_plus(
             background_knowledge=background_knowledge,
             legacy_mci_conds=legacy_mci_conds,
             lags=ext_lags,
+            any_groups=_any_groups,
         )
     finally:
         indep_test.data = data
@@ -1791,13 +2720,26 @@ def run_cdnots_plus(
         cg_skel_mci, pvals_phase2 = mci_result
     else:
         cg_skel_mci, pvals_phase2 = mci_result, []
+    # Records hold full answers and reduced-set independences (with the set
+    # tested); an abstained query or a reduced-set dependence has none, so
+    # the matrix shows NaN (or the tested evidence) there.
     pvals = pvals_phase1 + pvals_phase2
     num_inst_vars = data.shape[1] // (num_lags + 1)
     pvalue_matrix = build_pvalue_matrix(pvals, num_inst_vars, num_lags)
+    _knowledge_unsupported = []
+    if _any_groups:
+        # The kept copy of each "require any" group is required from here on.
+        background_knowledge, _knowledge_unsupported = _any_groups.pin(
+            cg_skel_mci, background_knowledge
+        )
 
     # --- Lag verification pass (optional) ---
     _lv_stats = None
     if lag_verify:
+        if _abstainer is not None:
+            _abstainer.set_context(
+                "lag_verify", alpha / 5 if alpha_lv is None else alpha_lv
+            )
         cg_skel_mci, _lv_stats = lag_verification_pass(
             cg_skel_mci,
             indep_test,
@@ -1821,6 +2763,8 @@ def run_cdnots_plus(
     )
 
     def _collide(cg, parents):
+        if _abstainer is not None:
+            _abstainer.set_context("collider", alpha)
         return _majority_collider_step(
             cg,
             indep_test,
@@ -1830,7 +2774,7 @@ def run_cdnots_plus(
             num_lags,
             discrete_cols,
             parents,
-            data_ext=data_ext if num_lags > 0 else None,
+            data_ext=data_ext,
             priority=priority,
             background_knowledge=background_knowledge,
             alpha=alpha,
@@ -1860,6 +2804,8 @@ def run_cdnots_plus(
         background_knowledge=background_knowledge,
         forbidden_ancestor_pairs=_forb_ancestor_pairs,
         knowledge=knowledge,
+        knowledge_unsupported=_knowledge_unsupported,
+        knowledge_plan=_knowledge_plan,
         verbose=verbose,
         orient_margin=orient_margin,
         lag0_orient=lag0_orient,
@@ -1911,6 +2857,8 @@ def run_cdnots_plus(
                 veto_alpha,
                 skip=frozen,
                 tested=tested,
+                abstaining=_abstainer is not None,
+                abstainer=_abstainer,
             )
             last_p.update(tested)
             cg_new = deepcopy(cg_ref)
@@ -1980,20 +2928,50 @@ def run_cdnots_plus(
         ]
         state.refined_orient_margin = state.orient_margin
         state.refined_lag0_orient = state.lag0_orient
+        _attach_impute_info(
+            state, _abstainer or indep_test, impute, _mi_kw, _mi_frames, plus=True
+        )
         if converged is not None and not return_prefix:
             # Same state as finish_cdnots_plus(state) below except these two
             # fields, so skip the second orientation tail.
             converged.pvalue_matrix = state.pvalue_matrix
             converged.lag_refinements = state.lag_refinements
+            converged.impute_info = state.impute_info
+            converged.untested_queries = list(state.untested_queries)
+            converged.reduced_queries = list(state.reduced_queries or [])
+            converged.ci_audit = list(state.ci_audit or [])
             _reconcile_lag_refinements(converged, M0, num_lags)
             _report_ancestral_violations(converged.ancestral_violations)
             return converged
+    # Every CI test has run (finish_cdnots_plus runs none).
+    _attach_impute_info(
+        state, _abstainer or indep_test, impute, _mi_kw, _mi_frames, plus=True
+    )
     if return_prefix:
         # Caller may evaluate several orientation settings against this one
         # (expensive) collider phase; finish_cdnots_plus(state) with no
         # overrides reproduces the direct call below.
         return state
     return finish_cdnots_plus(state)
+
+
+@register_algorithm("cdnots+")
+@_public_wraps(_run_cdnots_plus_impl)
+def run_cdnots_plus(*args, **kwargs):
+    # With gaps the CI test is put in strict mode (see cdnots_discovery); give
+    # the caller's object back in the mode it came in, whatever happens.
+    import inspect
+
+    from ..ci_tests.abstain import enable_strict
+
+    bound = inspect.signature(_run_cdnots_plus_impl).bind_partial(*args, **kwargs)
+    test = bound.arguments.get("indep_test")
+    prev = bool(getattr(test, "strict_untestable", False))
+    try:
+        return _run_cdnots_plus_impl(*args, **kwargs)
+    finally:
+        if test is not None:
+            enable_strict(test, prev)
 
 
 #: Rendering policies for an unoriented (``o-o``) contemporaneous edge.
@@ -2314,6 +3292,12 @@ class CdnotsPlusPrefix:
     refined_orient_margin: object = None
     refined_lag0_orient: object = None
     discovery_pvalue_matrix: object = None
+    knowledge_plan: object = None
+    impute_info: object = None
+    untested_queries: list = None
+    reduced_queries: list = None
+    ci_audit: list = None
+    knowledge_unsupported: list = None
 
 
 _UNSET = object()
@@ -2467,9 +3451,19 @@ def finish_cdnots_plus(state, orient_margin=None, lag0_orient=_UNSET, _report=Tr
     result.lag0_orientations = lag0_decisions
     result.lag_refinements = state.lag_refinements
     result.ancestral_violations = anc_violations
+    result.knowledge_unsupported = list(
+        getattr(state, "knowledge_unsupported", None) or []
+    )
+    result.knowledge_plan = getattr(state, "knowledge_plan", None)
+    _check_cdnots_output(result)
+    _report_knowledge_dropped(result)
     _reconcile_lag_refinements(result, state.discovery_pvalue_matrix, num_lags)
     if _report:
         _report_ancestral_violations(anc_violations)
+    result.impute_info = getattr(state, "impute_info", None)
+    result.untested_queries = list(getattr(state, "untested_queries", None) or [])
+    result.reduced_queries = list(getattr(state, "reduced_queries", None) or [])
+    result.ci_audit = list(getattr(state, "ci_audit", None) or [])
     return result
 
 
@@ -2525,14 +3519,14 @@ def _report_ancestral_violations(violations):
     stacklevel = external_stacklevel()
     if ignored:
         warnings.warn(
-            "AncestralKnowledge constraint(s) name unknown variables and were "
+            "CausalKnowledge constraint(s) name unknown variables and were "
             "ignored: " + "; ".join(f"{k}({a}, {d})" for k, a, d in ignored),
             UserWarning,
             stacklevel=stacklevel,
         )
     if unmet:
         warnings.warn(
-            "AncestralKnowledge constraint(s) not satisfied by the result: "
+            "CausalKnowledge constraint(s) not satisfied by the result: "
             + "; ".join(unmet)
             + ". See result.ancestral_violations.",
             UserWarning,

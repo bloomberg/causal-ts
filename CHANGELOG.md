@@ -28,6 +28,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `phase_links_from_table` and `phase_links_from_lags`. New example notebook
   `examples/lead_lag_profile.ipynb`, a section in the plotting notebook, and a
   "Post-Discovery: Lead-Lag Profiles" section on the Algorithms page.
+* Multiple imputation for missing values: `impute="mi"` in `run_cdnots`,
+  `run_cdnots_plus`, `run_cedar` (experimental), `run_pcmci` and `run_pcmciplus`, and
+  `--impute mi` in the CLI. `causalts.imputation.mi_impute` draws completions from a
+  Bayesian VAR and `MIPooledCIT` pools each CI test over them (Rubin's rules for
+  `ParCorrGPU`; experimental pooled p-values for the nonlinear tests). Assumes data
+  missing at random. `causalts.imputation` is now a package (same imports) with
+  `mi_bands`, an experimental spline imputer and `plot_imputation`.
+* `run_pcmci` and `run_pcmciplus` take `impute="pairwise_complete"`, `"mi"` or
+  `"var_em"`, as do `discover_df` and `causal-ts discover --impute` for `pcmci` and
+  `pcmciplus` (`lpcmci` stays `var_em` only); the default still raises on NaN. With
+  `"mi"`, `pc_alpha` must be a single value.
+* `CIUntestableError`: an explicit status for a CI query that cannot be tested (too
+  few complete rows, a numerical failure), raised by the CI tests in strict mode.
 * `PeltRegimeDetector(dense_labels=True)`: when PELT finds no more segments than
   `n_regimes`, the segments' distinct mean levels are labelled `0, 1, ...` in increasing
   order instead of by quantile bin (which gives one segment `n_regimes - 1`), with a `UserWarning`
@@ -64,9 +77,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `read_dataframe(path, index_col=...)` does the same in Python (#130).
 * `read_dataframe` and the CLI read compressed CSV (`.csv.gz`, `.csv.bz2`, `.csv.zip`,
   `.csv.xz`, `.csv.zst`) and tab-separated `.tsv` files (#128).
+* `CausalKnowledge` (the new name of `AncestralKnowledge`, which still works), passed as
+  `knowledge=`, is the one way to give background knowledge to CEDAR, CDNOTS / CDNOTS+,
+  `run_pcmci` / `run_pcmciplus`, `lges_discovery` / `tges_discovery` / `ges_discovery`,
+  GRACE and REAP. `forbid_edge(cause, effect, lags=None)` and
+  `require_edge(cause, effect, lags=None, quantifier="any")` take a lag, a range or every
+  searched lag; `quantifier="any"` keeps at least one lag of the range and lists a kept
+  lag without support in the data in `result.knowledge_unsupported` (with a warning).
+  `exogenous(...)`, `sink(...)` and `tiers(...)` are shorthand for `forbid_edge` calls.
+* `causalts.knowledge_support.SUPPORTS` lists the constraint kinds each algorithm
+  enforces; an algorithm raises `NotImplementedError` for any other kind instead of
+  ignoring it. `CausalKnowledge.compile(var_names, lags)` returns the `ConstraintPlan`
+  a run enforces, stored as `result.knowledge_plan` (`info["knowledge_plan"]` for the
+  tuple-returning wrappers).
+* `result.check_knowledge(kn)` audits any result against a `CausalKnowledge` and lists
+  each constraint as satisfied, violated, unresolved or not evaluated. Nothing is
+  enforced.
+* `run_cdnots(skeleton_early_stop=True)`: an opt-in, faster stable skeleton search that
+  skips tests that cannot change the skeleton and runs separating-set tests only when
+  orientation needs them. Off by default.
+* The background knowledge notebook (`examples/background_knowledge.ipynb`) covers the
+  full `CausalKnowledge` API.
 
 ### Changed
 
+* CEDAR's `forbidden=` / `required=` lists and `CausalKnowledge.add_forbidden_edge` /
+  `add_required_edge` are deprecated (removal planned for 0.31); use `knowledge=` with
+  `forbid_edge` / `require_edge`. The warning names the replacement call.
+
+* With missing values, an untestable CI query is no longer read as independence:
+  CDNOTS, CDNOTS+ and PCMCI keep the adjacency, Cedar skips the decision, and the
+  queries are listed in `result.untested_queries` (for PCMCI, the CLI's `summary.json`
+  flags those links `"untested"`). CDNOTS+ first retests on a smaller
+  conditioning set. Graphs on data with gaps change; complete-data results do not.
 * The DoWhy bridge methods on `CausalResult` (`estimate_effect`, `fit_scm`, `summary`, ...)
   have docstrings, so they show up in the API reference and `help()`.
 * `FeatureSelectionResult.to_design_matrix(dropna=True)` drops only as many leading
@@ -86,6 +129,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `run_cdnots_plus`, LGES/TGES/GES and `inspect_df`, and `--max-lag` rejects it in
   `discover`, `inspect` and `generate`, instead of a pandas concatenate error or silent
   acceptance (#225, #227).
+* Inside PCMCI, `CITestAdapter` gives `GCM`, `PCM` and `WGCM` the query's lag depth
+  for their cross-fitting embargo, and `cut_off="2xtau_max"` selects the same samples
+  as tigramite. P-values of these tests inside PCMCI change slightly.
 * `discover --json` listed the C node as `C<index>` (which could clash with a real
   column) and counted its links in `diagnostics`. C-node edges now take the result's
   `c_node_names` (made unique against the columns) and carry `"c_node": true`, and

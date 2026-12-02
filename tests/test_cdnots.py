@@ -148,11 +148,11 @@ def test_cdnots_entry_points_keep_released_positional_order():
     import inspect
 
     cases = [
-        ("phase3_utils", "cdnots_discovery", ["df", "indep_test", "num_lags", "lag_list", "include_C", "c_array", "c_preset", "alpha", "stable", "return_pvals", "max_degree", "max_combinations", "priority", "verbose", "show_progress", "impute", "impute_kwargs", "discrete_cols", "background_knowledge", "knowledge", "lag_verify", "alpha_lv"], ["contemp_collider_rule", "orient_margin", "collider_search", "majority_gamma", "_skeleton_only"]),
-        ("phase3_utils", "run_cdnots", ["df", "indep_test", "num_lags", "lag_list", "include_C", "c_array", "c_preset", "alpha", "stable", "max_degree", "max_combinations", "priority", "verbose", "show_progress", "impute", "impute_kwargs", "discrete_cols", "background_knowledge", "knowledge", "lag_verify", "alpha_lv", "return_pvals"], ["orient_margin", "collider_search", "majority_gamma"]),
+        ("phase3_utils", "cdnots_discovery", ["df", "indep_test", "num_lags", "lag_list", "include_C", "c_array", "c_preset", "alpha", "stable", "return_pvals", "max_degree", "max_combinations", "priority", "verbose", "show_progress", "impute", "impute_kwargs", "discrete_cols", "background_knowledge", "knowledge", "lag_verify", "alpha_lv"], ["contemp_collider_rule", "orient_margin", "collider_search", "majority_gamma", "skeleton_early_stop", "_skeleton_only"]),
+        ("phase3_utils", "run_cdnots", ["df", "indep_test", "num_lags", "lag_list", "include_C", "c_array", "c_preset", "alpha", "stable", "max_degree", "max_combinations", "priority", "verbose", "show_progress", "impute", "impute_kwargs", "discrete_cols", "background_knowledge", "knowledge", "lag_verify", "alpha_lv", "return_pvals"], ["orient_margin", "collider_search", "majority_gamma", "skeleton_early_stop"]),
         ("phase3_utils", "run_cdnots_plus", ["df", "indep_test", "num_lags", "lag_list", "include_C", "c_array", "c_preset", "alpha", "max_degree", "max_conds_py", "max_conds_px", "priority", "verbose", "show_progress", "impute", "impute_kwargs", "discrete_cols", "background_knowledge", "knowledge", "lag_verify", "alpha_lv", "return_pvals"], ["legacy_mci_conds", "orient_margin", "return_prefix", "majority_gamma", "lag0_orient", "alpha_mci", "addback_alpha", "veto_alpha"]),
-        ("skeleton_discovery", "skeleton_discovery_pervar", ["cg", "alpha", "ci_test", "max_combinations", "background_knowledge", "verbose", "show_progress", "return_pvals", "max_degree", "num_lags"], ["include_C", "num_c_cols"]),
-        ("skeleton_discovery", "mci_skeleton", ["cg", "ci_test", "alpha", "lagged_parents", "num_lags", "include_C", "num_c_cols", "max_conds_py", "max_conds_px", "verbose", "show_progress", "return_pvals", "no_of_var_ext", "background_knowledge"], ["legacy_mci_conds", "lags"]),
+        ("skeleton_discovery", "skeleton_discovery_pervar", ["cg", "alpha", "ci_test", "max_combinations", "background_knowledge", "verbose", "show_progress", "return_pvals", "max_degree", "num_lags"], ["include_C", "num_c_cols", "rank_hook", "any_groups"]),
+        ("skeleton_discovery", "mci_skeleton", ["cg", "ci_test", "alpha", "lagged_parents", "num_lags", "include_C", "num_c_cols", "max_conds_py", "max_conds_px", "verbose", "show_progress", "return_pvals", "no_of_var_ext", "background_knowledge"], ["legacy_mci_conds", "lags", "any_groups"]),
     ]  # fmt: skip
     for module, name, positional, keyword_only in cases:
         fn = getattr(importlib.import_module(f"causalts.cdnots.{module}"), name)
@@ -274,10 +274,10 @@ def test_skeleton_only_keeps_the_lagged_slices():
 def test_skeleton_only_rejects_path_knowledge():
     import pytest
 
-    from causalts.cdnots.ancestral import AncestralKnowledge
+    from causalts.cdnots.ancestral import CausalKnowledge
     from causalts.cdnots.phase3_utils import cdnots_discovery
 
-    knowledge = AncestralKnowledge().add_required_ancestor("X0", "X1")
+    knowledge = CausalKnowledge().add_required_ancestor("X0", "X1")
     with pytest.raises(ValueError, match="path-level knowledge"):
         cdnots_discovery(
             _lag_panel(0),

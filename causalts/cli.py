@@ -753,14 +753,23 @@ def inspect(data, var_names, index_col, max_lag):
 @_index_col_option
 @click.option(
     "--impute",
-    type=click.Choice(["pairwise_complete", "var_em", "causal_iterative"]),
+    type=click.Choice(["pairwise_complete", "var_em", "causal_iterative", "mi"]),
     default=None,
     help=(
         "Missing-value strategy. Works with cdnots, cdnots+, cedar, grace, grace-ss "
-        "and reap; pcmci, pcmciplus, lpcmci, lges, tges, ges, lasso-var, granger "
-        "and varlingam take var_em only. 'pairwise_complete': CI tests drop NaN "
-        "rows per test. "
-        "'var_em': fill via VAR-EM before discovery. "
+        "and reap; pcmci and pcmciplus take pairwise_complete, mi and var_em; "
+        "lpcmci, lges, tges, ges, lasso-var, granger and varlingam take var_em "
+        "only. 'pairwise_complete': CI tests drop NaN rows per test. "
+        "'mi': multiple imputation (Bayesian VAR), every CI test pooled "
+        "over m imputed copies (cdnots, cdnots+, pcmci, pcmciplus; cedar "
+        "experimental; parcorr, or gcm / "
+        "pcm experimental; nonlinear tests with experimental pooled p-values; "
+        "assumes MAR and a roughly stationary linear-Gaussian "
+        "series, also with a nonlinear test; measured cost at m=10 ~14x complete "
+        "case with parcorr, 3-26x with raft, 12-65x with rcot). With gaps, a "
+        "CI query with too few complete rows is skipped (kept as an "
+        "adjacency), not read as independence. 'var_em': fill via VAR-EM "
+        "before discovery. "
         "'causal_iterative': VAR-EM + Markov-blanket Ridge (cdnots only)."
     ),
 )
@@ -770,7 +779,12 @@ def inspect(data, var_names, index_col, max_lag):
     default=None,
     help=(
         'JSON dict of kwargs for the imputer, e.g. \'{"p": 2, "max_iter": 5}\' '
-        "for var_em; causal_iterative takes e.g. '{\"n_iter\": 3}'."
+        "for var_em; causal_iterative takes e.g. '{\"n_iter\": 3}'; mi takes "
+        '\'{"m": 10, "seed": 0, "n_lags": 2, "n_sweeps": 50, "ridge": 1.0}\' '
+        '(seed defaults to the global --seed); "pooling" defaults to "auto" '
+        "(Rubin's rules for parcorr/gcm/pcm; experimental D2 with a warning for "
+        'the nonlinear tests, "licht_rubin" by name). The resolved values are '
+        "written to summary.json as impute_info."
     ),
 )
 @click.option(
@@ -883,6 +897,19 @@ def discover(
     elif refine is None:
         refine = "gates"
     is_grace = algorithm in ("grace", "reap")
+    if impute == "mi" and algorithm not in (
+        "cdnots",
+        "cdnots+",
+        "cedar",
+        "pcmci",
+        "pcmciplus",
+    ):
+        raise click.BadParameter(
+            f"--impute mi is supported for --algorithm cdnots, cdnots+, cedar, "
+            f"pcmci and pcmciplus only "
+            f"(got --algorithm {algorithm}).",
+            param_hint="--impute",
+        )
     if alpha is None:
         # Each engine's own default: CDNOTS+ runs at 0.01, like run_cdnots_plus.
         alpha = 0.01 if algorithm == "cdnots+" else 0.05
@@ -1093,14 +1120,18 @@ def discover(
             != click.core.ParameterSource.DEFAULT
         ):
             explicit.append("--include-c")
-        # The wrappers take complete data: var_em is applied before the run.
-        if impute in ("pairwise_complete", "causal_iterative"):
+        # run_pcmci / run_pcmciplus handle pairwise_complete and mi themselves;
+        # run_lpcmci has no impute= (var_em is applied before it runs).
+        if impute == "causal_iterative" or (
+            impute == "pairwise_complete" and algorithm == "lpcmci"
+        ):
             explicit.append(f"--impute {impute}")
         if explicit:
             raise click.BadParameter(
                 f"{', '.join(explicit)} {'does' if len(explicit) == 1 else 'do'} not "
                 f"apply to --algorithm {algorithm} (no C node or lag list; "
-                "missing values: --impute var_em).",
+                "missing values: --impute var_em, or for pcmci / pcmciplus also "
+                "pairwise_complete or mi).",
                 param_hint=explicit[0],
             )
         if ctx.get_parameter_source("alpha") != click.core.ParameterSource.DEFAULT:
@@ -1117,6 +1148,13 @@ def discover(
     device = ctx.obj["device"]
     var_name_list = _parse_comma_list(var_names)
     lag_list_parsed = _parse_comma_list(lag_list, int)
+    if lag_list_parsed is not None:
+        from .cdnots.ancestral import strict_lag_window
+
+        try:  # distinct lags >= 1: each labels one graph slot
+            strict_lag_window(lag_list_parsed, "--lag-list")
+        except (TypeError, ValueError) as err:
+            raise click.BadParameter(str(err), param_hint="--lag-list") from None
 
     _log(ctx, f"Reading data from {data}")
     # Checked before the output directory exists, so a bad file leaves nothing.
@@ -1138,8 +1176,14 @@ def discover(
         ctx.get_parameter_source("ci_test") == click.core.ParameterSource.DEFAULT
         or is_tigramite_ci_test(ci_test)
     )
+    # With --impute mi on data with gaps, run_pcmci / run_pcmciplus swap
+    # tigramite's parcorr for a Rubin-pooled causal-ts ParCorrGPU.
+    tigramite_mi_pooled = (
+        tigramite_native_ci and impute == "mi" and bool(df.isna().any().any())
+    )
     if (
         tigramite_native_ci
+        and not tigramite_mi_pooled
         and ctx.get_parameter_source("ci_test") != click.core.ParameterSource.DEFAULT
         and ci_test in CI_TEST_CHOICES
     ):
@@ -1194,6 +1238,13 @@ def discover(
             raise click.BadParameter(
                 f"--impute-kwargs must be valid JSON: {e}", param_hint="--impute-kwargs"
             )
+        if not isinstance(_impute_kwargs, dict):
+            raise click.BadParameter(
+                "--impute-kwargs must be a JSON object", param_hint="--impute-kwargs"
+            )
+    if impute == "mi" and "seed" not in _impute_kwargs and ctx.obj["seed"] is not None:
+        # The global --seed seeds the imputation too, unless overridden.
+        _impute_kwargs = {**_impute_kwargs, "seed": ctx.obj["seed"]}
 
     summary = {
         "algorithm": algorithm,
@@ -1276,6 +1327,7 @@ def discover(
             summary["stable"] = stable
         summary["impute"] = impute
         summary["impute_kwargs"] = _impute_kwargs
+        summary["impute_info"] = getattr(res, "impute_info", None)
 
         if res.pvalue_matrix is not None:
             np.save(os.path.join(outdir, "pvalues.npy"), res.pvalue_matrix)
@@ -1367,6 +1419,7 @@ def discover(
         summary["pruned"] = not no_prune
         summary["impute"] = impute
         summary["impute_kwargs"] = _impute_kwargs
+        summary["impute_info"] = getattr(cedar_result, "impute_info", None)
         summary["include_C"] = include_c
         summary["c_preset"] = c_preset
         summary["include_autoreg"] = include_autoreg
@@ -1623,21 +1676,30 @@ def discover(
                 df = var_em_impute(df, **_impute_kwargs)
             else:
                 _log(ctx, "Warning: --impute var_em set but no NaN values; skipping.")
+        elif impute in ("pairwise_complete", "mi"):
+            # pcmci / pcmciplus only (checked above): the wrapper's impute=.
+            tigramite_kw["impute"] = impute
+            tigramite_kw["impute_kwargs"] = _impute_kwargs
         summary["impute"] = impute
         summary["impute_kwargs"] = _impute_kwargs
         # Default --ci-test, or a name tigramite implements: tigramite's own test.
         if tigramite_native_ci:
             tigramite_kw["ci_test"] = None if ci_test == "parcorr-gpu" else ci_test
-            if ctx.obj["seed"] is not None:
-                # Every tigramite CI test takes seed= (its shuffle tests).
+            if ctx.obj["seed"] is not None and impute != "mi":
+                # Every tigramite CI test takes seed= (its shuffle tests); with
+                # impute="mi" the wrapper pools a ParCorrGPU (analytic) and
+                # refuses ci_kwargs, while --seed already seeds the imputation.
                 tigramite_kw["ci_kwargs"] = {"seed": ctx.obj["seed"]}
         else:
             tigramite_kw["ci_test"] = ci
-        summary["ci_test"] = (
-            f"{tigramite_kw['ci_test'] or 'parcorr'} (tigramite)"
-            if tigramite_native_ci
-            else ci_test
-        )
+        if tigramite_mi_pooled:
+            summary["ci_test"] = "parcorr-gpu (MI-pooled)"
+        else:
+            summary["ci_test"] = (
+                f"{tigramite_kw['ci_test'] or 'parcorr'} (tigramite)"
+                if tigramite_native_ci
+                else ci_test
+            )
         fn_name, alpha_key = _TIGRAMITE_METHODS[algorithm]
         summary["alpha"] = tigramite_kw.get(
             "alpha",
@@ -1654,8 +1716,12 @@ def discover(
                 else " (or pip install 'causal-ts[tigramite]')"
             )
             raise click.ClickException(f"{e}{hint}")
-        except ValueError as e:
+        except (ValueError, NotImplementedError) as e:
+            # NotImplementedError: e.g. --impute mi with a test MI cannot pool.
             raise click.ClickException(str(e))
+        # The wrapper's imputation record (counts of untested queries) and the
+        # links it kept only because their CI queries were untestable.
+        summary["impute_info"] = tig_res.info.get("impute_info")
         np.save(os.path.join(outdir, "estimated_graph.npy"), tig_res.cg_tig)
         summary["output_files"]["graph"] = "estimated_graph.npy"
         # Tigramite's own marks (o-o, x-x, o->, <->): cg_tig leaves out lag-0
@@ -1749,6 +1815,43 @@ def discover(
             # unresolved still mean it found adjacencies.
             _n_unres = len(summary["unresolved_links"])
             summary["diagnostics"]["n_unresolved"] = _n_unres
+            # Links kept only because every deciding CI query was untestable
+            # (too few complete rows): adjacencies, not discoveries.
+            _untested = sorted(
+                {
+                    tuple(int(x) for x in t)
+                    for t in tig_res.info.get("untested_links", [])
+                }
+            )
+            _untested_keys = set(_untested)
+            summary["untested_links"] = [
+                {
+                    "source": str(var_name_list[i]),
+                    "target": str(var_name_list[j]),
+                    "lag": tau,
+                }
+                for i, j, tau in _untested
+                # A lag-0 link is one adjacency: list it once.
+                if not (tau == 0 and i > j and (j, i, 0) in _untested_keys)
+            ]
+            _untested_set = {
+                (u["source"], u["target"], u["lag"]) for u in summary["untested_links"]
+            }
+
+            def _is_untested(rec):
+                key = (rec["source"], rec["target"], rec["lag"])
+                rev = (rec["target"], rec["source"], rec["lag"])
+                # A lag-0 link is one adjacency: either direction counts.
+                return key in _untested_set or (
+                    rec["lag"] == 0 and rev in _untested_set
+                )
+
+            _n_untested = 0
+            for rec in summary["edges"] + summary["unresolved_links"]:
+                if _is_untested(rec):
+                    rec["untested"] = True
+                    _n_untested += 1
+            summary["diagnostics"]["n_untested"] = _n_untested
             summary["diagnostics"]["empty"] = bool(
                 summary["diagnostics"]["empty"] and _n_unres == 0
             )
@@ -1864,6 +1967,24 @@ def discover(
                     " Computed on the binary graph (estimated_graph.npy): o-> "
                     "counts as directed; lag-0 o-o / x-x, <-> and conflict "
                     "links are not covered."
+                )
+            if impute in (None, "pairwise_complete", "mi") and bool(
+                df.isna().any().any()
+            ):
+                # Windows are shorter than the series, so more of their CI
+                # queries are untestable; such links are kept, not dropped.
+                summary["stability"]["note"] += (
+                    " With missing values, a link a window could not test (too "
+                    "few complete rows) is kept in that window and counts as "
+                    "recurring, so persistence can overstate stability"
+                    + (
+                        "; edges flagged untested could not be tested even on "
+                        "the full series, and an unflagged edge may still have "
+                        "been untestable in some windows."
+                        if is_tigramite
+                        else "; impute_info['untested_queries'] counts the full "
+                        "run only, not the windows."
+                    )
                 )
 
     _save_json(summary, os.path.join(outdir, "summary.json"))

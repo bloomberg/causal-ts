@@ -20,6 +20,45 @@ from causallearn.utils.PCUtils.Helper import append_value
 from numpy import ndarray
 from tqdm.auto import tqdm
 
+from ..ci_tests.abstain import last_outcome
+from .lag_groups import AnyLagGroups
+
+
+def _partial_answer(ci_test, Z, p_val, alpha):
+    """How a search reads a CI answer that was not the requested full query.
+
+    Returns None for a full answer (the caller's ordinary rule applies), the
+    tested part of ``Z`` (a tuple) for an independence found on a reduced set
+    -- it removes the edge, with that set as the separating set -- or
+    ``False`` for no usable answer: a dependence on a reduced set (a dropped
+    node can leave a path open, so it answers a different query) or an
+    untestable query. That keeps the edge and updates no numeric strength or
+    p-value record (a parent with no usable full answer yet is ranked last).
+
+    Sepset convention: the separating set holds only the explicit separating
+    variables, i.e. the part of the tested set inside the engine's ``Z``.
+    """
+    oc = last_outcome(ci_test)
+    if oc is None or oc.status == "full":
+        return None
+    if oc.status == "reduced" and p_val > alpha:
+        tested = set(oc.tested)
+        return tuple(v for v in Z if v in tested)
+    return False
+
+
+def _rank_key(val_min, unknown):
+    """Sort key (strongest first, with reverse=True): a parent with no full
+    answer yet ranks last; required parents (never tested) keep inf."""
+
+    def key(p):
+        v = val_min.get(p, 0)
+        if p in unknown and v == np.inf:
+            return -1.0
+        return v
+
+    return key
+
 
 def initialize_graph(
     data: ndarray,
@@ -54,12 +93,25 @@ def initialize_graph(
     return cg
 
 
+def _abstained(ci_test, x, y, S):
+    """Whether the latest ``(x, y, S)`` query was abstained on (missing
+    values); its ``UNTESTED_P`` answer is no evidence."""
+    check = getattr(ci_test, "is_untested", None)
+    return bool(check is not None and check(x, y, list(S)))
+
+
 def required_in_shift_class(background_knowledge, cg, a, b, num_lags):
     """Whether knowledge requires the edge ``a - b`` or one of its copies.
 
     Removing an edge also removes its time-shifted copies in the window, so
     an edge whose copy is required (e.g. ``make_background_knowledge`` with
     ``("A", "B", 2, 1)``) must be kept too.
+
+    Copies are shifts by whole window slots, as in the removal itself. Under
+    a gapped ``lag_list`` two copies can stand for different real lags (with
+    ``[1, 3]``, ``X(t-1) - Y(t)`` and ``X(t-3) - Y(t-1)``); the window keeps
+    or drops them together either way, and ``cg_tig`` reads only the copy
+    anchored at slot 0, which carries the real lag.
     """
     if background_knowledge is None:
         return False
@@ -93,6 +145,156 @@ def _required_checker(background_knowledge, cg, num_lags):
         return memo[key]
 
     return check
+
+
+class _SepsetCompleter:
+    """What the lazy separating sets of one skeleton search share: the CI
+    test, ``alpha`` and a count of the tests they ran. Copies of the graph
+    share it (``deepcopy`` returns it unchanged); :meth:`release` drops the
+    CI test once nothing will read the separating sets any more."""
+
+    __slots__ = ("ci_test", "alpha", "n_tests")
+
+    def __init__(self, ci_test, alpha):
+        self.ci_test, self.alpha, self.n_tests = ci_test, alpha, 0
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def release(self):
+        self.ci_test = None
+
+
+class LazySepset:
+    """The rest of a pair's separating-set union, computed when first read.
+
+    ``skeleton_early_stop`` stops testing a pair at its first separating set, where the
+    full search goes on and records the union of every separating set it
+    finds at that depth. This entry of ``cg.sepset[x, y]`` holds what the full
+    search would still have tested (the conditioning sets left in the
+    candidate lists frozen at that depth, the same cap, then the reverse
+    visit of a lag-0 pair) and runs those tests only when a collider rule
+    reads it. It behaves as the tuple of the union: ``v in entry`` tests
+    until ``v`` turns up, iterating finishes the scan. With a deterministic
+    CI test the union is the one the full search records.
+
+    ``segments`` lists ``(a, b, candidates, start)``: test ``a`` and ``b``
+    given each ``depth``-subset of ``candidates`` in ``combinations`` order,
+    from index ``start`` up to ``cap``; or ``(a, b, (cands1, cands2), None)``:
+    one ``batch_test`` of those subsets of ``cands1`` then of ``cands2``.
+    """
+
+    __slots__ = ("_completer", "_segments", "_depth", "_cap", "_found", "_pos")
+
+    def __init__(self, completer, segments, depth, cap, found=()):
+        self._completer = completer
+        self._segments = list(segments)
+        self._depth, self._cap = depth, cap
+        self._found = {int(v) for v in found}
+        self._pos = [0, None]  # segment, next index within it
+
+    def __deepcopy__(self, memo):
+        return self  # the union is a fact about the data; share its progress
+
+    @property
+    def complete(self):
+        return self._pos[0] >= len(self._segments)
+
+    def known(self):
+        """The union found so far, without running any test."""
+        return frozenset(self._found)
+
+    def _advance(self, target=None):
+        """Run the remaining tests until ``target`` is in the union (or to
+        the end). After :meth:`_SepsetCompleter.release`, stop where it is."""
+        c = self._completer
+        while self._pos[0] < len(self._segments):
+            if c.ci_test is None:
+                return
+            a, b, cands, start = self._segments[self._pos[0]]
+            if start is None:  # one batch, as the full search sends it
+                specs = [
+                    S
+                    for side in cands
+                    for S in islice(combinations(side, self._depth), self._cap)
+                ]
+                c.n_tests += len(specs)
+                res = c.ci_test.batch_test([(a, b, list(S)) for S in specs])
+                for S, r in zip(specs, res):
+                    if r[0] > c.alpha:
+                        self._found.update(int(s) for s in S)
+                self._pos = [self._pos[0] + 1, None]
+            else:
+                idx = start if self._pos[1] is None else self._pos[1]
+                stop = self._cap
+                for S in islice(combinations(cands, self._depth), idx, stop):
+                    p, _ = c.ci_test(a, b, list(S))
+                    c.n_tests += 1
+                    idx += 1
+                    self._pos[1] = idx
+                    if p > c.alpha:
+                        self._found.update(int(s) for s in S)
+                        if target is not None and target in self._found:
+                            return
+                self._pos = [self._pos[0] + 1, None]
+            if target is not None and target in self._found:
+                return
+
+    def __contains__(self, v):
+        v = int(v)
+        if v not in self._found:
+            self._advance(v)
+        return v in self._found
+
+    def __iter__(self):
+        self._advance()
+        return iter(sorted(self._found))
+
+    def __len__(self):
+        self._advance()
+        return len(self._found)
+
+    def __repr__(self):
+        state = "complete" if self.complete else "pending"
+        return f"LazySepset({sorted(self._found)}, {state})"
+
+
+def release_sepsets(cg, *graphs):
+    """Drop the CI test the lazy separating sets of ``cg`` hold (see
+    :class:`LazySepset`); unread ones keep the union found so far.
+
+    In ``cg`` and each of ``graphs`` (copies that share the entries), every
+    lazy entry is then replaced by the plain sorted tuple of what it found,
+    so ``sepset`` holds tuples as with ``skeleton_early_stop=False``.
+    """
+    completer = getattr(cg, "sepset_completer", None)
+    if completer is None:
+        return
+    completer.release()
+    # Fold the tests the lazy entries ran into ``skeleton_stats`` before the
+    # completer is dropped, so ``n_tests`` counts every CI test run. Each graph
+    # may hold its own (deep-copied) stats dict; update each dict once.
+    seen = set()
+    for g in (cg, *graphs):
+        stats = getattr(g, "skeleton_stats", None)
+        if isinstance(stats, dict) and id(stats) not in seen:
+            seen.add(id(stats))
+            stats.setdefault("n_tests_skeleton", stats.get("n_tests", 0))
+            stats["n_tests_lazy"] = completer.n_tests
+            stats["n_tests"] = stats["n_tests_skeleton"] + completer.n_tests
+    for g in (cg, *graphs):
+        sep = getattr(g, "sepset", None)
+        if sep is not None:
+            for idx, cell in np.ndenumerate(sep):
+                if isinstance(cell, list) and any(
+                    isinstance(e, LazySepset) for e in cell
+                ):
+                    sep[idx] = [
+                        tuple(sorted(e.known())) if isinstance(e, LazySepset) else e
+                        for e in cell
+                    ]
+        if hasattr(g, "sepset_completer"):
+            g.sepset_completer = None
 
 
 def skeleton_cnst(cgg, data, num_lags, include_C=True, num_c_cols=1):
@@ -168,6 +370,11 @@ def skeleton_discovery(
     max_degree=None,
     num_lags=0,
     max_combinations: int | None = 20,
+    *,
+    skeleton_early_stop: bool = False,
+    _freeze_ranking: bool | None = None,
+    _lazy_sepsets: bool = True,
+    any_groups=None,
 ) -> CausalGraph:
     """
     Perform skeleton discovery.
@@ -196,6 +403,51 @@ def skeleton_discovery(
     max_combinations : int or None
         Maximum conditioning-set combinations to test per pair per depth.
         Default 20 (prevents combinatorial explosion at hub nodes).
+    skeleton_early_stop : bool
+        Opt-in speed-up, stable mode only (default False). Faster: it skips
+        CI tests that cannot change the result and records separating sets
+        lazily. **It can change the skeleton when the** ``max_combinations``
+        **cap is active** (see below).
+
+        Once a pair is found independent at a depth, no further conditioning
+        sets are tested for it at that depth (neither the rest of its own
+        side, the other endpoint's side, nor the reverse visit of a lag-0
+        pair). Removals are still applied at the end of the depth, so the
+        result stays order-independent. The rest of each separating-set
+        union is recorded lazily (:class:`LazySepset`): a collider rule that
+        reads a pair's separating set runs the tests the full search would
+        still have run then.
+
+        With ``max_combinations=None`` and a deterministic CI test, the
+        skeleton and every collider rule's output equal those of
+        ``skeleton_early_stop=False``. Under the cap, the sequential path freezes the
+        neighbour ranking at the start of each depth (canonical PC-stable,
+        Colombo & Maathuis 2014), where ``skeleton_early_stop=False`` keeps updating
+        it within the depth; the output then equals ``skeleton_early_stop=False``
+        with a frozen ranking, not the default. In a benchmark at cap 20,
+        about 4-6% of skeletons differed with GCM and SplitKCI, at
+        equivalent accuracy. The batched path (e.g. ParCorr) already ranks
+        once per depth, so its output does not change. Lag copies in a
+        ``require_edge(..., quantifier="any")`` group (``any_groups``) are always searched
+        fully, so the veto's choice of the surviving copy is unchanged.
+
+        Not identical even uncapped: p-values and separating sets. Skipped
+        tests leave ``pvals`` / ``pvalue_matrix`` cells NaN (for example, one
+        side of a lag-0 pair separated on its forward visit), and a removed
+        edge's min-aggregated p-value can be higher, because later sets are
+        not tested. ``graph.sepset`` entries hold only the part of each union
+        that a collider rule read; after the run they are not completed.
+    _freeze_ranking : bool or None
+        Private (benchmarks and tests). Rank neighbours on the sequential
+        path from strengths frozen at the start of each depth. None (default)
+        follows ``skeleton_early_stop``.
+    _lazy_sepsets : bool
+        Private (benchmarks and tests). With ``skeleton_early_stop``, record the rest
+        of each separating-set union lazily (default True); False records
+        only the first separating set found.
+    any_groups : AnyLagGroups, optional
+        ``require_edge(..., quantifier="any")`` groups: a removal that would delete the
+        last lag copy of a group is vetoed (see :mod:`.lag_groups`).
 
     Returns
     -------
@@ -204,12 +456,35 @@ def skeleton_discovery(
         ``cg.G.graph[j,i]=0`` and ``cg.G.graph[i,j]=1`` indicates i → j,
         ``cg.G.graph[i,j] = cg.G.graph[j,i] = -1`` indicates i — j,
         ``cg.G.graph[i,j] = cg.G.graph[j,i] = 1`` indicates i ↔ j.
+        ``cg.skeleton_stats`` counts the CI tests requested (``n_tests``).
+        With lazy separating sets, ``cg.sepset_completer.n_tests`` counts
+        the tests they ran; :func:`release_sepsets` adds those into
+        ``skeleton_stats["n_tests"]`` (keeping the split as
+        ``"n_tests_skeleton"`` and ``"n_tests_lazy"``), and ``cg.sepset`` may hold :class:`LazySepset`
+        entries that keep a reference to ``ci_test`` and run CI tests when
+        read. Call :func:`release_sepsets` (``release_sepsets(cg)``) once
+        nothing needs them, to drop the CI test and store plain tuples
+        (``run_cdnots`` does this itself).
 
     """
 
     #     assert type(data) == np.ndarray
     assert 0 < alpha < 1
     assert ci_test is not None, "ci_test must be provided"
+    skeleton_early_stop = bool(skeleton_early_stop) and stable
+    freeze_ranking = (
+        skeleton_early_stop if _freeze_ranking is None else bool(_freeze_ranking)
+    )
+    lazy = skeleton_early_stop and bool(_lazy_sepsets)
+
+    def _stops(x, y):
+        """Whether skeleton_early_stop may stop testing x - y once it is separated.
+
+        Lag copies in a ``require_edge(..., quantifier="any")`` group are always searched
+        fully: the end-of-depth veto keeps the copy with the smallest max p,
+        and skipped tests could lower a copy's max p and change that choice.
+        """
+        return skeleton_early_stop and not (any_groups and any_groups.is_copy(x, y))
 
     no_of_var = cg.G.num_vars
     assert no_of_var % (num_lags + 1) == 0
@@ -217,6 +492,7 @@ def skeleton_discovery(
 
     cg = deepcopy(cg)
     is_required = _required_checker(background_knowledge, cg, num_lags)
+    completer = _SepsetCompleter(ci_test, alpha) if lazy else None
 
     depth = -1
     pbar = tqdm(total=no_of_inst_var) if show_progress else None
@@ -247,6 +523,9 @@ def skeleton_discovery(
 
     pvals = []
     parent_strengths = {}  # (x, y) -> min |stat| across depths, for sorting
+    # Strengths the ranking reads: the live dict, or (freeze_ranking) a copy
+    # taken at the start of each depth.
+    rank = {"s": parent_strengths}
 
     def _sort_neighbors(neighbors, node):
         """Sort neighbors by cached test statistic strength (strongest first).
@@ -254,14 +533,15 @@ def skeleton_discovery(
         Required neighbours are never tested, so they have no strength; they
         rank first, as untested required parents do in CDNOTS+.
         """
-        if max_combinations is None or not parent_strengths:
+        strengths = rank["s"]
+        if max_combinations is None or not strengths:
             return neighbors
         return sorted(
             neighbors,
             key=lambda n: (
                 np.inf
                 if is_required(node, n)
-                else parent_strengths.get((min(node, n), max(node, n)), 0)
+                else strengths.get((min(node, n), max(node, n)), 0)
             ),
             reverse=True,
         )
@@ -273,12 +553,47 @@ def skeleton_discovery(
         if key not in parent_strengths or val < parent_strengths[key]:
             parent_strengths[key] = val
 
+    def _side(a, b):
+        """Candidates for conditioning a - b on a's side, ranked."""
+        neigh = cg.neighbors(a)
+        return tuple(_sort_neighbors(np.delete(neigh, np.where(neigh == b)), a))
+
+    def _reverse_visit(x, y):
+        """Whether the full search would visit the pair again from y at this
+        depth (a lag-0 pair seen first from x) and with which segments."""
+        neigh_y = cg.neighbors(y)
+        if y >= no_of_inst_var or y < x or len(neigh_y) < depth - 1:
+            return []
+        # Arguments typed as that visit passes them (a test may hash them).
+        a, b = int(y), neigh_y[neigh_y == x][0]
+        return [(a, b, _side(y, x), 0), (a, b, _side(x, y), 0)]
+
+    def _add_lazy(x, y, segments, found):
+        # At depth 0 the only conditioning set is (): a deferred test could
+        # only re-run the empty-set test that separated the pair, and the
+        # union can never gain a node, so record nothing lazily.
+        if not segments or depth == 0:
+            return
+        entry = LazySepset(completer, segments, depth, max_combinations, found)
+        append_value(cg.sepset, x, y, entry)
+        append_value(cg.sepset, y, x, entry)
+
+    stats = {"n_tests": 0}
+    # Pairs found independent at the current depth (skeleton_early_stop).
+    indep_now = set()
+
     while cg.max_degree() - 1 > depth:
         if max_degree is not None and depth >= max_degree:
             break
 
         depth += 1
         edge_removal = []
+        indep_now.clear()
+        if freeze_ranking:
+            rank["s"] = dict(parent_strengths)
+        # Unstable mode: removals of "require any" lag copies wait for the end
+        # of the depth, where veto() keeps the smallest-max-p copy of a group.
+        deferred_any = {}
         if show_progress:
             pbar.reset()
 
@@ -292,6 +607,7 @@ def skeleton_discovery(
             # entries while preserving stable-mode correctness (edge removals
             # are still deferred until all pairs at this depth are tested).
             pair_results = {}
+            lazy_batched = {}
             for x in range(no_of_inst_var):
                 neigh_x = cg.neighbors(x)
                 if len(neigh_x) < depth - 1:
@@ -307,9 +623,10 @@ def skeleton_discovery(
                         continue
                     if is_required(x, y):
                         continue  # kept regardless, so not tested (as in MCI)
+                    if skeleton_early_stop and frozenset((x, y)) in indep_now:
+                        continue  # reverse visit of a pair already separated
 
                     pair_specs = []
-                    pair_inputs = []
 
                     neigh_x_noy = np.delete(neigh_x, np.where(neigh_x == y))
                     neigh_x_noy = _sort_neighbors(neigh_x_noy, x)
@@ -318,7 +635,6 @@ def skeleton_discovery(
                         comb_iter = islice(comb_iter, max_combinations)
                     for S in comb_iter:
                         pair_specs.append((x, y, S, 1))
-                        pair_inputs.append((x, y, list(S)))
 
                     neigh_y = cg.neighbors(y)
                     neigh_y_nox = np.delete(neigh_y, np.where(neigh_y == x))
@@ -328,19 +644,52 @@ def skeleton_discovery(
                         comb_iter = islice(comb_iter, max_combinations)
                     for S in comb_iter:
                         pair_specs.append((x, y, S, 2))
-                        pair_inputs.append((x, y, list(S)))
 
-                    if not pair_inputs:
+                    # One batch per pair, as without skeleton_early_stop: a vectorised
+                    # test pays per call, so splitting the batch to stop early
+                    # costs more than the sets it saves. skeleton_early_stop then keeps
+                    # only the results up to the first independence (the rest
+                    # are computed and counted in n_tests, but ignored) and
+                    # skips the reverse visit of a separated lag-0 pair.
+                    tested = []
+                    batch = pair_specs
+                    if batch:
+                        stats["n_tests"] += len(batch)
+                        batch_results = ci_test.batch_test(
+                            [(x, y, list(spec[2])) for spec in batch]
+                        )
+                        separated = False
+                        for spec, res in zip(batch, batch_results):
+                            if separated and not lazy:
+                                # Computed but past the first independence: keep
+                                # its strength so the next depth ranks neighbours
+                                # as lazy mode does (the ranking within this depth
+                                # is frozen), drop only the sepset bookkeeping.
+                                _update_strength(x, y, res[1])
+                                continue
+                            tested.append((spec, res))
+                            if _stops(x, y) and res[0] > alpha:
+                                indep_now.add(frozenset((x, y)))
+                                separated = True
+
+                    if not tested:
                         continue
-
-                    pair_batch_results = ci_test.batch_test(pair_inputs)
+                    if lazy and frozenset((x, y)) in indep_now:
+                        # The forward batch is kept whole; the reverse visit
+                        # of a lag-0 pair is one batch, as the full search
+                        # sends it.
+                        rev = _reverse_visit(x, y)
+                        sides = tuple(seg[2] for seg in rev)
+                        if any(len(c) >= depth for c in sides) and (
+                            max_combinations is None or max_combinations > 0
+                        ):
+                            a, b = rev[0][:2]
+                            lazy_batched[(x, y)] = [(a, b, sides, None)]
 
                     key = (x, y)
                     pair_results[key] = ([], [])
-                    for idx, (_, _, S, phase) in enumerate(pair_specs):
-                        pair_results[key][phase - 1].append(
-                            (S, pair_batch_results[idx])
-                        )
+                    for (_, _, S, phase), res in tested:
+                        pair_results[key][phase - 1].append((S, res))
 
             if show_progress:
                 pbar.reset()
@@ -361,6 +710,8 @@ def skeleton_discovery(
                     for S, (p, stat) in phase1_results:
                         if return_pvals:
                             pvals.append((x, y, S, p))
+                        if any_groups:
+                            any_groups.record(x, y, p, _abstained(ci_test, x, y, S))
                         _update_strength(x, y, stat)
                         if p > alpha:
                             if verbose:
@@ -377,6 +728,8 @@ def skeleton_discovery(
                     for S, (p, stat) in phase2_results:
                         if return_pvals:
                             pvals.append((x, y, S, p))
+                        if any_groups:
+                            any_groups.record(x, y, p, _abstained(ci_test, x, y, S))
                         _update_strength(x, y, stat)
                         if p > alpha:
                             if verbose:
@@ -389,6 +742,8 @@ def skeleton_discovery(
                                 print(f"{x} dep {y} | {S} with p-value {p:.6f}")
                     append_value(cg.sepset, x, y, tuple(sepsets))
                     append_value(cg.sepset, y, x, tuple(sepsets))
+                    if key in lazy_batched:
+                        _add_lazy(x, y, lazy_batched[key], sepsets)
             pair_results.clear()
 
         else:
@@ -404,6 +759,8 @@ def skeleton_discovery(
                 for y in neigh_x:
                     if is_required(x, y):
                         continue  # kept regardless, so not tested (as in MCI)
+                    if skeleton_early_stop and frozenset((x, y)) in indep_now:
+                        continue  # reverse visit of a pair already separated
                     knowledge_ban_edge = False
                     sepsets = set()
                     if background_knowledge is not None and (
@@ -425,6 +782,7 @@ def skeleton_discovery(
                     neigh_x_noy = np.delete(neigh_x, np.where(neigh_x == y))
                     neigh_x_noy = _sort_neighbors(neigh_x_noy, x)
                     edge_removed = False
+                    stop_at = None
                     for comb_idx, S in enumerate(combinations(neigh_x_noy, depth)):
                         if (
                             max_combinations is not None
@@ -432,14 +790,21 @@ def skeleton_discovery(
                         ):
                             break
                         p, stat = ci_test(x, y, list(S))
+                        stats["n_tests"] += 1
                         _update_strength(x, y, stat)
                         if return_pvals:
                             pvals.append((x, y, S, p))
+                        if any_groups:
+                            any_groups.record(x, y, p, _abstained(ci_test, x, y, S))
 
                         if p > alpha:
                             if verbose:
                                 print(f"{x} ind {y} | {S} with p-value {p:.6f}")
                             if not stable:
+                                if any_groups and any_groups.is_copy(x, y):
+                                    deferred_any.setdefault((x, y), S)
+                                    edge_removed = True
+                                    break
                                 remove_edge(x, y)
                                 append_value(cg.sepset, x, y, S)
                                 append_value(cg.sepset, y, x, S)
@@ -449,12 +814,21 @@ def skeleton_discovery(
                                 edge_removal.append((x, y))
                                 for s in S:
                                     sepsets.add(s)
+                                if _stops(x, y):
+                                    indep_now.add(frozenset((x, y)))
+                                    edge_removed = True
+                                    stop_at = (1, comb_idx + 1)
+                                    break
                         else:
                             if verbose:
                                 print(f"{x} dep {y} | {S} with p-value {p:.6f}")
                     append_value(cg.sepset, x, y, tuple(sepsets))
                     append_value(cg.sepset, y, x, tuple(sepsets))
                     if edge_removed:
+                        if lazy and stop_at is not None:
+                            segs = [(x, y, tuple(neigh_x_noy), stop_at[1])]
+                            segs += [(x, y, _side(y, x), 0)] + _reverse_visit(x, y)
+                            _add_lazy(x, y, segs, sepsets)
                         continue
 
                     neigh_y = cg.neighbors(y)
@@ -467,14 +841,20 @@ def skeleton_discovery(
                         ):
                             break
                         p, stat = ci_test(x, y, list(S))
+                        stats["n_tests"] += 1
                         _update_strength(x, y, stat)
                         if return_pvals:
                             pvals.append((x, y, S, p))
+                        if any_groups:
+                            any_groups.record(x, y, p, _abstained(ci_test, x, y, S))
 
                         if p > alpha:
                             if verbose:
                                 print(f"{x} ind {y} | {S} with p-value {p:.6f}")
                             if not stable:
+                                if any_groups and any_groups.is_copy(x, y):
+                                    deferred_any.setdefault((x, y), S)
+                                    break
                                 remove_edge(x, y)
                                 append_value(cg.sepset, x, y, S)
                                 append_value(cg.sepset, y, x, S)
@@ -483,23 +863,48 @@ def skeleton_discovery(
                                 edge_removal.append((x, y))
                                 for s in S:
                                     sepsets.add(s)
+                                if _stops(x, y):
+                                    indep_now.add(frozenset((x, y)))
+                                    stop_at = (2, comb_idx + 1)
+                                    break
                         else:
                             if verbose:
                                 print(f"{x} dep {y} | {S} with p-value {p:.6f}")
                     append_value(cg.sepset, x, y, tuple(sepsets))
                     append_value(cg.sepset, y, x, tuple(sepsets))
+                    if lazy and stop_at is not None:
+                        segs = [(x, y, tuple(neigh_y_nox), stop_at[1])]
+                        _add_lazy(x, y, segs + _reverse_visit(x, y), sepsets)
 
         if show_progress:
             pbar.refresh()
 
-        for x, y in list(set(edge_removal)):
+        to_remove = list(set(edge_removal))
+        keep_any = any_groups.veto(cg, to_remove) if any_groups else ()
+        for x, y in to_remove:
             if is_required(x, y):
                 continue
+            if keep_any and AnyLagGroups._key(x, y) in keep_any:
+                continue  # the last lag copy of a "require any" group
             remove_edge(x, y)
+        if deferred_any:
+            keep_any = any_groups.veto(cg, list(deferred_any))
+            done = set()
+            for (x, y), S in deferred_any.items():
+                key = AnyLagGroups._key(x, y)
+                if key in keep_any or key in done:
+                    continue
+                done.add(key)
+                remove_edge(x, y)
+                append_value(cg.sepset, x, y, S)
+                append_value(cg.sepset, y, x, S)
 
     if show_progress:
         pbar.close()
 
+    cg.skeleton_stats = stats
+    if completer is not None:
+        cg.sepset_completer = completer
     if return_pvals:
         return cg, pvals
     return cg
@@ -519,6 +924,8 @@ def skeleton_discovery_pervar(
     *,
     include_C: bool = False,
     num_c_cols: int = 0,
+    rank_hook=None,
+    any_groups=None,
 ) -> CausalGraph:
     """Per-variable PC skeleton discovery (CDNOTS+ phase 1).
 
@@ -555,12 +962,30 @@ def skeleton_discovery_pervar(
     include_C, num_c_cols : bool, int
         Screen the lag-0 C nodes (the last ``num_c_cols`` of each slice) as
         candidate parents too. Off by default.
+    rank_hook : callable, optional
+        ``rank_hook(j, val_min, unknown)`` is called once per target ``j``
+        with the live strength map of its candidate parents and the set of
+        parents with no full answer yet (e.g. for a reduced-conditioning plan
+        that drops the currently weakest parents first).
+
+    With an :class:`~causalts.ci_tests.abstain.AbstainingCIT`, an answer
+    that is not the requested full query is read asymmetrically: an
+    independence on a reduced set removes the parent (separating set and
+    p-value record: the set tested); a dependence on a reduced set, or an
+    untestable query, keeps the parent and updates no strength or record. A
+    parent with no full answer ranks last.
+    any_groups : AnyLagGroups, optional
+        ``require_edge(..., quantifier="any")`` groups, as in :func:`skeleton_discovery`.
 
     Returns
     -------
     CausalGraph
         Skeleton graph after per-variable discovery. If ``return_pvals``
-        is True, returns ``(cg, pvals)`` instead.
+        is True, returns ``(cg, pvals)`` instead. ``cg.parent_order`` ranks
+        the surviving parents of each variable, strongest first; with a
+        ``rank_hook``, ``cg.parent_strength`` holds their strengths
+        (``{j: {parent: s}}``; 0 for a parent with no full answer, inf for one
+        never tested).
     """
     assert 0 < alpha < 1
     assert ci_test is not None
@@ -616,6 +1041,7 @@ def skeleton_discovery_pervar(
 
     # Per-variable results: surviving parents after PC testing
     surviving_parents = {}
+    parent_strength = {}
 
     for j in range(no_of_inst_var):
         if show_progress:
@@ -624,6 +1050,9 @@ def skeleton_discovery_pervar(
 
         parents = list(initial_parents[j])
         val_min = {p: np.inf for p in parents}
+        unknown = set()  # parents with no full answer yet
+        if rank_hook is not None:
+            rank_hook(j, val_min, unknown)
         max_d = max_degree if max_degree is not None else len(parents)
 
         for conds_dim in range(max_d + 1):
@@ -651,12 +1080,32 @@ def skeleton_discovery_pervar(
                         break
 
                     p_val, stat = ci_test(parent, j, list(S))
+                    part = _partial_answer(ci_test, S, p_val, alpha)
+                    if part is False:
+                        unknown.add(parent)
+                        continue
+                    if part is not None:
+                        if return_pvals:
+                            pvals.append((j, parent, part, p_val))
+                        if any_groups:
+                            any_groups.record(parent, j, p_val)
+                        if verbose:
+                            print(
+                                f"  {parent} ind {j} | {list(part)} (reduced from "
+                                f"{list(S)}) p={p_val:.6f} [dim={conds_dim}]"
+                            )
+                        nonsig_parents.append(parent)
+                        append_value(cg.sepset, parent, j, part)
+                        append_value(cg.sepset, j, parent, part)
+                        break
                     if return_pvals:
                         # (effect, cause, cond, p), matching build_pvalue_matrix's
                         # convention and the plain (non-per-var) skeleton function
                         # above -- NOT the (X, Y) argument order ci_test was called
                         # with.
                         pvals.append((j, parent, S, p_val))
+                    if any_groups:
+                        any_groups.record(parent, j, p_val)
 
                     s = abs(stat) if stat is not None and stat != 0 else 0
                     val_min[parent] = min(val_min[parent], s)
@@ -683,20 +1132,44 @@ def skeleton_discovery_pervar(
                     parents.remove(parent)
                     val_min.pop(parent, None)
 
-            parents.sort(key=lambda p: val_min.get(p, 0), reverse=True)
+            parents.sort(key=_rank_key(val_min, unknown), reverse=True)
 
         surviving_parents[j] = list(parents)  # strongest first, as PCMCI ranks them
+        parent_strength[j] = {
+            p: 0.0 if (p in unknown and val_min[p] == np.inf) else val_min[p]
+            for p in parents
+        }
 
     # Apply all removals at once (after all variables processed). Lag-0
     # edges other than C's are untouched here — handled in Phase 2 (MCI).
+    keep_any = ()
+    if any_groups:
+        keep_any = any_groups.veto(
+            cg,
+            [
+                (parent, j)
+                for j in range(no_of_inst_var)
+                for parent in initial_parents[j]
+                if parent not in set(surviving_parents[j])
+            ],
+        )
     for j in range(no_of_inst_var):
         keep = set(surviving_parents[j])
         for parent in initial_parents[j]:
             if parent not in keep:
+                if keep_any and AnyLagGroups._key(parent, j) in keep_any:
+                    # the last lag copy of a "require any" group: ranked
+                    # first, so a max_conds_py cap never drops it from the
+                    # effect's MCI conditioning sets
+                    surviving_parents[j] = [parent] + list(surviving_parents[j])
+                    parent_strength[j][parent] = np.inf
+                    continue
                 remove_edge(parent, j)
     # The ranking is what max_conds_py / max_conds_px truncate in phase 2;
     # graph neighbours alone come back in node order.
     cg.parent_order = surviving_parents
+    if rank_hook is not None:
+        cg.parent_strength = parent_strength
 
     if show_progress:
         pbar.close()
@@ -724,6 +1197,7 @@ def mci_skeleton(
     *,
     legacy_mci_conds: bool = False,
     lags: list | None = None,
+    any_groups=None,
 ) -> CausalGraph:
     """MCI skeleton pruning (phase 2 of CDNOTS+).
 
@@ -781,6 +1255,8 @@ def mci_skeleton(
         ``lag_list``, where slice position and lag differ: a parent's
         lagged parents are shifted by its real lag, and dropped if that lag
         has no slice. Defaults to contiguous lags.
+    any_groups : AnyLagGroups, optional
+        ``require_edge(..., quantifier="any")`` groups, as in :func:`skeleton_discovery`.
 
     Returns
     -------
@@ -845,6 +1321,7 @@ def mci_skeleton(
     all_parents = {}  # {j: [current parent indices]}
     all_contemp = {}  # {j: [current contemp parent indices]}
     all_val_min = {}  # {j: {p: min |stat|}}
+    all_unknown = {}  # {j: parents with no full answer yet}
     all_base_j = {}  # {j: base lagged conditions for Y}
 
     # Pairs forbidden in both directions go before any test, as in
@@ -872,6 +1349,7 @@ def mci_skeleton(
         p_list = [p for p in cg.neighbors(j) if not _is_c_node(p) or _is_lag0_c(p)]
         all_parents[j] = p_list
         all_val_min[j] = {p: np.inf for p in p_list}
+        all_unknown[j] = set()
         all_contemp[j] = [p for p in p_list if p < no_of_inst_var and not _is_lag0_c(p)]
         base_j = [p for p in lagged_parents.get(j, []) if not _is_c_node(p)]
         if max_conds_py is not None:
@@ -960,10 +1438,30 @@ def mci_skeleton(
                     Z += [p for p in base_conds_x if p not in Z]
 
                     p_val, stat = ci_test(parent, j, Z)
+                    part = _partial_answer(ci_test, Z, p_val, alpha)
+                    if part is False:
+                        all_unknown[j].add(parent)
+                        continue
+                    if part is not None:
+                        if return_pvals:
+                            pvals.append((j, parent, part, p_val))
+                        if any_groups:
+                            any_groups.record(parent, j, p_val)
+                        if verbose:
+                            print(
+                                f"  MCI: {parent} ind {j} | {list(part)} (reduced "
+                                f"from {list(Z)}) p={p_val:.6f} [dim={conds_dim}]"
+                            )
+                        removals.append((parent, j, part))
+                        append_value(cg.sepset, parent, j, part)
+                        append_value(cg.sepset, j, parent, part)
+                        break
                     if return_pvals:
                         # (effect, cause, cond, p) -- see the matching fix/comment
                         # in skeleton_discovery_pervar above.
                         pvals.append((j, parent, tuple(Z), p_val))
+                    if any_groups:
+                        any_groups.record(parent, j, p_val)
 
                     s = abs(stat) if stat is not None and stat != 0 else 0
                     val_min[parent] = min(val_min[parent], s)
@@ -986,7 +1484,14 @@ def mci_skeleton(
                             )
 
         # --- Apply all removals at once (stable / breadth-first) ---
+        keep_any = (
+            any_groups.veto(cg, [(pa, j) for pa, j, _ in removals])
+            if any_groups
+            else ()
+        )
         for parent, j, _ in removals:
+            if keep_any and AnyLagGroups._key(parent, j) in keep_any:
+                continue  # the last lag copy of a "require any" group
             if parent in all_parents.get(j, []):
                 all_parents[j].remove(parent)
                 all_val_min[j].pop(parent, None)
@@ -1009,9 +1514,9 @@ def mci_skeleton(
         for j in range(no_of_inst_var):
             if _is_c_node(j):
                 continue
-            vm = all_val_min[j]
-            all_parents[j].sort(key=lambda p: vm.get(p, 0), reverse=True)
-            all_contemp[j].sort(key=lambda p: vm.get(p, 0), reverse=True)
+            key = _rank_key(all_val_min[j], all_unknown[j])
+            all_parents[j].sort(key=key, reverse=True)
+            all_contemp[j].sort(key=key, reverse=True)
 
         if not tested_any:
             break
@@ -1058,7 +1563,10 @@ def lag_verification_pass(
     spurious paths). Here we condition only on other lags of the **cause**
     variable, not the effect variable's history.
 
-    Single-lag pairs are left untouched.
+    Single-lag pairs are left untouched. With an
+    :class:`~causalts.ci_tests.abstain.AbstainingCIT`, an answer on a reduced
+    set that dropped one of the other lags is no answer (the lag stays); a
+    :class:`~causalts.ci_tests.abstain.ReducingCIT` is asked to keep them.
 
     Parameters
     ----------
@@ -1172,7 +1680,23 @@ def lag_verification_pass(
 
             n_edges_tested += 1
             n_ci_tests += 1
-            p, _ = ci_test(y, x, cond_set)
+            protect = getattr(ci_test, "set_protected", None)
+            if protect is not None:
+                protect(other_y)  # the reducer keeps the other lags
+            try:
+                p, _ = ci_test(y, x, cond_set)
+            finally:
+                if protect is not None:
+                    protect(())
+            oc = last_outcome(ci_test)
+            if (
+                oc is not None
+                and oc.status == "reduced"
+                and not set(other_y) <= set(oc.tested)
+            ):
+                # A reduced set without the other lags no longer asks whether
+                # this lag is redundant given them: no answer, keep the lag.
+                continue
 
             if p > alpha_lv:
                 # X_j(t-τ) becomes independent of X_i(t) given the other lags
@@ -1209,13 +1733,22 @@ def _remove_forbidden_c_edge(cg, c_idx, c_node, x_node):
     The pair is recorded in ``cg.knowledge_removed`` so the collider step does
     not read the placeholder empty sepset as a statistical separation.
     """
-    x_idx = cg.G.nodes.index(x_node)
-    cg.G.remove_edge(cg.G.get_edge(c_node, x_node))
-    append_value(cg.sepset, c_idx, x_idx, ())
-    append_value(cg.sepset, x_idx, c_idx, ())
+    _remove_knowledge_edge(cg, c_idx, cg.G.nodes.index(x_node))
+
+
+def _remove_knowledge_edge(cg, a, b):
+    """Drop the a - b adjacency because background knowledge rules it out.
+
+    The pair is recorded in ``cg.knowledge_removed`` so the collider step does
+    not read the placeholder empty sepset as a statistical separation.
+    """
+    nodes = cg.G.nodes
+    cg.G.remove_edge(cg.G.get_edge(nodes[a], nodes[b]))
+    append_value(cg.sepset, a, b, ())
+    append_value(cg.sepset, b, a, ())
     if not hasattr(cg, "knowledge_removed"):
         cg.knowledge_removed = set()
-    cg.knowledge_removed.update({(c_idx, x_idx), (x_idx, c_idx)})
+    cg.knowledge_removed.update({(a, b), (b, a)})
 
 
 def c_lag_cnst(
@@ -1300,6 +1833,34 @@ def c_lag_cnst(
     return cg
 
 
+def _remove_knowledge_class(cg, x, y, num_of_inst_vars, n_copies, knowledge, reason):
+    """Remove every lag copy of the same-slice pair (x, y) (see
+    :func:`_orient_by_knowledge`); raise if a copy is required either way.
+    ``(x, y, reason)`` is appended to ``cg.knowledge_dropped`` (x -> y the
+    refused allowed direction), which the result reports."""
+    nodes = cg.G.nodes
+    copies = [
+        (x + k * num_of_inst_vars, y + k * num_of_inst_vars) for k in range(n_copies)
+    ]
+    for cx, cy in copies:
+        if knowledge.is_required(nodes[cx], nodes[cy]) or knowledge.is_required(
+            nodes[cy], nodes[cx]
+        ):
+            raise ValueError(
+                f"background knowledge forbids {nodes[cy].get_name()} -> "
+                f"{nodes[cx].get_name()} and the allowed "
+                f"{nodes[cx].get_name()} -> {nodes[cy].get_name()} would close "
+                "a directed cycle or complete a forbidden-ancestor path, but a "
+                "copy of the pair is required, so no graph satisfies it"
+            )
+    for cx, cy in copies:
+        if cg.G.get_edge(nodes[cx], nodes[cy]) is not None:
+            _remove_knowledge_edge(cg, cx, cy)
+    if not hasattr(cg, "knowledge_dropped"):
+        cg.knowledge_dropped = []
+    cg.knowledge_dropped.append((x, y, reason))
+
+
 def _orient_by_knowledge(
     cg, background_knowledge, num_lags, num_of_inst_vars, forbidden_ancestor_pairs=None
 ):
@@ -1312,9 +1873,16 @@ def _orient_by_knowledge(
     steps only refuse the opposite direction. The orientation is copied onto
     the time-shifted pairs later in the window where ``lag_copy_allowed``
     permits, as Meek does. Like Meek, it skips an orientation that would
-    complete a forbidden-ancestor path. Required edges are oriented first; an
-    orientation implied only by a forbid is skipped if it would close a
-    directed cycle (possible when the skeleton keeps an extra adjacency).
+    complete a forbidden-ancestor path. Required edges are oriented first.
+
+    An orientation implied only by a forbid (y -> x forbidden, so x -> y) can
+    be refused when x -> y would close a directed cycle or complete a
+    forbidden-ancestor path (possible when the skeleton keeps an extra
+    adjacency). Leaving x - y undirected would still permit the forbidden
+    y -> x, so the adjacency is removed instead, with every lag copy in its
+    shift class to keep the window time-invariant. Removal is the only graph
+    the knowledge allows; if a copy of the class is also required, no such
+    graph exists and a ``ValueError`` is raised.
     """
     from .meek import (
         completes_forbidden_path,
@@ -1349,32 +1917,47 @@ def _orient_by_knowledge(
                     decided.append((x - lo, y - lo, req))
     # Required edges first, so a forbid-implied orientation sees them below.
     decided.sort(key=lambda e: not e[2])
+    n_copies = cg.G.num_vars // num_of_inst_vars
     for x, y, _ in decided:
         k = 0
         while y + k * num_of_inst_vars < cg.G.num_vars:
             cx, cy = x + k * num_of_inst_vars, y + k * num_of_inst_vars
-            if (
+            if not (
                 cg.is_undirected(cx, cy)
                 and lag_copy_allowed(cg, cx, cy, background_knowledge)
-                and (
-                    # An exactly required edge is oriented regardless; the
-                    # ancestral cleanup cuts a non-required hop if needed.
-                    background_knowledge.is_required(nodes[cx], nodes[cy])
-                    or not (
-                        reaches(cg.G.graph, cy, cx)
-                        or completes_forbidden_path(
-                            cg.G.graph, cx, cy, forbidden_ancestor_pairs
-                        )
-                    )
-                )
             ):
-                cg.G.graph[cx, cy] = -1
-                cg.G.graph[cy, cx] = 1
-            else:
                 # A refused pair (or one already oriented, with its copies)
                 # ends the copying: going on would give deeper slices a
                 # direction a shallower one lacks, breaking time invariance.
                 break
+            # An exactly required edge is oriented regardless; the ancestral
+            # cleanup cuts a non-required hop if needed.
+            cycle = reaches(cg.G.graph, cy, cx)
+            if not background_knowledge.is_required(nodes[cx], nodes[cy]) and (
+                cycle
+                or completes_forbidden_path(
+                    cg.G.graph, cx, cy, forbidden_ancestor_pairs
+                )
+            ):
+                if background_knowledge.is_forbidden(nodes[cy], nodes[cx]):
+                    # The allowed x -> y is impossible and an undirected pair
+                    # still permits the forbidden y -> x: drop the class.
+                    _remove_knowledge_class(
+                        cg,
+                        x,
+                        y,
+                        num_of_inst_vars,
+                        n_copies,
+                        background_knowledge,
+                        (
+                            "allowed direction closes a lag-0 cycle"
+                            if cycle
+                            else "allowed direction completes a forbidden-ancestor path"
+                        ),
+                    )
+                break
+            cg.G.graph[cx, cy] = -1
+            cg.G.graph[cy, cx] = 1
             k += 1
     if decided:
         rebuild_dpath(cg)  # the direct writes above bypass GeneralGraph's cache

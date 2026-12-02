@@ -126,6 +126,44 @@ Class reference for every registered test. For choosing a test, see the
    :show-inheritance:
 ```
 
+## MIPooledCIT (multiple imputation)
+
+```{eval-rst}
+.. autoclass:: causalts.ci_tests.mi_pooled.MIPooledCIT
+   :members: set_mi_data, batch_test_status
+   :show-inheritance:
+
+.. autoclass:: causalts.ci_tests.mi_pooled.MICopyError
+
+.. autofunction:: causalts.ci_tests.mi_pooled.rubin_pool
+
+.. autofunction:: causalts.ci_tests.mi_pooled.mi_pooling_family
+
+.. autofunction:: causalts.ci_tests.mi_pooled.resolve_mi_pool
+
+.. autofunction:: causalts.ci_tests.mi_pooled.pool_pvalues
+
+.. autoclass:: causalts.ci_tests.mi_pooled.ExperimentalMIPoolingWarning
+```
+
+## Untestable queries
+
+A CI query with too few complete rows, or a numerical failure, has no
+p-value. In strict mode (switched on by the discovery engines when the data
+have missing values or `impute="mi"`) a test raises `CIUntestableError` for it
+instead of the legacy `(1.0, 0.0)`, and the engine abstains: CDNOTS (through
+`AbstainingCIT`) and PCMCI keep the adjacency and record the query, Cedar
+skips the decision. On complete data tests keep their legacy answers.
+
+```{eval-rst}
+.. autoclass:: causalts.ci_tests.cit_test.CIUntestableError
+
+.. autofunction:: causalts.ci_tests.cit_test.sample_adequate
+
+.. autoclass:: causalts.ci_tests.abstain.AbstainingCIT
+   :members: untested, untested_counts
+```
+
 ## CPU implementations
 
 ```{eval-rst}

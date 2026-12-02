@@ -96,6 +96,27 @@ def test_var_em_warns_on_too_few_obs():
     assert not result.isna().any().any()
 
 
+def test_var_em_all_nan_column_stays_nan():
+    df, _, _ = _mask_nan(_make_var1_data(T=60, K=3, seed=1), frac=0.1)
+    df["X2"] = np.nan
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = var_em_impute(df, p=1, max_iter=5)
+    # Unsupported input: only the part that holds on every backend is pinned.
+    assert result["X2"].isna().all()
+    assert list(result.columns) == list(df.columns)
+
+
+def test_var_em_impute_docstring_example():
+    import doctest
+
+    from causalts.imputation import _single
+
+    results = doctest.testmod(_single, verbose=False)
+    assert results.attempted > 0
+    assert results.failed == 0
+
+
 def test_markov_blanket_basic():
     N, L = 3, 1
     cg_tig = np.zeros((N, N, L + 1), dtype=int)

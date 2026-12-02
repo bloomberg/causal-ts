@@ -124,7 +124,7 @@ Experiments in the settings of the GRACE paper ([arXiv:2606.23880](https://arxiv
   <span class="ct-gallery-title">Lead-Lag Profiles</span>
 </a>
 
-<a href="background_knowledge.html" class="ct-gallery-item" data-tooltip="Forbid and require edges using domain knowledge — showing how domain constraints can meaningfully improve discovery results.">
+<a href="background_knowledge.html" class="ct-gallery-item" data-tooltip="Give domain knowledge as a CausalKnowledge: forbid and require edges at fixed lags, lag ranges, ancestor (path) constraints and tiers / exogenous / sink variables. Audit any result against knowledge with check_knowledge, use edge knowledge with GRACE and REAP, and see what happens when lag-0 knowledge and data disagree.">
   <img src="../_static/img/thumbnails/background_knowledge_thumb.png" alt="Background Knowledge" />
   <span class="ct-gallery-title">Background Knowledge</span>
 </a>
@@ -192,7 +192,7 @@ Experiments in the settings of the GRACE paper ([arXiv:2606.23880](https://arxiv
 
 <div class="ct-gallery">
 
-<a href="missing_values.html" class="ct-gallery-item" data-tooltip="Handling incomplete data: pairwise-complete masking, VAR-EM imputation, and causal iterative imputation strategies.">
+<a href="missing_values.html" class="ct-gallery-item" data-tooltip="Handling incomplete data: pairwise-complete masking, multiple imputation (Rubin pooling, D2-pooled nonlinear tests) and single-fill imputers across CDNOTS, Cedar and PCMCI, plus imputation bands (mi_bands, plot_imputation) checked for coverage.">
   <img src="../_static/img/thumbnails/missing_values_thumb.png" alt="Missing Values" />
   <span class="ct-gallery-title">Missing Values</span>
 </a>

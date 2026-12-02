@@ -192,6 +192,7 @@ class CMIknnMixedGPU(CMIknnGPU):
 
     def __call__(self, X, Y, condition_set=None):
         """Override to record the global column ordering before CMI estimation."""
+        self._check_clean_rows(condition_set)
         if condition_set is None:
             condition_set = []
         # With order_independent=True, canonical order first, so the columns

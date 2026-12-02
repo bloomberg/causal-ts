@@ -488,6 +488,7 @@ class SplitKCIGPU(CIT_Base):
         # Before the cache: an entry persisted by an older build must not
         # answer for an infinite input.
         self._reject_inf(X, Y, condition_set)
+        self._check_clean_rows(condition_set)
 
         cache_key = self._get_array_hash(X, Y, condition_set)
         cache_key = f"{self.method}-{cache_key}"
@@ -504,6 +505,7 @@ class SplitKCIGPU(CIT_Base):
         data_t = self.data_torch
         if self._has_nan:
             mask = self._pairwise_complete(X, Y, condition_set)
+            self._check_rows(int(mask.sum()), condition_set)
             if mask.sum() < self._min_samples:
                 p, stat = 1.0, 0.0
                 self.pvalue_cache[combined_hash] = (p, stat)

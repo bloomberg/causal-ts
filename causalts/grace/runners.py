@@ -250,6 +250,7 @@ def run_grace(
     ground_truth: Optional[np.ndarray] = None,
     candidate_runtime: float = 0.0,
     ci_test=None,
+    knowledge=None,
     **model_kwargs,
 ):
     """GRACE: refine a candidate graph with neural Hard Concrete gates.
@@ -353,6 +354,15 @@ def run_grace(
     ci_test : object, optional
         Accepted so ``causalts.algorithms.run_algorithm`` can pass its CI-test
         instance; not used (a warning says so). Use ``ci_test_class``.
+    knowledge : CausalKnowledge or None
+        Edge knowledge at fixed lags (``forbid_edge``, ``require_edge`` at one lag
+        or with ``quantifier="all"``). Forbidden edges never enter the candidates,
+        the gates or the grow rounds; required edges join the candidates, their
+        gates are pinned open and no cutoff, effect floor or self-loop test
+        removes them. Under ``ar_path`` a forbidden self-lag is also dropped
+        from the AR head's inputs and the self-loop test. A required lag-0 edge
+        needs ``include_instantaneous=True``. ``quantifier="any"`` ranges and ancestor
+        constraints raise ``NotImplementedError``.
     **model_kwargs
         Forwarded to :class:`~causalts.grace.gated_discovery.GatedCausalDiscovery`.
 
@@ -415,6 +425,7 @@ def run_grace(
         effect_floor=effect_floor,
         ar_path=ar_path,
         self_loop_basis=self_loop_basis,
+        knowledge=knowledge,
         **model_kwargs,
     )
 
@@ -449,6 +460,7 @@ def run_reap(
     ground_truth: Optional[np.ndarray] = None,
     candidate_runtime: float = 0.0,
     ci_test=None,
+    knowledge=None,
     **kwargs,
 ):
     """REAP: refine a candidate graph by regression-based backward elimination.
@@ -547,6 +559,14 @@ def run_reap(
     ci_test : object, optional
         Accepted so ``causalts.algorithms.run_algorithm`` can pass its CI-test
         instance; not used (a warning says so). Use ``ci_test_class``.
+    knowledge : CausalKnowledge or None
+        Edge knowledge at fixed lags (``forbid_edge``, ``require_edge`` at one lag
+        or with ``quantifier="all"``). Forbidden edges are never candidates, grown
+        or kept; required edges join the candidates and are never pruned (nor
+        removed by ``effect_floor``). A required lag-0 edge needs
+        ``contemporaneous=True``; the lag-0 knowledge then goes to the CDNOTS+
+        step. ``quantifier="any"`` ranges and ancestor constraints raise
+        ``NotImplementedError``.
     **kwargs
         Not accepted: a ``TypeError`` names the ``run_reap`` argument (for
         ``skeleton`` and the ``shrink_*`` names) or points to ``run_grace`` (for
@@ -592,4 +612,5 @@ def run_reap(
         contemporaneous=contemporaneous,
         contemporaneous_test=contemporaneous_test,
         contemporaneous_alpha=contemporaneous_alpha,
+        knowledge=knowledge,
     )

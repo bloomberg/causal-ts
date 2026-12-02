@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from .._warnings import external_stacklevel
+from ..ci_tests.cit_test import CIUntestableError, sample_adequate
 from ..utils.helpers import normalize_nullable_numeric
 from .lag_selection import (
     compute_lag_importance,
@@ -29,19 +30,32 @@ _MULTI_LAG_KEEP_CHOICES = {"first", "all"}
 _DIRECTION_METHODS = {"dcor", "cross_lag"}
 
 
-def _normalize(data: np.ndarray, method: str = "minmax") -> np.ndarray:
+def _normalize(
+    data: np.ndarray, method: str = "minmax", ref: np.ndarray | None = None
+) -> np.ndarray:
+    """Normalise ``data`` column-wise with constants taken from ``ref``.
+
+    ``ref`` defaults to ``data``. Imputed copies pass the observed data as
+    ``ref`` so their observed cells map to exactly the observed values.
+    """
+    ref = data if ref is None else ref
     if method == "minmax":
-        mins = np.nanmin(data, axis=0, keepdims=True)
-        maxs = np.nanmax(data, axis=0, keepdims=True)
+        mins = np.nanmin(ref, axis=0, keepdims=True)
+        maxs = np.nanmax(ref, axis=0, keepdims=True)
         denom = maxs - mins
         denom[denom == 0] = 1.0
         return (data - mins) / denom
     elif method == "zscore":
-        mean = np.nanmean(data, axis=0, keepdims=True)
-        std = np.nanstd(data, axis=0, keepdims=True)
+        mean = np.nanmean(ref, axis=0, keepdims=True)
+        std = np.nanstd(ref, axis=0, keepdims=True)
         std[std == 0] = 1.0
         return (data - mean) / std
     return data.copy()
+
+
+def _slice_len(n_rows: int, spec: tuple) -> int:
+    """Length of ``data[start:stop, col]`` for ``spec = (start, stop, col)``."""
+    return len(range(n_rows)[spec[0] : spec[1]])
 
 
 def _compute_children_mask(
@@ -120,6 +134,80 @@ def _warn_max_prune_path(value):
             stacklevel=external_stacklevel(),
         )
     return None
+
+
+def _relative_edge(edge, required):
+    """``(cause, effect, cause_lag, effect_lag)`` -> Cedar's ``(cause, effect, lag)``
+    with ``lag = cause_lag - effect_lag``, as the other algorithms read it. A
+    forbid written backwards in time forbids the pair's one edge; a require
+    written backwards raises. A 3-tuple, or a ``None`` lag (all lags), passes
+    through."""
+    if len(edge) < 4:
+        return tuple(edge[:3])
+    cause, effect, c_lag, e_lag = edge[:4]
+    if c_lag is None or e_lag is None:
+        return (cause, effect, None)
+    lag = int(c_lag) - int(e_lag)
+    if lag < 0:
+        if required:
+            raise ValueError(
+                f"required edge {cause}(t-{c_lag}) -> {effect}(t-{e_lag}) "
+                "runs backwards in time"
+            )
+        return (effect, cause, -lag)
+    return (cause, effect, lag)
+
+
+def _warn_edge_lists(forbidden, required):
+    """Warn that ``forbidden=`` / ``required=`` are superseded by ``knowledge=``."""
+    given = [n for n, v in (("forbidden", forbidden), ("required", required)) if v]
+    if given:
+        warnings.warn(
+            f"{' and '.join(n + '=' for n in given)} is deprecated; pass a "
+            "CausalKnowledge as knowledge= instead (forbid_edge / require_edge; "
+            "lag=None maps to lags=None, and a required lag=None to "
+            "quantifier='all'). It will be removed in 0.31.",
+            DeprecationWarning,
+            stacklevel=external_stacklevel(),
+        )
+
+
+def _check_edge_list(edges, which, names, cedar):
+    """Validate a deprecated ``forbidden=`` / ``required=`` list strictly, as
+    :meth:`CausalKnowledge.compile` validates ``knowledge=``: each entry a
+    ``(cause, effect, lag)`` triple naming known variables, ``lag`` ``None``
+    or an integer (:func:`~causalts.cdnots.ancestral.strict_lag`), never a
+    lag-0 self-loop. A required lag must be in ``0..max_lag`` (lag 0 only with
+    ``include_lag0``); a forbidden lag outside the searched lags has nothing
+    to forbid and is kept as a no-op, as ``compile`` lists such a forbid in
+    ``vacuous``. Returns the entries as ``(cause, effect, lag)`` with ``lag``
+    an ``int`` or ``None``."""
+    from ..cdnots.ancestral import strict_lag
+
+    names = list(names)
+    out = []
+    for entry in edges or []:
+        if not isinstance(entry, (tuple, list)) or len(entry) != 3:
+            raise ValueError(
+                f"{which}= entries are (cause, effect, lag) triples, got {entry!r}"
+            )
+        cause, effect, lag = entry
+        for name in (cause, effect):
+            if name not in names:
+                raise ValueError(f"{which}= {entry!r}: unknown variable {name!r}")
+        if lag is not None:
+            lag = strict_lag(lag, f"{which}= {entry!r}: the lag")
+            bad = None
+            if lag == 0 and cause == effect:
+                bad = "a lag-0 self-loop is not an edge"
+            elif which == "required" and lag > cedar.max_lag:
+                bad = f"lag {lag} exceeds max_lag={cedar.max_lag}"
+            elif which == "required" and lag == 0 and not cedar.include_lag0:
+                bad = "lag 0 is not searched (include_lag0=False)"
+            if bad:
+                raise ValueError(f"{which}= {entry!r}: {bad}")
+        out.append((cause, effect, lag))
+    return out
 
 
 class Cedar:
@@ -234,7 +322,7 @@ class Cedar:
             raise TypeError("df must be a pandas DataFrame")
         if max_lag < 1:
             raise ValueError("max_lag must be >= 1")
-        _IMPUTE_CHOICES = {None, "pairwise_complete", "var_em"}
+        _IMPUTE_CHOICES = {None, "pairwise_complete", "var_em", "mi"}
         if impute not in _IMPUTE_CHOICES:
             raise ValueError(f"impute must be one of {_IMPUTE_CHOICES}, got {impute!r}")
         if normalize is False:  # bool spelling used elsewhere in causalts; same as None
@@ -254,6 +342,13 @@ class Cedar:
             )
         self.impute = impute
         self.impute_kwargs = impute_kwargs or {}
+        self._mi_data = None
+        self._mi_ci = None
+        if impute == "mi":
+            from ..cdnots.phase3_utils import _mi_check, _mi_settings
+
+            self._mi_kw = _mi_settings(self.impute_kwargs, max_lag)
+            _mi_check(ci_test, self._mi_kw)
 
         self._df_raw = df
         self._var_names = list(df.columns)
@@ -282,13 +377,92 @@ class Cedar:
         self.n_jobs = n_jobs
         self.verbose = verbose
 
-        # Merge AncestralKnowledge edge constraints into forbidden/required lists
+        _warn_edge_lists(forbidden, required)
+        # The deprecated lists get the same lag and name checks as knowledge=
+        # (an out-of-range forbid is a no-op, as compile's vacuous forbids)
+        forbidden = _check_edge_list(forbidden, "forbidden", df.columns, self)
+        required = _check_edge_list(required, "required", df.columns, self)
+        from ..knowledge_support import check_supported
+
+        check_supported(knowledge, "Cedar")
         self._knowledge = knowledge
+        self.knowledge_plan = None
+        if knowledge is not None or forbidden or required:
+            from ..cdnots.ancestral import check_unique_names
+
+            # Edge lists bind by name: a duplicate would reach its first column.
+            check_unique_names(self._var_names)
+        any_groups, lag_required, lag_forbidden = [], [], []
         if knowledge is not None:
+            # Compiled once (names, legacy edges with lag = cause_lag -
+            # effect_lag, ranges, required-and-forbidden, lag-0 cycles); Cedar
+            # enforces only this plan, merged with forbidden= / required=.
+            plan = knowledge.compile(
+                self._var_names,
+                range(max_lag + 1),
+                legacy_edges=True,
+                any_lag0=include_lag0,
+            )
+            self.knowledge_plan = plan
+            for src in plan.sources:
+                if src.method in ("forbid_edge", "require_edge") and (
+                    src.cause == src.effect
+                ):
+                    what = "forbidden" if src.method == "forbid_edge" else "required"
+                    raise ValueError(
+                        f"{src.label()}: Cedar adds self-loops via include_autoreg"
+                        f"{'/assume_ar1' if what == 'forbidden' else ''}; a {what} "
+                        "self-loop is not supported."
+                    )
+            names = self._var_names
+
+            def triple(cell):
+                return (names[cell[0]], names[cell[1]], cell[2])
+
+            def legacy_only(kind, cell):
+                return all(
+                    s.method.startswith("add_") for s in plan.sources_of(kind, cell)
+                )
+
             forbidden = list(forbidden or []) + [
-                e[:3] for e in knowledge._forbidden_edges
+                triple(c) for c in sorted(plan.forbidden)
             ]
-            required = list(required or []) + [e[:3] for e in knowledge._required_edges]
+            required = list(required or []) + [triple(c) for c in sorted(plan.required)]
+            any_groups = [
+                (names[ci], names[ei], lags) for (ci, ei), lags in plan.any_groups
+            ]
+            # Cedar's own checks (lag 0 searched, forbidden= lists) for
+            # require_edge cells, and legacy required edges whose meaning
+            # changed with the relative-lag reading (effect_lag != 0).
+            lag_required = [
+                triple(c)
+                for c in sorted(plan.required)
+                if any(
+                    s.method == "require_edge"
+                    or (s.method == "add_required_edge" and s.raw[1] not in (None, 0))
+                    for s in plan.sources_of("required", c)
+                )
+            ]
+            if not include_lag0:
+                # a legacy lag-0 require (add_required_edge's default lags),
+                # named as the user wrote it
+                for c in sorted(plan.required):
+                    legacy = [
+                        s
+                        for s in plan.sources_of("required", c)
+                        if s.method == "add_required_edge"
+                    ]
+                    if c[2] == 0 and legacy:
+                        raise ValueError(
+                            f"{legacy[0].label()}: lag 0 is not searched "
+                            "(include_lag0=False); pass include_lag0=True or "
+                            "require a lag >= 1."
+                        )
+            lag_forbidden = [
+                triple(c)
+                for c in sorted(plan.forbidden)
+                if not legacy_only("forbidden", c)
+            ]
 
         def _bk_to_index_set(edges):
             result = set()
@@ -300,6 +474,57 @@ class Cedar:
 
         self._forbidden = _bk_to_index_set(forbidden)
         self._required = _bk_to_index_set(required)
+        for c, e, lag in self._required:  # required= lags (knowledge is compiled)
+            if lag is not None and not 0 <= lag <= max_lag:
+                raise ValueError(
+                    f"required edge {self._var_names[c]} -> {self._var_names[e]} "
+                    f"at lag {lag}: outside 0..max_lag={max_lag}."
+                )
+        # knowledge= with forbidden= / required= (compile saw knowledge alone)
+        clash = sorted(
+            self._expand(self._required, range(1, max_lag + 1))
+            & self._expand(self._forbidden, range(max_lag + 1))
+        )
+        if clash:
+            c, e, lg = clash[0]
+            raise ValueError(
+                f"{self._var_names[c]} -> {self._var_names[e]} at lag {lg} is "
+                "required and also forbidden"
+            )
+        self._check_lag_required(lag_required)
+        self._check_required_vs_forbid(_bk_to_index_set(lag_forbidden))
+        # "require any" groups: {(cause_idx, effect_idx): sorted lag tuple}
+        self._required_any = self._resolve_any_groups(any_groups)
+        if knowledge is not None or required:
+            from ..cdnots.ancestral import lag0_cycle_names
+
+            # The final required set: knowledge= with required= / forbidden=
+            # (compile saw knowledge alone; a group forbidden= collapses to
+            # one lag joins self._required above)
+            path = lag0_cycle_names(
+                {(c, e) for c, e, lag in self._required if lag == 0}, self._var_names
+            )
+            if path:
+                raise ValueError(
+                    f"the required lag-0 edges form a directed cycle {path}; a "
+                    "contemporaneous graph is acyclic, so drop one of them."
+                )
+        if target_var is not None:
+            # Phase 0 scores only pairs into the target, so a range on another
+            # effect has no lag to choose from. (A fixed-lag required edge is
+            # injected and never pruned whatever its effect.)
+            off = [
+                (self._var_names[ci], self._var_names[ei])
+                for ci, ei in self._required_any
+                if self._var_names[ei] != target_var
+            ]
+            if off:
+                raise ValueError(
+                    f"require_edge(..., quantifier='any') on {off}: with "
+                    f"target_var={target_var!r} Cedar searches only the edges "
+                    "into the target, so it cannot choose a lag for another "
+                    "effect; require a fixed lag, or drop target_var."
+                )
         self.include_C = include_C
         self.c_preset = c_preset
         self.c_array = c_array
@@ -314,11 +539,108 @@ class Cedar:
         if df.isna().any().any() and impute in (None, "pairwise_complete"):
             warnings.warn(
                 "Input data contains NaN values. Rows with NaN in any "
-                "test window will be dropped per-test. "
-                "Pass impute='var_em' to fill before discovery.",
+                "test window will be dropped per-test; a test left with too "
+                "few rows is skipped. impute='mi' (experimental for Cedar) "
+                "pools the CI tests over multiple imputations when deletion "
+                "leaves too few rows.",
                 UserWarning,
                 stacklevel=2,
             )
+
+    def _check_required_vs_forbid(self, lag_forbidden):
+        """Raise when any required edge (legacy ones included) hits a lag that
+        ``forbid_edge()`` forbids. Legacy-only input has no ``forbid_edge()`` entries, so
+        its behaviour is unchanged."""
+        if not lag_forbidden:
+            return
+        for ci, ei, lag in self._required:
+            lags = range(1, self.max_lag + 1) if lag is None else [lag]
+            for lg in lags:
+                if (ci, ei, lg) in lag_forbidden or (ci, ei, None) in lag_forbidden:
+                    raise ValueError(
+                        f"required edge {self._var_names[ci]} -> "
+                        f"{self._var_names[ei]} at lag {lg} is forbidden by forbid_edge()."
+                    )
+
+    def _check_lag_required(self, triples):
+        """Apply ``quantifier="any"``'s checks to single-lag and ``quantifier="all"`` requires.
+
+        Raise when a required lag exceeds ``max_lag``, is lag 0 while lag 0 is
+        not searched, or is forbidden; ``lag=None`` means ``1..max_lag``.
+        """
+        for cause, effect, lag in triples:
+            ci = self._var_names.index(cause)
+            ei = self._var_names.index(effect)
+            lags = range(1, self.max_lag + 1) if lag is None else [lag]
+            for lg in lags:
+                bad = None
+                if lg > self.max_lag:
+                    bad = f"lag {lg} exceeds max_lag={self.max_lag}"
+                elif lg == 0 and not self.include_lag0:
+                    bad = "lag 0 is not searched (include_lag0=False)"
+                elif lg == 0 and ci == ei:
+                    bad = "a lag-0 self-loop is not an edge"
+                elif (ci, ei, lg) in self._forbidden or (
+                    ci,
+                    ei,
+                    None,
+                ) in self._forbidden:
+                    bad = f"lag {lg} is also forbidden"
+                if bad:
+                    raise ValueError(
+                        f"require_edge({cause!r}, {effect!r}, lags={lag}): {bad}."
+                    )
+
+    def _resolve_any_groups(self, any_groups):
+        """Map ``quantifier="any"`` groups to ``{(ci, ei): lags}`` for this run.
+
+        ``lags=None`` means ``1..max_lag`` (plus 0 when lag 0 is searched).
+        Lags beyond ``max_lag``, or lag 0 when lag 0 is not searched, raise
+        ``ValueError``; forbidden lags are dropped. A group left with one lag becomes a
+        lag-specific required edge.
+        """
+        lag0 = self.include_lag0  # X-X lag 0 is a hypothesis only then
+        out = {}
+        extra_required = set()
+        seen = set()
+        for cause, effect, lags in any_groups:
+            ci = self._var_names.index(cause)
+            ei = self._var_names.index(effect)
+            if (ci, ei) in seen:
+                raise ValueError(
+                    f"require_edge({cause!r}, {effect!r}, quantifier='any') given twice; "
+                    "merge the lag ranges into one call."
+                )
+            seen.add((ci, ei))
+            if lags is None:
+                lags = range(0 if lag0 else 1, self.max_lag + 1)
+            outside = [lg for lg in lags if lg > self.max_lag or (lg == 0 and not lag0)]
+            if outside:
+                raise ValueError(
+                    f"require_edge({cause!r}, {effect!r}, quantifier='any'): lags {outside} are "
+                    f"outside the searched range (max_lag={self.max_lag}, lag 0 "
+                    f"searched: {lag0}); the prior would be forced into a narrower "
+                    "range than given. Raise max_lag or narrow the range."
+                )
+            kept = tuple(
+                lg
+                for lg in lags
+                if (ci, ei, lg) not in self._forbidden
+                and (ci, ei, None) not in self._forbidden
+            )
+            if not kept:
+                raise ValueError(
+                    f"require_edge({cause!r}, {effect!r}, lags={lags}, quantifier='any'): no "
+                    f"admissible lag in 0..{self.max_lag} (lag 0 searched: {lag0}) "
+                    "after removing forbidden lags."
+                )
+            if len(kept) == 1:
+                extra_required.add((ci, ei, kept[0]))
+            else:
+                out[(ci, ei)] = kept
+        if extra_required:
+            self._required = self._required | frozenset(extra_required)
+        return out
 
     def run(self) -> CedarResult:
         """Execute full CEDAR algorithm.
@@ -327,7 +649,19 @@ class Cedar:
         -------
         CedarResult
         """
-        # --- Imputation (applied before normalization and lag selection) ---
+        from ..ci_tests.abstain import enable_strict
+
+        # With gaps the CI test runs in strict mode; hand it back in the mode
+        # it came in.
+        prev = bool(getattr(self._ci_test, "strict_untestable", False))
+        try:
+            return self._run()
+        finally:
+            enable_strict(self._ci_test, prev)
+
+    def _run(self) -> CedarResult:
+        # --- Imputation: var_em fills before lag selection; mi's copies are
+        # read by the CI stages only (lag selection uses the observed data) ---
         df_work = self._df_raw
         if self.impute == "var_em":
             if not df_work.isna().any().any():
@@ -340,6 +674,16 @@ class Cedar:
                 from ..imputation import var_em_impute
 
                 df_work = var_em_impute(df_work, **self.impute_kwargs)
+        run_mi = False
+        if self.impute == "mi":
+            if not df_work.isna().any().any():
+                warnings.warn(
+                    "impute='mi' set but no NaN values found; skipping.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            else:
+                run_mi = True
 
         # --- C node injection (nonstationarity variable) ---
         # Appended BEFORE normalization so it is treated as a regular variable
@@ -371,12 +715,61 @@ class Cedar:
                 c_names = list(
                     _C_PRESET_LABELS.get(self.c_preset, ["C_lin"] * n_c)[:n_c]
                 )
+            clash = [c for c in c_names if c in self._var_names]
+            if clash:
+                # results identify the generated nodes by name
+                raise ValueError(
+                    f"observed column(s) {clash} have the name(s) of Cedar's "
+                    f"generated C node(s) {c_names} (c_preset={self.c_preset!r}); "
+                    "rename the column(s) or pass include_C=False"
+                )
             C_df = pd.DataFrame(C_data, columns=c_names)
             df_work = pd.concat([df_work.reset_index(drop=True), C_df], axis=1)
+        mi_frames = None
+        if run_mi:
+            from ..cdnots.phase3_utils import _mi_imputer_kwargs
+            from ..imputation import mi_impute
+
+            # Lag selection keeps the observed data (as impute=None does);
+            # only the CI tests read the imputed copies. C is a predictor in
+            # the imputation model, since the CI tests condition on it.
+            mi_frames = mi_impute(
+                df_work.iloc[:, : self._d],
+                exog=C_data if self.include_C else None,
+                **_mi_imputer_kwargs(self._mi_kw),
+            )
         _include_lag0 = True if self.include_C else self.include_lag0
 
         raw = df_work.values.astype(np.float64)
         data = _normalize(raw, self.normalize) if self.normalize else raw.copy()
+        self._mi_data = None
+        # Missing values: an untestable CI query (too few complete rows, a
+        # numerical failure) skips that Cond1 / Cond2 / MCI decision instead
+        # of reading p = 1 into it (which accepts at Cond2). Complete data
+        # keep the legacy behaviour.
+        from ..ci_tests.abstain import enable_strict
+
+        self._abstain = mi_frames is not None or bool(np.isnan(data).any())
+        self._untested = {}
+        enable_strict(self._ci_test, self._abstain)
+        if mi_frames is not None:
+            from ..ci_tests.mi_pooled import MIPooledCIT
+
+            c_part = df_work.iloc[:, self._d :].to_numpy(dtype=np.float64)
+            self._mi_data = []
+            for f in mi_frames:
+                raw_k = np.hstack([f.to_numpy(dtype=np.float64), c_part])
+                self._mi_data.append(
+                    _normalize(raw_k, self.normalize, ref=raw)
+                    if self.normalize
+                    else raw_k
+                )
+            self._mi_ci = MIPooledCIT(
+                self._ci_test,
+                m=self._mi_kw["m"],
+                seed=self._mi_kw["seed"],
+                pooling=self._mi_kw["pooling"],
+            )
         d = df_work.shape[1]
         _var_names = list(df_work.columns)
         c_start = d - n_c  # first C column index; == d when include_C=False
@@ -508,6 +901,18 @@ class Cedar:
             valid = ~np.isnan(selected_lags)
             selected_lags = np.where(valid, float(self.max_lag), np.nan)
 
+        # "require any" pairs: the cause is always a candidate, at its most
+        # important lag inside the required range (whatever lag selection
+        # said). _discover_target then tests every lag in the range.
+        # Per pair: {lag: (p_cond1, rho, p_mci)} for the final lag choice.
+        self._any_scores = {pair: {} for pair in self._required_any}
+        self._any_cond2 = {pair: {} for pair in self._required_any}  # lag: p_c2
+        for (ci, ei), lags in self._required_any.items():
+            if target_col is not None and ei != target_col:
+                continue
+            imp = lag_importance[ci, ei, list(lags)]
+            selected_lags[ci, ei] = float(lags[int(np.argmax(imp))])
+
         # Children mask
         children_mask = None
         if self.filter_children:
@@ -591,7 +996,9 @@ class Cedar:
             for i in range(c_start):
                 p_i = ar_order_by_col.get(i, 1)
                 for k in range(1, p_i + 1):
-                    if k <= self.max_lag:
+                    # a forbidden self-lag (e.g. a legacy add_forbidden_edge)
+                    # stays out; a required one is injected below
+                    if k <= self.max_lag and not self._is_forbidden(i, i, k):
                         graph[i, i, k] = 1
 
         # --- Required edges: inject unconditionally before pruning ---
@@ -603,9 +1010,50 @@ class Cedar:
                 for lg in range(1, self.max_lag + 1):
                     graph[ci, ei, lg] = 1
 
-        # Self-loops and required edges are added without passing a Cond1 test
-        # (no p-value is kept for them): give them NaN ("untested", as in CDNOTS),
-        # not the 1.0 of a rejected edge.
+        # --- "require any": a pair no lag of which was accepted gets the lag
+        # with the smallest Cond1 p-value (MCI then never removes the last one).
+        # Lag-0 choices are jointly acyclic with the required lag-0 edges:
+        # strongest group first, a lag 0 that would close a cycle loses to the
+        # group's best positive lag.
+        self._arcs0 = {(ci, ei) for ci, ei, lag in self._required if lag == 0}
+        self._chosen0 = set()
+
+        def _c1(scores, lg):
+            return np.nan_to_num(scores[lg][0], nan=1.0) if lg in scores else 1.0
+
+        missed = [
+            (pair, lags)
+            for pair, lags in self._required_any.items()
+            if pair[1] in target_indices
+            and not graph[pair[0], pair[1], list(lags)].any()
+        ]
+        missed.sort(
+            key=lambda pl: min(
+                (_c1(self._any_scores[pl[0]], lg) for lg in pl[1]), default=1.0
+            )
+        )
+        for (ci, ei), lags in missed:
+            scores = self._any_scores[(ci, ei)]
+            if scores:
+                order = sorted(scores, key=lambda lg: _c1(scores, lg))
+            else:  # no test could run: fall back to lag importance
+                sel = selected_lags[ci, ei]
+                sel = int(sel) if np.isfinite(sel) else None
+                imp = lag_importance[ci, ei] if lag_importance is not None else None
+                rest = sorted(
+                    (lg for lg in lags if lg != sel),
+                    key=lambda lg: -imp[lg] if imp is not None else lg,
+                )
+                order = ([sel] if sel in lags else []) + rest
+            lag = self._acyclic_pick(ci, ei, order, lags)
+            graph[ci, ei, lag] = 1
+            if lag in scores:
+                val_matrix[ci, ei, lag] = scores[lag][1]
+                pval_matrix[ci, ei, lag] = scores[lag][0]
+                tested[ci, ei, lag] = True
+
+        # Self-loops and required edges are added without a Cond1 test: give
+        # them NaN ("untested", as in CDNOTS), not the 1.0 of a rejected edge.
         pval_matrix[(graph != 0) & ~tested] = np.nan
 
         # --- Phase 4: MCI Pruning ---
@@ -614,10 +1062,17 @@ class Cedar:
             if self.verbose:
                 logger.info("Phase 4: MCI pruning...")
             graph, val_matrix, extra_tests = self._prune_mci(graph, val_matrix, data)
+            for ci, ei, lg, p in self._mci_added:
+                pval_matrix[ci, ei, lg] = p  # its Cond1 p-value, NaN if untested
             n_tests += extra_tests
             pruned = True
 
-        return CedarResult(
+        self._settle_any_groups(graph, val_matrix, pval_matrix, target_indices)
+        knowledge_unsupported = self._check_any_groups(graph, target_indices)
+        if self._knowledge is not None or self._forbidden or self._required:
+            self._check_output(graph, target_indices, _var_names)
+
+        result = CedarResult(
             graph=graph,
             val_matrix=val_matrix,
             pvalue_matrix=pval_matrix,
@@ -638,7 +1093,238 @@ class Cedar:
             c_node_names=c_names,
             ar_violations=ar_violations_dict or None,
             ar_order=ar_order_by_col or None,
+            required_any=[
+                (ci, ei, lags) for (ci, ei), lags in self._required_any.items()
+            ],
+            knowledge_unsupported=knowledge_unsupported,
         )
+        result.searched_mask = self._searched_mask(d, c_start, target_col)
+        result.searches_lag0 = bool(self.include_lag0)
+        result.knowledge_plan = self.knowledge_plan
+        self._attach_impute_info(result, mi_frames)
+        return result
+
+    def _searched_mask(self, d, c_start, target_col):
+        """Cells Cedar's settings let it consider (see ``searched_mask``).
+
+        Observed pairs at lags 1..max_lag (lag 0 too with ``include_lag0``),
+        C -> X at lag 0 only, effects restricted to ``target_var``. Self-lags
+        are added by ``include_autoreg`` rather than searched, so they are not
+        in the domain.
+        """
+        mask = np.zeros((d, d, self.max_lag + 1), dtype=bool)
+        mask[:c_start, :c_start, 0 if self.include_lag0 else 1 :] = True
+        mask[c_start:, :c_start, 0] = True  # C rows: lag 0, never an effect
+        idx = np.arange(d)
+        mask[idx, idx, :] = False
+        if target_col is not None:
+            keep = np.zeros(d, dtype=bool)
+            keep[target_col] = True
+            mask &= keep[None, :, None]
+        return mask
+
+    def _attach_impute_info(self, result, mi_frames):
+        """``result.impute_info`` / ``result.untested_queries`` (see CDNOTS)."""
+        from ..cdnots.phase3_utils import _impute_info
+
+        untested = getattr(self, "_untested", {})
+        names = result.var_names
+        result.untested_queries = [
+            (names[c], names[t], int(lag), stage, r)
+            for (c, t, lag, stage), r in untested.items()
+        ]
+        # The cells whose query was untestable (check_knowledge: unresolved).
+        mask = np.zeros(np.shape(result.cg_tig), dtype=bool)
+        for c, t, lag, _stage in untested:
+            if 0 <= int(lag) < mask.shape[2]:
+                mask[c, t, int(lag)] = True
+        result.untestable_mask = mask if mask.any() else None
+        counts = None
+        if getattr(self, "_abstain", False):
+            counts = {}
+            for r in untested.values():
+                counts[r] = counts.get(r, 0) + 1
+        pooling = None if mi_frames is None else self._mi_ci.pooling_name
+        impute = self.impute if (self.impute != "mi" or mi_frames is not None) else None
+        result.impute_info = _impute_info(
+            impute, getattr(self, "_mi_kw", None), mi_frames, pooling, counts
+        )
+
+    @staticmethod
+    def _expand(cells, lags):
+        """``(c, e, lag)`` cells with ``lag=None`` expanded to ``lags``."""
+        return {
+            (c, e, lg) for c, e, lag in cells for lg in (lags if lag is None else [lag])
+        }
+
+    def _is_forbidden(self, ci, ei, lag):
+        return (ci, ei, lag) in self._forbidden or (ci, ei, None) in self._forbidden
+
+    def _settle_any_groups(self, graph, val_matrix, pval_matrix, target_indices):
+        """Make every "require any" group's witnesses jointly acyclic at lag 0.
+
+        After discovery and pruning, groups are taken strongest first, on top
+        of the required lag-0 edges: a lag-0 witness (found by discovery, a
+        rescue or the MCI pin) that would close a directed lag-0 cycle with
+        them or with an earlier group's lag-0 witness is removed, and if the
+        group has no other witness left its best positive lag is added.
+        """
+        if not self._required_any:
+            return
+        arcs0 = {(c, e) for c, e, lag in self._required if lag == 0 and graph[c, e, 0]}
+
+        def reaches(src, dst):
+            seen, stack = {src}, [src]
+            while stack:
+                u = stack.pop()
+                if u == dst:
+                    return True
+                for a, b in arcs0:
+                    if a == u and b not in seen:
+                        seen.add(b)
+                        stack.append(b)
+            return False
+
+        def rank(pair, lag):
+            return float(np.nan_to_num(self._max_p(pair, lag), nan=1.0))
+
+        groups = [
+            (pair, lags)
+            for pair, lags in self._required_any.items()
+            if pair[1] in target_indices
+        ]
+        groups.sort(key=lambda g: (min(rank(g[0], lg) for lg in g[1]), g[0]))
+        for (ci, ei), lags in groups:
+            present = [lg for lg in lags if graph[ci, ei, lg]]
+            if 0 in present:
+                if not reaches(ei, ci):
+                    arcs0.add((ci, ei))
+                    continue
+                graph[ci, ei, 0] = 0  # would close a lag-0 cycle
+                val_matrix[ci, ei, 0] = 0.0
+                present.remove(0)
+            if present:
+                continue
+            pos = sorted(
+                (lg for lg in lags if lg > 0), key=lambda lg: rank((ci, ei), lg)
+            )
+            if not pos:
+                raise ValueError(
+                    f"require_edge({self._var_names[ci]!r}, "
+                    f"{self._var_names[ei]!r}, quantifier='any'): its only lag, 0, "
+                    "would close a cycle of lag-0 edges"
+                )
+            lag = pos[0]
+            graph[ci, ei, lag] = 1
+            p_c1, rho, _ = self._any_scores[(ci, ei)].get(lag, (np.nan, 0.0, np.nan))
+            val_matrix[ci, ei, lag] = rho
+            pval_matrix[ci, ei, lag] = p_c1  # NaN if never tested
+
+    def _check_output(self, graph, target_indices, names):
+        """Final invariant: the output honours the knowledge (see
+        :func:`~causalts.cdnots.ancestral.check_plan_output`)."""
+        from ..cdnots.ancestral import check_plan_output
+
+        L = self.max_lag
+        check_plan_output(
+            graph,
+            self._expand(self._forbidden, range(L + 1)),
+            self._expand(self._required, range(1, L + 1)),
+            [
+                (pair, lags)
+                for pair, lags in self._required_any.items()
+                if pair[1] in target_indices
+            ],
+            names,
+            "Cedar",
+        )
+
+    def _acyclic_pick(self, ci, ei, order, lags):
+        """The first lag in ``order`` that keeps the knowledge's lag-0 edges
+        (``self._arcs0``) acyclic; lag 0 is recorded as chosen. Raise when
+        every lag of the group would close a lag-0 cycle."""
+        arcs0 = self._arcs0
+
+        def reaches(src, dst):
+            seen, stack = {src}, [src]
+            while stack:
+                u = stack.pop()
+                if u == dst:
+                    return True
+                for a, b in arcs0:
+                    if a == u and b not in seen:
+                        seen.add(b)
+                        stack.append(b)
+            return False
+
+        for lag in list(order) + [lg for lg in lags if lg not in order]:
+            if lag > 0:
+                return lag
+            if not reaches(ei, ci):
+                arcs0.add((ci, ei))
+                self._chosen0.add((ci, ei))
+                return lag
+        raise ValueError(
+            f"require_edge({self._var_names[ci]!r}, {self._var_names[ei]!r}, "
+            "quantifier='any'): its only lag, 0, would close a cycle of lag-0 "
+            "edges"
+        )
+
+    def _max_p(self, pair, lag):
+        """Largest dependence-test p-value (Cond1, MCI) seen for a lag; NaN if none."""
+        p_c1, _rho, p_mci = self._any_scores.get(pair, {}).get(
+            lag, (np.nan, 0.0, np.nan)
+        )
+        ps = [p for p in (p_c1, p_mci) if np.isfinite(p)]
+        return max(ps) if ps else np.nan
+
+    def _check_any_groups(self, graph, target_indices) -> list[dict]:
+        """Warn about "require any" pairs kept without significant evidence.
+
+        A surviving lag counts as significant when Cedar accepted it (Cond1
+        p-value at most ``alpha_cond1`` and Cond2 passed) and, if MCI tested
+        it, its MCI p-value is below the pruning alpha. If no surviving lag of a group qualifies, the edge is kept
+        anyway (the prior asserts it) and a violation is recorded.
+        """
+        alpha_mci = self._alpha_mci if self._alpha_mci is not None else self.alpha_cond2
+        violations = []
+        for (ci, ei), lags in self._required_any.items():
+            if ei not in target_indices:
+                continue
+            kept = [lg for lg in lags if graph[ci, ei, lg]]
+            scores = self._any_scores[(ci, ei)]
+
+            cond2 = self._any_cond2[(ci, ei)]
+
+            def _significant(lg):
+                p_c1, _rho, p_mci = scores.get(lg, (np.nan, 0.0, np.nan))
+                if not (np.isfinite(p_c1) and p_c1 <= self.alpha_cond1):
+                    return False
+                if cond2.get(lg, 0.0) < self.alpha_cond2:
+                    return False  # Cedar did not accept it (Cond2 rejected)
+                return not (np.isfinite(p_mci) and p_mci >= alpha_mci)
+
+            if any(_significant(lg) for lg in kept):
+                continue
+            max_ps = {lg: float(self._max_p((ci, ei), lg)) for lg in kept}
+            shown = {lg: round(p, 3) for lg, p in max_ps.items()}
+            violations.append(
+                {
+                    "cause": self._var_names[ci],
+                    "effect": self._var_names[ei],
+                    "lags": lags,
+                    "kept_lags": kept,
+                    "max_pvalue": max_ps,
+                }
+            )
+            warnings.warn(
+                f"Required edge {self._var_names[ci]} -> {self._var_names[ei]} "
+                f"(quantifier='any', lags={list(lags)}) has no significant lag; kept "
+                f"at lag(s) {kept} (max p-values {shown}).",
+                UserWarning,
+                stacklevel=external_stacklevel(),
+            )
+        return violations
 
     def _estimate_ar_order(self, data: np.ndarray, col: int, st: int, end: int) -> int:
         """Select AR order for variable ``col`` via BIC.
@@ -707,12 +1393,20 @@ class Cedar:
             for ci, ei, _lag in self._required:
                 if ei == target_idx and ci != target_idx:
                     valid_mask[ci] = True
+            for ci, ei in self._required_any:
+                if ei == target_idx:
+                    valid_mask[ci] = True
 
         candidate_indices = np.where(valid_mask)[0]
         if len(candidate_indices) == 0:
             return [], [], [], [], 0
 
         w_max = int(np.nanmax(w[valid_mask]))
+        # "require any" pairs test every lag in their range: size the window
+        # for the largest, so higher lags keep their conditioning variables.
+        for (ci, ei), lags in self._required_any.items():
+            if ei == target_idx and valid_mask[ci]:
+                w_max = max(w_max, max(lags))
         st = w_max + 1
         end = T - w_max - 1
         if end <= st + 10:
@@ -736,8 +1430,17 @@ class Cedar:
         tests_done = 0
 
         for cand_idx in candidate_indices:
+            any_lags = self._required_any.get((cand_idx, target_idx))
             # Determine which lags to test for this candidate
-            if sig_lags_mask is not None and lag_importance is not None:
+            if any_lags is not None:
+                # "require any": every lag in the range, most important first,
+                # whatever lag selection said; each gets a Cond1 p-value.
+                if lag_importance is not None:
+                    imp = lag_importance[cand_idx, target_idx, list(any_lags)]
+                    lags_to_test = [any_lags[k] for k in np.argsort(-imp)]
+                else:
+                    lags_to_test = list(any_lags)
+            elif sig_lags_mask is not None and lag_importance is not None:
                 cand_sig = sig_lags_mask[cand_idx, target_idx, :]
                 sig_lag_indices = np.where(cand_sig)[0]
                 if len(sig_lag_indices) == 0:
@@ -768,7 +1471,8 @@ class Cedar:
                     ar_order,
                 )
 
-            # Test each lag (in importance order, stop at first acceptance)
+            # Test each lag (in importance order, stop at first acceptance;
+            # a "require any" pair with no accepted lag has every lag scored)
             for w_i in lags_to_test:
                 w_i = int(w_i)
                 # Skip lags forbidden by background knowledge
@@ -794,6 +1498,9 @@ class Cedar:
                     continue
                 p_c1, rho, p_c2, td = result
                 tests_done += td
+                if any_lags is not None:
+                    self._any_scores[(cand_idx, target_idx)][w_i] = (p_c1, rho, np.nan)
+                    self._any_cond2[(cand_idx, target_idx)][w_i] = p_c2
 
                 if p_c1 > self.alpha_cond1:
                     continue
@@ -817,6 +1524,55 @@ class Cedar:
 
         return causes, lags_found, strengths, pvals_cond1, tests_done
 
+    def _ci_on(self, data, specs, min_len, none_if_empty=True, label=None):
+        """Run the CI test ``col0 _|_ col1 | rest`` on column slices of ``data``.
+
+        ``specs`` are ``(start, stop, column)`` slices, each cut to ``min_len``
+        rows. Without imputation, rows with a NaN are dropped (per-test complete
+        case) and ``None`` is returned below 10 rows. With ``impute="mi"`` the
+        same slices are cut from every imputed copy and the pooled test runs on
+        all ``min_len`` rows. Returns ``(p, stat)`` or ``None``.
+        """
+
+        def stack(arr):
+            return np.column_stack([arr[a:b, c][:min_len] for a, b, c in specs])
+
+        test_data = stack(data)
+        if self._mi_data is None:
+            nan_mask = np.isnan(test_data).any(axis=1)
+            if nan_mask.any():
+                test_data = test_data[~nan_mask]
+            if test_data.shape[0] < 10:
+                if getattr(self, "_abstain", False):
+                    self._untested.setdefault(
+                        label or tuple(specs), "insufficient_samples"
+                    )
+                return None
+            if getattr(self, "_abstain", False) and not sample_adequate(
+                test_data.shape[0],
+                getattr(self._ci_test, "_min_samples", 30),
+                test_data.shape[1] - 2,
+            ):
+                # The rows were dropped here, so the test never sees the gap:
+                # apply the shared sample-adequacy rule before calling it.
+                self._untested.setdefault(label or tuple(specs), "insufficient_samples")
+                return None
+            ci = self._ci_test
+            ci.data = test_data
+        else:
+            ci = self._mi_ci
+            ci.set_mi_data(test_data, [stack(a) for a in self._mi_data])
+        cond_set = np.arange(2, test_data.shape[1])
+        if none_if_empty and len(cond_set) == 0:
+            cond_set = None
+        try:
+            return ci(0, 1, cond_set)
+        except CIUntestableError as err:
+            if not getattr(self, "_abstain", False):
+                raise
+            self._untested.setdefault(label or tuple(specs), err.reason)
+            return None
+
     def _test_at_lag(
         self,
         cand_idx: int,
@@ -838,9 +1594,11 @@ class Cedar:
         """
         tests = 0
 
-        x_cand = data[st:end, cand_idx]
-        y_shifted = data[st + w_i : end + w_i, target_idx]
-        y_prev = data[st + w_i - 1 : end + w_i - 1, target_idx]
+        # Columns are (row start, row stop, column) slices of ``data``; _ci_on
+        # materialises them on the observed data and on any imputed copies.
+        x_cand = (st, end, cand_idx)
+        y_shifted = (st + w_i, end + w_i, target_idx)
+        y_prev = (st + w_i - 1, end + w_i - 1, target_idx)
 
         # Conditioning set — shared by both Cond1 and Cond2 (same-Z structure from
         # the original SyPI paper).  Shift = w_i - w_k - 1 intentionally places X_k
@@ -876,29 +1634,22 @@ class Cedar:
             col_end = end + shift
             if col_start < 0 or col_end > T:
                 continue
-            cond_cols.append(data[col_start:col_end, other_idx])
+            cond_cols.append((col_start, col_end, other_idx))
 
-        min_len = min([len(x_cand), len(y_shifted)] + [len(c) for c in cond_cols])
-        min_len = min(min_len, len(x_cand), len(y_shifted))
+        min_len = min(_slice_len(T, s) for s in [x_cand, y_shifted] + cond_cols)
         if min_len < 10:
             return None
-        x_cand = x_cand[:min_len]
-        y_shifted = y_shifted[:min_len]
-        cond_cols = [c[:min_len] for c in cond_cols]
 
         # Cond1
-        test_data = np.column_stack([x_cand, y_shifted] + cond_cols)
-        nan_mask = np.isnan(test_data).any(axis=1)
-        if nan_mask.any():
-            test_data = test_data[~nan_mask]
-        if test_data.shape[0] < 10:
+        res = self._ci_on(
+            data,
+            [x_cand, y_shifted] + cond_cols,
+            min_len,
+            label=(cand_idx, target_idx, w_i, "cond1"),
+        )
+        if res is None:
             return None
-
-        self._ci_test.data = test_data
-        cond_set = np.arange(2, test_data.shape[1])
-        if len(cond_set) == 0:
-            cond_set = None
-        p_cond1, rho = self._ci_test(0, 1, cond_set)
+        p_cond1, rho = res
         tests += 1
 
         if p_cond1 > self.alpha_cond1:
@@ -918,7 +1669,7 @@ class Cedar:
                 p = j
                 extra_cond = extra_cond[: j - 1]
                 break
-            extra_cond.append(data[col_start_j:col_end_j, cand_idx][:min_len])
+            extra_cond.append((col_start_j, col_end_j, cand_idx))
 
         # Test variable: X(t-w-p), i.e. p steps before x_cand
         c2_start = st - p
@@ -927,21 +1678,19 @@ class Cedar:
             extra_cond = []
             c2_start = st - 1
 
-        x_cond2_test = data[c2_start : end - p, cand_idx][:min_len]
+        x_cond2_test = (c2_start, end - p, cand_idx)
 
-        test_data2 = np.column_stack(
-            [x_cond2_test, y_shifted] + cond_cols + extra_cond + [x_cand]
-        )
         # Note: cond_cols (same Z as Cond1) is intentionally used here — see comment above.
-        nan_mask = np.isnan(test_data2).any(axis=1)
-        if nan_mask.any():
-            test_data2 = test_data2[~nan_mask]
-        if test_data2.shape[0] < 10:
+        res = self._ci_on(
+            data,
+            [x_cond2_test, y_shifted] + cond_cols + extra_cond + [x_cand],
+            min_len,
+            none_if_empty=False,
+            label=(cand_idx, target_idx, w_i, "cond2"),
+        )
+        if res is None:
             return None
-
-        self._ci_test.data = test_data2
-        cond_set2 = np.arange(2, test_data2.shape[1])
-        p_cond2, _ = self._ci_test(0, 1, cond_set2)
+        p_cond2, _ = res
         tests += 1
 
         return (p_cond1, rho, p_cond2, tests)
@@ -1007,7 +1756,7 @@ class Cedar:
                 if (c, offset) in seen:
                     return
                 seen.add((c, offset))
-                cond_cols.append(data[st + offset : end + offset, c])
+                cond_cols.append((st + offset, end + offset, c))
 
             # Parents of target (excluding the cause under test and target itself —
             # target's own past is added explicitly below to avoid duplication when
@@ -1044,32 +1793,73 @@ class Cedar:
                 # C(t) ⊥ Xj | C(t-1), causing every true C edge to be removed)
                 _add(cause_idx, -1)
 
-            src = data[st:end, cause_idx]
-            tgt = data[st + lag : end + lag, target_idx]
+            src = (st, end, cause_idx)
+            tgt = (st + lag, end + lag, target_idx)
 
-            min_len = min(len(src), len(tgt), min(len(c) for c in cond_cols))
+            min_len = min(_slice_len(T, s) for s in [src, tgt] + cond_cols)
             if min_len < 10:
                 continue
 
-            test_data = np.column_stack(
-                [src[:min_len], tgt[:min_len]] + [c[:min_len] for c in cond_cols]
+            res = self._ci_on(
+                data,
+                [src, tgt] + cond_cols,
+                min_len,
+                none_if_empty=False,
+                label=(cause_idx, target_idx, lag, "mci"),
             )
-            nan_mask = np.isnan(test_data).any(axis=1)
-            if nan_mask.any():
-                test_data = test_data[~nan_mask]
-            if test_data.shape[0] < 10:
+            if res is None:
                 continue
-
-            self._ci_test.data = test_data
-            cond_set = np.arange(2, test_data.shape[1])
-            p_val, _ = self._ci_test(0, 1, cond_set)
+            p_val, _ = res
             n_tests += 1
 
             _alpha_prune = (
                 self._alpha_mci if self._alpha_mci is not None else self.alpha_cond2
             )
+            pair = (cause_idx, target_idx)
+            if pair in self._required_any:
+                p_c1, rho, _ = self._any_scores[pair].get(lag, (np.nan, 0.0, np.nan))
+                self._any_scores[pair][lag] = (p_c1, rho, p_val)
             if p_val >= _alpha_prune:
                 removals.append((cause_idx, target_idx, lag, p_val))
+
+        # "require any": never remove a pair's last surviving lag. If MCI would
+        # remove all of them, keep the one with the smallest max p-value
+        # (Cond1, MCI); the other lags are pruned as usual.
+        # A lag-0 keep that would close a cycle with the required or chosen
+        # lag-0 edges loses to the group's best positive lag.
+        removed = {(c, t, lg) for c, t, lg, _ in removals}
+        self._mci_added = []  # (cause, effect, lag, Cond1 p) cells pinning adds
+        arcs0 = getattr(self, "_arcs0", None)
+        if arcs0 is None:
+            self._arcs0 = arcs0 = {(c, e) for c, e, lag in self._required if lag == 0}
+            self._chosen0 = set()
+        for ci, ei in list(self._chosen0):  # a rescue MCI removes is re-chosen
+            if (ci, ei, 0) in removed:
+                arcs0.discard((ci, ei))
+                self._chosen0.discard((ci, ei))
+
+        def _rank(pair, lg):
+            return np.nan_to_num(self._max_p(pair, lg), nan=1.0)
+
+        pinned = []
+        for (ci, ei), lags in self._required_any.items():
+            present = [lg for lg in lags if graph[ci, ei, lg] == 1]
+            if present and all((ci, ei, lg) in removed for lg in present):
+                pinned.append(((ci, ei), lags, present))
+        pinned.sort(key=lambda g: min(_rank(g[0], lg) for lg in g[2]))
+        for (ci, ei), lags, present in pinned:
+            order = sorted(present, key=lambda lg: _rank((ci, ei), lg))
+            order += sorted(
+                (lg for lg in lags if lg not in present),
+                key=lambda lg: _rank((ci, ei), lg),
+            )
+            keep = self._acyclic_pick(ci, ei, order, lags)
+            removals = [r for r in removals if r[:3] != (ci, ei, keep)]
+            if graph[ci, ei, keep] != 1:  # a positive lag replacing lag 0
+                graph[ci, ei, keep] = 1
+                sc = self._any_scores[(ci, ei)].get(keep, (np.nan, 0.0, np.nan))
+                val_matrix[ci, ei, keep] = sc[1]
+                self._mci_added.append((ci, ei, keep, sc[0]))
 
         for cause_idx, target_idx, lag, p_val in removals:
             graph[cause_idx, target_idx, lag] = 0
@@ -1184,22 +1974,67 @@ def run_cedar(
     verbose : bool
         Enable logging.
     forbidden : list of tuple, optional
+        Deprecated: use ``knowledge=CausalKnowledge().forbid_edge(...)``.
         ``(cause, effect, lag)`` triples.
         Edges to forbid. Each tuple is ``(cause_var, effect_var, lag)`` where
-        ``lag`` is an int ≥ 1, or ``None`` to forbid the pair at all lags.
+        ``lag`` is an integer in ``1..max_lag`` (or 0 with ``include_lag0``,
+        never for a self-loop), or ``None`` to forbid the pair at all lags; a
+        forbidden lag outside the searched lags has no effect. Invalid entries
+        (another shape, an unknown name, a bool / float / negative lag, and for
+        ``required`` a lag outside the searched lags) raise, as for
+        ``knowledge=``. A positive-lag self-loop (``(x, x, lag)``, lag >= 1)
+        is accepted here, in this list and in ``required``, as a legacy
+        compatibility exception until the lists go in 0.31; ``knowledge=``
+        rejects Cedar self-pair constraints.
     required : list of tuple, optional
+        Deprecated: use ``knowledge=CausalKnowledge().require_edge(...)``.
         ``(cause, effect, lag)`` triples.
         Edges to force into the graph regardless of CI test outcome. Same
         format as ``forbidden``. Required edges are also protected from MCI
-        pruning.
+        pruning. ``lag=None`` forces the edge at *every* lag 1..max_lag; for
+        "at some lag" use ``knowledge.require_edge(..., quantifier="any")``.
+    knowledge : CausalKnowledge, optional
+        Edge constraints merged into ``forbidden``/``required``, including
+        the lag-range ``forbid_edge(cause, effect, lags)`` and
+        ``require_edge(cause, effect, lags, quantifier)``. With ``quantifier="any"`` the pair
+        is restricted to ``lags``, every lag in the range is tested, and the
+        last surviving lag is never removed: if none is accepted, the lag with
+        the smallest Cond1 p-value is added (and if MCI would remove every
+        accepted lag, the one with the smallest max(p_cond1, p_mci) is kept),
+        with a warning when no lag is significant (see ``CedarResult.knowledge_unsupported``). The
+        cause is then always a candidate for that effect, so it enters the
+        conditioning sets of the effect's other candidates (and its MCI
+        parents): their tests can change, and a wrong prior adds a noise
+        regressor to them. The effect's test window also grows to the largest
+        required lag, so its other candidates are tested on fewer rows.
     impute : str or None, default None
-        Missing-value strategy applied before lag selection and CI testing.
+        Missing-value strategy.
         ``None`` / ``'pairwise_complete'`` — drop NaN rows per CI test
-        (default, no pre-processing).
-        ``'var_em'`` — fill NaN via iterative VAR-EM before discovery.
+        (default, no pre-processing). A query left with too few rows is
+        untestable and its decision is skipped (see below).
+        ``'var_em'`` — fill NaN via iterative VAR-EM before lag selection
+        and CI testing. A single fill treats imputed values as observed and
+        inflates false positives.
+        ``'mi'`` (experimental for Cedar) — multiple imputation, used in the
+        CI stages only: ``m`` stochastic completions
+        (:func:`causalts.imputation.mi_impute`), every Cond1 / Cond2 / MCI
+        test run on each and pooled
+        (:class:`~causalts.ci_tests.mi_pooled.MIPooledCIT`; Rubin's rules for
+        ``ParCorrGPU``, experimental pooled p-values for the nonlinear tests,
+        see ``run_cdnots``). Lag selection
+        runs on the observed data, so its uncertainty and any selection error
+        caused by the gaps are not propagated. GCM / PCM moment pooling is
+        experimental; assumes MAR.
+        With gaps (any ``impute`` except ``'var_em'``) an untestable CI query
+        (too few complete rows, a numerical failure) skips that decision
+        instead of reading a p-value into it; the count is in
+        ``result.impute_info``.
     impute_kwargs : dict, optional
         Extra keyword arguments forwarded to the imputer (e.g.
-        ``{"p": 2, "max_iter": 10}`` for ``var_em``).
+        ``{"p": 2, "max_iter": 10}`` for ``var_em``; ``m`` (10), ``seed`` (0),
+        ``n_lags`` (``max_lag``), ``n_sweeps`` (50), ``ridge`` (1.0) and
+        ``allow_short_imputation_lag`` (False) and ``pooling`` ("auto") for
+        ``mi``).
     include_C : bool, default False
         Append a nonstationarity time-index variable (C node) to the data
         before discovery. C is treated as a pure cause — it is tested as a

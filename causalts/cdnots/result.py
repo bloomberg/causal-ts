@@ -57,7 +57,7 @@ class CdnotsResult(CausalResult):
         and ``p`` (its latest refinement p-value). None when the step did
         not run. Only changes the finished graph shows are listed.
     ancestral_violations : dict | None
-        Path constraints (``AncestralKnowledge``) the result does not
+        Path constraints (``CausalKnowledge``) the result does not
         satisfy. ``"required"``: ``(ancestor, descendant)`` variable names.
         ``"forbidden"``: one ``(ancestor, descendant)`` pair per lag copy
         that still reaches the descendant, with lag-labelled names, e.g.
@@ -66,11 +66,80 @@ class CdnotsResult(CausalResult):
         ``(kind, ancestor, descendant)`` constraints naming unknown
         variables. A warning is raised when any is unsatisfied. None without
         path constraints.
+    knowledge_unsupported : list[dict] | None
+        ``require_edge(..., quantifier="any")`` groups kept only because the prior
+        asserts them: every lag copy failed a skeleton test, so the copy with
+        the smallest max p-value was kept (also warned). Keys ``cause``,
+        ``effect``, ``lags``, ``kept_lags``, ``max_pvalue`` (as in
+        ``CedarResult``). None for results built before the field.
+    knowledge_dropped : list[tuple] | None
+        Lag-0 adjacencies the data kept but the knowledge removed, with their
+        lag copies: one direction is forbidden and the other would close a
+        directed cycle or complete a forbidden-ancestor path, so no
+        orientation is allowed. Each ``(cause, effect, 0, reason)``, the
+        refused allowed direction (also warned).
+        None for results built before the field.
+    knowledge_plan : ConstraintPlan | None
+        The compiled ``knowledge`` constraints the run enforced (see
+        :meth:`CausalKnowledge.compile`); None without ``knowledge``.
     """
+
+    #: The skeleton search tests every cell of the window. A raw
+    #: ``background_knowledge`` is knowledge (what ``knowledge=`` compiles to),
+    #: not a search limit, so the cells it forbids count as searched, as
+    #: knowledge-forbidden cells do for every engine.
+    searches_full_window = True
+
+    @property
+    def untestable_mask(self):
+        """Adjacencies kept because a CI query on them was untestable.
+
+        ``result.untested_queries`` lists window-node queries ``(X, Y, Z,
+        reason)``; an untestable query keeps its adjacency, so a pair counts
+        here only while it is still adjacent (another test may have removed
+        it, which decides it). ``None`` when there are none.
+        """
+        queries = getattr(self, "untested_queries", None) or []
+        if not queries:
+            return None
+        from .ancestral import count_c_cols
+
+        d = len(self.var_names)
+        n_per = d + count_c_cols(self.include_C, self.num_c_cols)
+        lag_list = getattr(self, "lag_list", None)
+        window = [0] + list(lag_list) if lag_list is not None else None
+        marks = np.asarray(self.to_marks()).astype(str)
+        mask = np.zeros(np.shape(self.cg_tig), dtype=bool)
+        for x, y, _z, _reason in queries:
+            if not isinstance(x, (int, np.integer)) or not isinstance(
+                y, (int, np.integer)
+            ):
+                continue
+            (sx, vx), (sy, vy) = divmod(int(x), n_per), divmod(int(y), n_per)
+            if vx >= d or vy >= d:
+                continue  # a C node
+            if sx < sy:
+                (sx, vx), (sy, vy) = (sy, vy), (sx, vx)  # x is the earlier node
+            if window is None:
+                s = sx - sy
+            else:
+                real = window[sx] - window[sy]
+                s = window.index(real) if real in window else None
+            if s is None or s >= mask.shape[2]:
+                continue
+            if s == 0:
+                if marks[vx, vy, 0] or marks[vy, vx, 0]:
+                    mask[vx, vy, 0] = mask[vy, vx, 0] = True
+            elif marks[vx, vy, s]:
+                mask[vx, vy, s] = True
+        return mask if mask.any() else None
 
     lag0_orientations = None  # also for results pickled before the field
     lag_refinements = None  # likewise
     ancestral_violations = None  # likewise
+    knowledge_unsupported = None  # likewise
+    knowledge_plan = None  # likewise
+    knowledge_dropped = None  # likewise
 
     def __init__(
         self,
@@ -211,7 +280,7 @@ class CdnotsResult(CausalResult):
         required_ancestors=None,
         forbidden_ancestors=None,
     ):
-        """Build an :class:`~causalts.cdnots.ancestral.AncestralKnowledge` object.
+        """Build an :class:`~causalts.cdnots.ancestral.CausalKnowledge` object.
 
         Accepts edge constraints (enforced during skeleton discovery) and
         path constraints (enforced during orientation).
@@ -227,15 +296,15 @@ class CdnotsResult(CausalResult):
 
         Returns
         -------
-        AncestralKnowledge
+        CausalKnowledge
         """
-        from .ancestral import AncestralKnowledge
+        from .ancestral import CausalKnowledge
 
-        ak = AncestralKnowledge()
+        ak = CausalKnowledge()
         for e in forbidden_edges or []:
-            ak.add_forbidden_edge(*e)
+            ak._add_legacy_edge(False, *e)
         for e in required_edges or []:
-            ak.add_required_edge(*e)
+            ak._add_legacy_edge(True, *e)
         for a, d in required_ancestors or []:
             ak.add_required_ancestor(a, d)
         for a, d in forbidden_ancestors or []:

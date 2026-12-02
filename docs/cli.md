@@ -184,9 +184,10 @@ These four flags are an error with any other algorithm.
 through {func}`causalts.tigramite_result.run_tigramite_algorithm`. They need
 the optional extra: `pip install "causal-ts[tigramite]"` (without it the run
 stops with an error saying so). They take no C node or lag list
-(`--include-c`, `--c-preset` and `--lag-list` are an error). They need
-complete data: with missing values pass `--impute var_em` (see
-[Missing data](#missing-data)).
+(`--include-c`, `--c-preset` and `--lag-list` are an error). For missing
+values, `pcmci` and `pcmciplus` take `--impute pairwise_complete`, `mi` or
+`var_em` (the wrappers' own `impute=`, see [Missing data](#missing-data));
+`lpcmci` takes `--impute var_em` only.
 
 - **`--alpha`** sets PCMCI's `alpha_level` (default `0.05`; its PC stage keeps
   `pc_alpha=0.2`) and the `pc_alpha` of PCMCI+ (default `0.01`) and LPCMCI
@@ -213,7 +214,12 @@ complete data: with missing values pass `--impute var_em` (see
   `summary.json` each entry of `edges` has its `mark` (e.g. `-->`, `o->`, or a
   lagged `o-o`), and `unresolved_links` lists the links the binary graph
   leaves out (lag-0 pairs once). `diagnostics` counts the binary graph, plus
-  `n_unresolved`; `empty` is true only when both are zero. `--pvalues` writes
+  `n_unresolved`; `empty` is true only when both are zero. With
+  `--impute pairwise_complete` or `mi`, `impute_info` counts the untested CI
+  queries, `untested_links` lists the links kept only because their queries
+  had too few complete rows, those entries of `edges` and `unresolved_links`
+  carry `"untested": true`, and `diagnostics` counts them as `n_untested`.
+  `--pvalues` writes
   tigramite's p-value matrix. For a lag-0 link the `pvalue` is that of the
   adjacency test, not evidence for its orientation.
 - **`--validate`** builds a fresh CI test per window and computes persistence on
@@ -224,18 +230,40 @@ complete data: with missing values pass `--impute var_em` (see
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--impute` | — | `pairwise_complete`, `var_em`, or `causal_iterative` |
-| `--impute-kwargs JSON` | — | Extra imputer kwargs, e.g. `'{"p": 2, "max_iter": 5}'` for `var_em`; `causal_iterative` takes e.g. `'{"n_iter": 3}'` |
+| `--impute` | — | `pairwise_complete`, `mi`, `var_em`, or `causal_iterative` |
+| `--impute-kwargs JSON` | — | Extra imputer kwargs, e.g. `'{"p": 2, "max_iter": 5}'` for `var_em`; `causal_iterative` takes e.g. `'{"n_iter": 3}'`; `mi` takes `m` (10), `seed` (the global `--seed`, else 0), `n_lags` (`--max-lag`), `n_sweeps` (50), `ridge` (1.0), `allow_short_imputation_lag` (false) and `pooling` (`"auto"`: Rubin's rules, or experimental D2 for the nonlinear tests, with a warning; `"licht_rubin"` by name) |
+
+`mi` is multiple imputation: `m` stochastic completions of the data (Bayesian
+VAR), with every CI test run on each and the answers pooled, so the p-value
+carries the imputation uncertainty. `parcorr` is pooled by Rubin's rules
+(`gcm` and `pcm` experimental); `kci`, `splitkci`, `rcot`, `cmiknn`, `raft`,
+`dfcit` and `wgcm` by their p-values, experimentally (D2 by default, with a
+warning, or `'{"pooling": "licht_rubin"}'`). With nonlinear dependence and gaps
+that depend on observed values, no imputer is reliably calibrated (see the
+[discovery API notes](api/discovery.md#missing-values)). It assumes the gaps
+are missing at random (MAR; it degrades when whether a value is missing depends
+on the value itself) and cost about 14 times complete case at `m=10` in our
+linear grid (3-26 times with RaFT and 12-65 times with RCoT in nonlinear runs). With `--algorithm cedar` it
+is experimental (only the CI stages use the copies). The resolved settings and
+diagnostics (pooling rule, stationarity draws, untestable-query counts) are
+written to `summary.json` as `impute_info`. The single fills `var_em` and
+`causal_iterative` treat imputed values as observed and inflate false
+positives, mostly at lag 0. Use per-test complete case for scattered gaps (about 10% or less), where it matches MI at a fraction of the cost. Use BVAR multiple imputation (`mi`) at heavy missingness (30% or more), with long gap blocks or deep lags, when a stationary VAR is a credible imputation model: in the release benchmark (40-60% missing, CDNOTS and PCMCI+, 50 seeds per setting) it beat complete case in 79 of 80 settings, by .02-.12 F1 for CDNOTS where complete case rarely ran out of rows (much of the larger PCMCI+ gain comes from complete case leaving queries untestable). Between 10% and 30% either is reasonable. For nonlinear tests pooled-p-value MI is experimental, and weak-overlap nonlinear MAR and MNAR remain unsupported; complete case is the safer choice there.
+With gaps, a CI query with too few complete rows is skipped (the adjacency is
+kept), not read as independence. `run_pcmci` / `run_pcmciplus` take the same `impute=`
+options from Python (see the Discovery API page).
 
 Not every strategy works with every algorithm:
 
-| Algorithm | none / `pairwise_complete` | `var_em` | `causal_iterative` |
-|---|---|---|---|
-| `cdnots`, `cdnots+` | yes | yes | yes |
-| `cedar` | yes | yes | not supported |
-| `grace`, `reap` | not supported when values are missing | yes | replaced by `var_em` (with a warning) |
-| `lges`, `tges`, `ges`, `lasso-var`, `granger`, `varlingam` | error if values are missing; `pairwise_complete` is an error | yes (imputed once; `--validate` windows reuse the filled data) | error |
-| `pcmci`, `pcmciplus`, `lpcmci` | error if values are missing; `pairwise_complete` is an error | yes | error |
+| Algorithm | none / `pairwise_complete` | `mi` | `var_em` | `causal_iterative` |
+|---|---|---|---|---|
+| `cdnots` | yes | yes | yes | yes |
+| `cdnots+` | yes | yes | yes | yes |
+| `cedar` | yes | yes | yes | not supported |
+| `grace`, `reap` | not supported when values are missing | error | yes | replaced by `var_em` (with a warning) |
+| `lges`, `tges`, `ges`, `lasso-var`, `granger`, `varlingam` | error if values are missing; `pairwise_complete` is an error | error | yes (imputed once; `--validate` windows reuse the filled data) | error |
+| `pcmci`, `pcmciplus` | none: error if values are missing; `pairwise_complete`: yes (tigramite's missing-value flag) | yes | yes | error |
+| `lpcmci` | error if values are missing; `pairwise_complete` is an error | error | yes | error |
 
 ### Output & evaluation
 
@@ -266,7 +294,7 @@ C-node entries.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--validate` | off | Re-run discovery on contiguous bootstrap windows and annotate every edge with its `persistence` (fraction of windows it recurs). Not supported for GRACE, GRACE-SS, REAP or plugin algorithms; check the CDNOTS graph they refine instead. |
+| `--validate` | off | Re-run discovery on contiguous bootstrap windows and annotate every edge with its `persistence` (fraction of windows it recurs). Not supported for GRACE, GRACE-SS, REAP or plugin algorithms; check the CDNOTS graph they refine instead. With missing values (no `--impute`, `pairwise_complete` or `mi`), a window too short to test an edge keeps it, and persistence counts it as found. |
 | `--n-bootstrap INT` | `20` | Number of bootstrap windows |
 | `--window-frac FLOAT` | `0.6` | Window size as a fraction of `T` |
 

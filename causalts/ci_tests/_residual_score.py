@@ -71,7 +71,7 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import SplineTransformer, StandardScaler
 
-from .cit_test import CIT_Base, stable_seed
+from .cit_test import CIT_Base, CIUntestableError, stable_seed
 
 __all__ = [
     "ResidualScoreCIT",
@@ -411,7 +411,7 @@ class BlockCrossFitter:
                     best_name, best_mse = name, mse
         return best_name
 
-    def residuals(self, y, Z):
+    def residuals(self, y, Z, strict=False):
         """Return out-of-fold residuals of ``y`` on ``Z``.
 
         Parameters
@@ -421,6 +421,10 @@ class BlockCrossFitter:
         Z : np.ndarray, shape (n, p) or None
             Conditioning matrix. ``None`` or zero columns means the residual is
             simply ``y`` centred.
+        strict : bool
+            Raise :class:`~causalts.ci_tests.cit_test.CIUntestableError` when a
+            fold's fit fails, instead of falling back to the training mean (which
+            would test unconditional dependence).
 
         Returns
         -------
@@ -446,6 +450,15 @@ class BlockCrossFitter:
             n, n_splits=n_splits, gap=self.effective_gap
         ):
             if len(train_idx) < 3:
+                if strict:  # a mean fallback would test unconditional dependence
+                    # Reducible: with pairwise deletion the query's rows depend on
+                    # its conditioning set, so a smaller Z can restore enough rows.
+                    raise CIUntestableError(
+                        "insufficient_samples",
+                        f"BlockCrossFitter: the lag embargo leaves {len(train_idx)} "
+                        f"training rows in a fold of a {n}-row query",
+                        int(n),
+                    )
                 # Embargo consumed the training set; fall back to the mean so
                 # the fold still yields a defined (if uninformative) residual.
                 resid[eval_idx] = y[eval_idx] - y.mean()
@@ -457,7 +470,11 @@ class BlockCrossFitter:
             try:
                 model.fit(Z[train_idx], y[train_idx])
                 pred = model.predict(Z[eval_idx])
-            except Exception:
+            except Exception as exc:
+                if strict:
+                    raise CIUntestableError(
+                        "numerical_failure", f"nuisance fit failed ({exc!r})"
+                    ) from exc
                 pred = np.full(len(eval_idx), y[train_idx].mean())
             resid[eval_idx] = y[eval_idx] - np.asarray(pred).ravel()
             filled[eval_idx] = True
@@ -887,7 +904,11 @@ class ResidualScoreCIT(CIT_Base):
             try:
                 model.fit(Z, v)
                 return v - np.asarray(model.predict(Z)).ravel()
-            except Exception:
+            except Exception as exc:
+                if self.strict_untestable:
+                    raise CIUntestableError(
+                        "numerical_failure", f"nuisance fit failed ({exc!r})"
+                    ) from exc
                 return v - v.mean()
 
         if self.crossfit == "random":
@@ -896,11 +917,13 @@ class ResidualScoreCIT(CIT_Base):
                 perm = rng.permutation(n)
             inv = np.argsort(perm)
             res = self._fitter.residuals(
-                np.asarray(v).ravel()[perm], None if Z is None else Z[perm]
+                np.asarray(v).ravel()[perm],
+                None if Z is None else Z[perm],
+                strict=self.strict_untestable,
             )
             return res[inv]
 
-        return self._fitter.residuals(v, Z)
+        return self._fitter.residuals(v, Z, strict=self.strict_untestable)
 
     def _prepare(self, X, Y, condition_set):
         """Return ``(x, y, Z)`` as float arrays, or ``None`` if unusable."""
@@ -911,6 +934,7 @@ class ResidualScoreCIT(CIT_Base):
         data = self.data
         if self._has_nan:
             mask = self._pairwise_complete(X, Y, condition_set)
+            self._check_rows(int(mask.sum()), condition_set)
             if mask.sum() < self._min_samples:
                 return None
             data = data[mask]
@@ -924,9 +948,39 @@ class ResidualScoreCIT(CIT_Base):
         else:
             Z = np.zeros((len(x), 0))
 
+        self._check_rows(len(x), condition_set)
         if len(x) < max(self._min_samples, 8):
+            self._raise_untestable("insufficient_samples", f"{len(x)} rows", len(x))
             return None
         return x, y, Z
+
+    def _query_residuals(self, X, Y, condition_set, cache_key=None):
+        """``(ex, ey, Z, rng)`` for one query (sorted ``condition_set``), or
+        ``None`` if the query is untestable. Counts an actual test."""
+        prepared = self._prepare(X, Y, condition_set)
+        if prepared is None:
+            return None
+        x, y, Z = prepared
+        if cache_key is None:
+            cache_key = self._get_array_hash(X, Y, condition_set)
+        param_hash = self._param_hash()
+
+        self.n_actual_tests += 1
+        # Seed from the query so repeated calls are deterministic and a graph
+        # search cannot change its answer by reordering its queries.
+        rng = np.random.default_rng(stable_seed(cache_key, param_hash))
+        # One fold permutation per query, shared by both residual fits, so
+        # crossfit="random" does not depend on which of X and Y is fitted first.
+        perm = (
+            np.random.default_rng(
+                stable_seed(cache_key, param_hash, "folds")
+            ).permutation(len(x))
+            if self.crossfit == "random"
+            else None
+        )
+        ex = self._residuals(x, Z, rng, perm)
+        ey = self._residuals(y, Z, rng, perm)
+        return ex, ey, Z, rng
 
     def _statistic(self, ex, ey, Z, rng):  # pragma: no cover - abstract
         """Return ``(p_value, statistic)`` from residuals. Subclasses override."""
@@ -957,39 +1011,23 @@ class ResidualScoreCIT(CIT_Base):
         # Before the cache: an entry persisted by an older build must not
         # answer for an infinite input.
         self._reject_inf(X, Y, condition_set)
+        self._check_clean_rows(condition_set)
 
         cache_key = self._get_array_hash(X, Y, condition_set)
-        param_hash = self._param_hash()
         cache_param = self._cache_hash()
         cached = self.pvalue_cache.get((cache_key, cache_param))
         if cached is not None:
             return cached[0], cached[1]
 
-        prepared = self._prepare(X, Y, condition_set)
-        if prepared is None:
+        resid = self._query_residuals(X, Y, condition_set, cache_key)
+        if resid is None:
             self.pvalue_cache[(cache_key, cache_param)] = [1.0, 0.0]
             return 1.0, 0.0
-        x, y, Z = prepared
-
-        self.n_actual_tests += 1
-        # Seed from the query so repeated calls are deterministic and a graph
-        # search cannot change its answer by reordering its queries.
-        rng = np.random.default_rng(stable_seed(cache_key, param_hash))
-        # One fold permutation per query, shared by both residual fits, so
-        # crossfit="random" does not depend on which of X and Y is fitted first.
-        perm = (
-            np.random.default_rng(
-                stable_seed(cache_key, param_hash, "folds")
-            ).permutation(len(x))
-            if self.crossfit == "random"
-            else None
-        )
-
-        ex = self._residuals(x, Z, rng, perm)
-        ey = self._residuals(y, Z, rng, perm)
+        ex, ey, Z, rng = resid
         p, stat = self._statistic(ex, ey, Z, rng)
 
         if not np.isfinite(p):
+            self._raise_untestable("numerical_failure", "non-finite p-value")
             p, stat = 1.0, 0.0
         p = float(min(max(p, 0.0), 1.0))
         stat = float(stat)

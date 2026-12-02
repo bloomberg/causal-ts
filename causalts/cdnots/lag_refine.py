@@ -33,6 +33,7 @@ from __future__ import annotations
 import numpy as np
 from causallearn.graph.Endpoint import Endpoint
 
+from ..ci_tests.abstain import outcome_kind
 from .meek import reaches
 
 
@@ -81,6 +82,8 @@ def refine_lagged(
     enough_rows=lambda cols: True,
     skip=(),
     tested=None,
+    outcome=lambda: None,
+    set_step=lambda step, alpha: None,
 ):
     """Add back and veto lagged cross links of ``cg`` in place.
 
@@ -112,6 +115,19 @@ def refine_lagged(
         ``(columns) -> bool``; a test whose columns have too few complete rows
         is skipped (no change), since a CI test's insufficient-data answer is
         not evidence either way.
+    outcome : callable
+        ``() -> CIOutcome or None``, called right after each test: what the
+        latest call answered (see
+        :attr:`~causalts.ci_tests.abstain.AbstainingCIT.last_outcome`; None
+        is a full answer). An untestable query is skipped like a query with
+        too few rows: never an add-back or a veto. An answer on a reduced set
+        (:class:`~causalts.ci_tests.abstain.ReducingCIT`) never adds a link,
+        since a dropped node can leave a confounding path open; its
+        independence can veto one (recorded with the set tested), its
+        dependence is no answer (no change, no p-value recorded).
+    set_step : callable
+        ``(step, alpha)``, called before the ``"addback"`` and ``"veto"``
+        steps (e.g. to tag an abstaining test's audit log).
     skip : iterable of tuple
         ``(cause, effect, lag)`` triples.
         Links not to test or change (e.g. frozen after oscillating).
@@ -148,9 +164,10 @@ def refine_lagged(
         """``(var, lag)`` parents of variable ``v`` at slice 0."""
         return pa[v]
 
-    def mci_p(x, y, tau):
+    def mci_p(x, y, tau, adding=False):
         """``(p, Z)`` of the MCI test of ``x(t-tau) -> y(t)``; p None with too
-        few rows."""
+        few rows, untestable, or answered on a reduced set unless that answer
+        is a veto's independence (then Z is the set tested)."""
         X, Y = (x, tau), (y, 0)
         S = (parents(y) - {X}) | {(y, 1), (x, tau + 1)}
         S |= {(c, lag + tau) for c, lag in parents(x)}
@@ -159,7 +176,15 @@ def refine_lagged(
         if not enough_rows([a, y] + Z):
             return None, Z
         p, _ = ci_test(a, y, Z)
-        return p, Z
+        oc = outcome()
+        kind = outcome_kind(oc, p, alpha_add if adding else alpha_veto)
+        if kind == "full":
+            return p, Z
+        if kind == "reduced_indep" and not adding:
+            # Keep Z's own nodes the test kept.
+            kept = {int(v) for v in oc.tested}
+            return p, [z for z in Z if int(z) in kept]
+        return None, Z
 
     def satisfied(group):
         g = cg.G.graph
@@ -178,6 +203,7 @@ def refine_lagged(
     changes = []
     added_pairs, removed_pairs = {}, {}
     if alpha_add is not None:
+        set_step("addback", alpha_add)
         grow = []
         pa = parent_map()
         for x, y, tau in cross:
@@ -186,7 +212,7 @@ def refine_lagged(
                 continue
             if any(is_forbidden(a, b) for a, b in pairs):
                 continue
-            p, Z = mci_p(x, y, tau)
+            p, Z = mci_p(x, y, tau, adding=True)
             if p is not None:
                 tested[(x, y, tau)] = p
             if p is not None and p < alpha_add:
@@ -202,6 +228,7 @@ def refine_lagged(
                 dict(cause=x, effect=y, lag=tau, action="added", p=p, conds=Z)
             )
     if alpha_veto is not None:
+        set_step("veto", alpha_veto)
         prune = []
         pa = parent_map()
         for x, y, tau in cross:

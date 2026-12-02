@@ -41,6 +41,7 @@ from ._residual_score import (
     hac_se,
     make_regressor,
 )
+from .cit_test import CIUntestableError
 
 __all__ = ["PCM"]
 
@@ -164,7 +165,16 @@ class PCM(ResidualScoreCIT):
 
                 q[eval_idx] = (f_all[eval_idx] - f_hat) * (y[eval_idx] - y_hat)
                 scored[eval_idx] = True
-            except Exception:
+            except Exception as exc:
+                # Legacy mode leaves the fold unscored. In strict mode (MI
+                # copies, data with gaps) a failed fold is an explicit
+                # numerical failure: different copies must not be pooled over
+                # different scored rows. TODO: narrow the caught types once
+                # the regressors' failure modes are catalogued.
+                if self.strict_untestable:
+                    raise CIUntestableError(
+                        "numerical_failure", f"PCM: fold fit failed ({exc!r})"
+                    ) from exc
                 continue
         return q, scored
 
@@ -177,6 +187,7 @@ class PCM(ResidualScoreCIT):
         # Before the cache: an entry persisted by an older build must not
         # answer for an infinite input.
         self._reject_inf(X, Y, condition_set)
+        self._check_clean_rows(condition_set)
 
         # The base hash is symmetric in X and Y, but PCM's statistic is not:
         # it projects E[Y | X, Z]. Tag the key with the X side so the two
@@ -197,27 +208,56 @@ class PCM(ResidualScoreCIT):
 
         self.n_actual_tests += 1
         q, scored = self._score_series(x, y, Z)
-        q = q[scored]
-        n = len(q)
+        p, stat = self._p_stat(self._moment(q[scored]))
+        self.pvalue_cache[(cache_key, param_hash)] = [p, stat]
+        self.save_incremental_cache(cache_key, param_hash, p, stat)
+        return p, stat
 
+    def _moment(self, q):
+        """``(mean, standard error)`` of the scored products, or ``None``."""
+        n = len(q)
         if n < 2:
-            se = np.inf
-        elif self.variance == "hac":
+            return None
+        if self.variance == "hac":
             se = hac_se(q)
         else:
             sd = float(q.std(ddof=1))
             se = sd / np.sqrt(n) if sd > 1e-12 else np.inf
-
         if not np.isfinite(se) or se <= 0:
-            p, stat = 1.0, 0.0
-        else:
-            stat = float(q.mean() / se)
-            if self.one_sided:
-                p = float(stats.norm.sf(stat))
-            else:
-                p = float(2.0 * stats.norm.sf(abs(stat)))
+            return None
+        return float(q.mean()), se
 
-        p = float(min(max(p, 0.0), 1.0))
-        self.pvalue_cache[(cache_key, param_hash)] = [p, stat]
-        self.save_incremental_cache(cache_key, param_hash, p, stat)
-        return p, stat
+    def _p_stat(self, mom):
+        """``(p, stat)`` from :meth:`_moment`'s result."""
+        if mom is None:
+            self._raise_untestable(
+                "numerical_failure", "too few scored rows or zero variance"
+            )
+            return 1.0, 0.0
+        stat = float(mom[0] / mom[1])
+        if self.one_sided:
+            p = float(stats.norm.sf(stat))
+        else:
+            p = float(2.0 * stats.norm.sf(abs(stat)))
+        return float(min(max(p, 0.0), 1.0)), stat
+
+    def mi_moment(self, X, Y, condition_set=None):
+        """The test's estimate and its sampling variance, for Rubin pooling.
+
+        Returns ``(p, stat, estimate, variance)``: ``(p, stat)`` as
+        :meth:`__call__` would give them, ``estimate`` the mean of the scored
+        products and ``variance`` its squared standard error. An untestable
+        query gives ``(1.0, 0.0, None, None)``. Not cached.
+        """
+        condition_set = sorted([] if condition_set is None else condition_set)
+        self._reject_inf(X, Y, condition_set)
+        prepared = self._prepare(X, Y, condition_set)
+        if prepared is None:
+            return 1.0, 0.0, None, None
+        self.n_actual_tests += 1
+        q, scored = self._score_series(*prepared)
+        mom = self._moment(q[scored])
+        p, stat = self._p_stat(mom)
+        if mom is None:
+            return p, stat, None, None
+        return p, stat, mom[0], mom[1] ** 2

@@ -12,13 +12,17 @@ Requires tigramite: pip install tigramite
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
+from .utils.helpers import normalize_nullable_numeric
+
 if TYPE_CHECKING:
     from .tigramite_result import TigramiteResult
+from ._warnings import external_stacklevel
 
 
 def tigramite_available() -> bool:
@@ -36,6 +40,28 @@ def _require_tigramite(feature: str = "tigramite discovery"):
         raise ImportError(
             f"{feature} requires tigramite. Install with: pip install tigramite"
         )
+
+
+def _query_layout(test, X, Y, Z, n_vars):
+    """Register a query's lag depth with a residual-score test (GCM, PCM, WGCM).
+
+    Their cross-fitting embargo is sized from the deepest embedded lag, as
+    CDNOTS does with ``set_lag_structure``: below it, training and held-out
+    rows share raw observations. The layout given is ``lags = 0 .. max_lag``
+    (never below 1, the tests' default embargo). Other tests are left alone:
+    LinSig, for one, reads a column's variable from the layout, and the
+    per-query array does not follow that column order.
+    """
+    from .ci_tests._residual_score import ResidualScoreCIT
+
+    target = getattr(test, "bases", None)
+    target = target[0] if target else test
+    if not isinstance(target, ResidualScoreCIT):
+        return
+    all_vars = list(X) + list(Y) + (list(Z) if Z else [])
+    max_lag = max((abs(int(v[1])) for v in all_vars), default=0)
+    lags = list(range(max(max_lag, 1) + 1))
+    test.set_lag_structure(n_vars=n_vars, lags=lags)
 
 
 class CITestAdapter:
@@ -75,6 +101,51 @@ class CITestAdapter:
         self.dataframe = None
         self.param_hash = "gpu_adapter"
         self._measure = f"gpu_{type(gpu_test).__name__}"
+        #: Untestable queries, ``{(X, Y, Z): reason}`` (abstention mode only).
+        self.untested = {}
+        #: ``{(X, Y): abstained?}`` for the latest query on each link; in
+        #: PCMCI the latest is the MCI query that writes ``p_matrix``.
+        self.last_abstained = {}
+        #: ``{(i, j, tau): set of tested p-values}``; PCMCI+ keeps the
+        #: largest p over a link's tests in ``p_matrix``.
+        self.tested_p = {}
+        #: ``(X, Y)`` keys with at least one abstained query.
+        self.untested_links_seen = set()
+        self._abstain = False
+
+    def _set_abstain(self, abstain):
+        """Abstention mode: an untestable query (too few complete rows, a
+        numerical failure) answers ``p = 0`` -- the link is kept and no
+        separating set is recorded -- and is logged in :attr:`untested`.
+        On whenever the data have missing values."""
+        from .ci_tests.abstain import enable_strict
+
+        self._abstain = bool(abstain)
+        enable_strict(self._gpu_test, self._abstain)
+
+    def _abstained(self, X, Y, Z, reason):
+        from .ci_tests.abstain import UNTESTED_P
+
+        key = (tuple(X), tuple(Y), tuple(Z or ()))
+        self.untested.setdefault(key, reason)
+        self.last_abstained[(tuple(X), tuple(Y))] = True
+        self.untested_links_seen.add((tuple(X), tuple(Y)))
+        return 0.0, UNTESTED_P
+
+    def _tested(self, X, Y, pval=None):
+        self.last_abstained[(tuple(X), tuple(Y))] = False
+        link = _link_of(X, Y)
+        if link is not None and pval is not None:
+            i, j, tau = link
+            self.tested_p.setdefault(link, set()).add(float(pval))
+            if tau == 0:
+                self.tested_p.setdefault((j, i, 0), set()).add(float(pval))
+
+    def _adequate(self, n_rows, Z):
+        from .ci_tests.cit_test import sample_adequate
+
+        ms = getattr(self._gpu_test, "_min_samples", 30)
+        return sample_adequate(n_rows, ms, len(Z or ()))
 
     @property
     def measure(self):
@@ -83,6 +154,7 @@ class CITestAdapter:
     def set_dataframe(self, dataframe):
         """Called by tigramite's PCMCI to provide data."""
         self.dataframe = dataframe
+        self._set_abstain(getattr(dataframe, "missing_flag", None) is not None)
         data = self._extract_data(dataframe)
         if data is not None:
             self._gpu_test.data = data
@@ -99,7 +171,12 @@ class CITestAdapter:
     def _get_array(self, X, Y, Z=None, tau_max=0, cut_off="2xtau_max", **kwargs):
         """Construct the test array from (var, -lag) tuples.
 
-        Mirrors tigramite's CondIndTest._get_array but simplified.
+        Mirrors tigramite's CondIndTest._get_array but simplified. The samples
+        are the reference times ``t = cutoff .. T-1`` with the ``cutoff`` of
+        tigramite's ``DataFrame.construct_array``: ``2 * tau_max`` for
+        ``"2xtau_max"``, ``tau_max`` for ``"tau_max"``, the deepest lag of
+        the query for ``"max_lag"``, and the larger of the two for
+        ``"max_lag_or_tau_max"`` (and never less than the deepest lag).
         """
         if self.dataframe is None:
             raise RuntimeError("dataframe not set — call set_dataframe first")
@@ -112,11 +189,16 @@ class CITestAdapter:
         max_lag = max(abs(t[1]) for t in all_vars) if all_vars else 0
 
         if cut_off == "2xtau_max":
-            cutoff = 2 * max(tau_max, max_lag)
+            cutoff = 2 * tau_max
         elif cut_off == "max_lag":
             cutoff = max_lag
-        else:
+        elif cut_off == "tau_max":
+            cutoff = tau_max
+        else:  # "max_lag_or_tau_max", and any other value as before
             cutoff = max(tau_max, max_lag)
+        # A lag deeper than the cutoff would read before the start of the
+        # series (tigramite does not guard this); never cut fewer rows.
+        cutoff = max(cutoff, max_lag)
 
         T = T_full - cutoff
 
@@ -134,6 +216,17 @@ class CITestAdapter:
 
         array = np.array(arrays)  # (dim, T)
         xyz = np.array(xyz_list)
+
+        # With tigramite's ``missing_flag`` the flagged values are NaN in
+        # ``dataframe.values``; drop every sample in which any X/Y/Z entry (at
+        # its own lag) is missing, as tigramite's construct_array does.
+        if getattr(self.dataframe, "missing_flag", None) is not None:
+            if getattr(self.dataframe, "remove_missing_upto_maxlag", False):
+                raise NotImplementedError(
+                    "remove_missing_upto_maxlag is not supported with a "
+                    "causal-ts CI test"
+                )
+            array = array[:, ~np.isnan(array).any(axis=0)]
 
         # Nonzero tracking (simplified)
         nonzero_X = [i for i, g in enumerate(xyz_list) if g == 0]
@@ -213,16 +306,28 @@ class CITestAdapter:
         array, xyz, XYZ, data_type, *_ = self._get_array(
             X, Y, Z, tau_max=tau_max, cut_off=cut_off
         )
+        n_vars = self._extract_data(self.dataframe).shape[1]
+        _query_layout(self._gpu_test, X, Y, Z, n_vars)
 
         self.n_tests += 1
         self.n_actual_tests += 1
 
-        # Check for zero-variance
-        if array.shape[1] == 0:
+        from .ci_tests.cit_test import CIUntestableError
+
+        if self._abstain and not self._adequate(array.shape[1], Z):
+            # The shared sample-adequacy rule, on the complete-case rows.
+            val, pval = self._abstained(X, Y, Z, "insufficient_samples")
+        elif array.shape[1] == 0:
             val, pval = 0.0, 1.0
         else:
-            val = self.get_dependence_measure(array, xyz)
-            pval = self._cached_pval
+            try:
+                val = self.get_dependence_measure(array, xyz)
+                pval = self._cached_pval
+                self._tested(X, Y, pval)
+            except CIUntestableError as err:
+                if not self._abstain:
+                    raise
+                val, pval = self._abstained(X, Y, Z, err.reason)
 
         if alpha_or_thres is None:
             return val, pval
@@ -257,6 +362,329 @@ class CITestAdapter:
 
     def save_incremental_cache(self, key, param_hash, pval, val):
         pass
+
+
+class _ArrayFrame:
+    """Minimal stand-in for a tigramite DataFrame: just ``.values``."""
+
+    def __init__(self, values):
+        self.values = values
+
+
+class _MICITestAdapter(CITestAdapter):
+    """:class:`CITestAdapter` that pools a test over imputed copies.
+
+    Every query builds the lagged ``(X, Y, Z)`` array on the observed data and
+    on each completed copy with the same :meth:`_get_array`, and hands them to
+    :class:`~causalts.ci_tests.mi_pooled.MIPooledCIT`. PCMCI is given copy 0
+    as its dataframe for bookkeeping only.
+    """
+
+    def __init__(self, gpu_test, observed, frames, m, seed, pooling="auto"):
+        from .ci_tests.mi_pooled import MIPooledCIT
+
+        super().__init__(gpu_test)
+        self._mi = MIPooledCIT(gpu_test, m=m, seed=seed, pooling=pooling)
+        self._observed = _ArrayFrame(np.asarray(observed, dtype=float))
+        self._frames = [_ArrayFrame(np.asarray(f, dtype=float)) for f in frames]
+        self._measure = f"mi_{type(gpu_test).__name__}"
+        self._abstain = True
+
+    def get_model_selection_criterion(self, j, parents, tau_max=0):
+        # No pooled model-selection score exists: the inherited 0.0 would make
+        # tigramite silently take the first pc_alpha candidate.
+        raise ValueError(
+            "impute='mi' does not support automatic pc_alpha selection "
+            "(pc_alpha=None or a list); pass a single pc_alpha"
+        )
+
+    def set_dataframe(self, dataframe):
+        # The pooled test reads the copies; nothing to assign here. Always in
+        # abstention mode: MIPooledCIT raises for an untestable query.
+        self.dataframe = dataframe
+
+    def _array_on(self, frame, X, Y, Z, tau_max, cut_off):
+        saved = self.dataframe
+        self.dataframe = frame
+        try:
+            array, xyz, *_ = self._get_array(X, Y, Z, tau_max=tau_max, cut_off=cut_off)
+        finally:
+            self.dataframe = saved
+        return array, xyz
+
+    def run_test(
+        self,
+        X,
+        Y,
+        Z=None,
+        tau_max=0,
+        cut_off="2xtau_max",
+        alpha_or_thres=None,
+        **kwargs,
+    ):
+        from .ci_tests.cit_test import CIUntestableError
+
+        obs, xyz = self._array_on(self._observed, X, Y, Z, tau_max, cut_off)
+        self.n_tests += 1
+        self.n_actual_tests += 1
+        if not self._adequate(obs.shape[1], Z):
+            val, pval = self._abstained(X, Y, Z, "insufficient_samples")
+        else:
+            copies = [
+                self._array_on(f, X, Y, Z, tau_max, cut_off)[0].T for f in self._frames
+            ]
+            self._mi.set_mi_data(obs.T, copies)
+            _query_layout(self._mi, X, Y, Z, self._observed.values.shape[1])
+            n_x = int((xyz == 0).sum())
+            n_y = int((xyz == 1).sum())
+            x_cols = list(range(n_x))
+            y_cols = list(range(n_x, n_x + n_y))
+            z_cols = list(range(n_x + n_y, obs.shape[0]))
+            x_cols = x_cols[0] if len(x_cols) == 1 else x_cols
+            y_cols = y_cols[0] if len(y_cols) == 1 else y_cols
+            try:
+                pval, val = self._mi(x_cols, y_cols, z_cols)
+                self._tested(X, Y, pval)
+            except CIUntestableError as err:
+                val, pval = self._abstained(X, Y, Z, err.reason)
+        self._cached_pval = pval
+        if alpha_or_thres is None:
+            return val, pval
+        return val, pval, pval <= alpha_or_thres
+
+    def run_test_raw(self, x, y, z=None, **kwargs):
+        raise NotImplementedError("run_test_raw is not available with impute='mi'")
+
+
+#: ``impute`` values accepted by run_pcmci / run_pcmciplus.
+_PCMCI_IMPUTE_CHOICES = (None, "pairwise_complete", "var_em", "mi")
+#: ``impute_kwargs`` accepted by ``impute="var_em"`` (:func:`var_em_impute`).
+_VAR_EM_KWARGS = ("p", "max_iter", "tol", "verbose")
+
+
+def _check_mi_pc_alpha(pc_alpha, method):
+    """Reject automatic pc_alpha selection with MI before the copies are drawn.
+
+    A one-element list is turned into a fixed alpha by the callers.
+    """
+    if pc_alpha is None or np.size(pc_alpha) > 1:
+        raise ValueError(
+            f"{method}: impute='mi' does not support automatic pc_alpha selection "
+            "(pc_alpha=None or a list); pass a single pc_alpha"
+        )
+
+
+def _impute_setup(
+    df, ci_test, ci_kwargs, impute, impute_kwargs, tau_max, method, pc_alpha=0.05
+):
+    """``(tigramite DataFrame, CI test)`` for run_pcmci / run_pcmciplus.
+
+    ``impute=None`` raises on NaN (tigramite rejects it). ``"pairwise_complete"``
+    routes NaN through tigramite's ``missing_flag`` (complete case per test).
+    ``"var_em"`` fills ``df`` once before discovery. ``"mi"`` draws the
+    completed copies and returns a pooled adapter; ``ci_test="parcorr"`` then
+    runs as ``ParCorrGPU`` (the same partial-correlation t-test), and other
+    tigramite tests raise ``NotImplementedError``.
+    """
+    if impute not in _PCMCI_IMPUTE_CHOICES:
+        raise ValueError(
+            f"{method}: impute must be one of {list(_PCMCI_IMPUTE_CHOICES)}, "
+            f"got {impute!r}"
+        )
+    impute_kwargs = dict(impute_kwargs or {})
+    if impute in (None, "pairwise_complete") and impute_kwargs:
+        raise ValueError(
+            f"{method}: impute={impute!r} takes no impute_kwargs, got "
+            f"{sorted(impute_kwargs)}"
+        )
+    if impute == "var_em":
+        unknown = set(impute_kwargs) - set(_VAR_EM_KWARGS)
+        if unknown:
+            raise ValueError(
+                f"{method}: impute='var_em' takes impute_kwargs "
+                f"{sorted(_VAR_EM_KWARGS)}, got unknown {sorted(unknown)}"
+            )
+    if impute == "mi":
+        from .cdnots.phase3_utils import _mi_imputer_kwargs, _mi_settings
+
+        mi_kw = _mi_settings(impute_kwargs, tau_max)
+        # Before the no-NaN skip, as in CDNOTS and Cedar: an unsupported test
+        # raises whether or not the data have gaps.
+        base = _mi_base_test(ci_test, ci_kwargs, method, mi_kw["pooling"])
+
+    # nullable Float64/Int64 with pd.NA: older pandas cannot cast them to float
+    df = normalize_nullable_numeric(df)
+    has_nan = bool(df.isna().any().any())
+    if impute == "mi" and has_nan:  # before the (costly) copies are drawn
+        _check_mi_pc_alpha(pc_alpha, method)
+    if impute in ("var_em", "mi") and not has_nan:
+        warnings.warn(
+            f"impute={impute!r} was set but the DataFrame has no NaN values; "
+            "skipping imputation.",
+            UserWarning,
+            stacklevel=3,
+        )
+    if impute != "mi" or not has_nan:
+        if impute == "var_em" and has_nan:
+            from .imputation import var_em_impute
+
+            df = var_em_impute(df, **impute_kwargs)
+        cit = _make_tigramite_ci_test(ci_test, **(ci_kwargs or {}))
+        return _to_tigramite_df_missing(df, impute, method), cit
+
+    from .imputation import mi_impute
+
+    frames = mi_impute(df, **_mi_imputer_kwargs(mi_kw))
+    values = [f.to_numpy(dtype=float) for f in frames]
+    cit = _MICITestAdapter(
+        base,
+        df.to_numpy(dtype=float),
+        values,
+        m=mi_kw["m"],
+        seed=mi_kw["seed"],
+        pooling=mi_kw["pooling"],
+    )
+    cit.mi_settings = mi_kw
+    cit.mi_frames_attrs = [dict(f.attrs) for f in frames]
+    return _to_tigramite_df(frames[0]), cit
+
+
+def _link_of(X, Y):
+    """``(i, j, tau)`` for a single-variable PCMCI query ``i(t-tau) -> j(t)``."""
+    if len(X) != 1 or len(Y) != 1:
+        return None
+    (i, ti), (j, tj) = X[0], Y[0]
+    if tj != 0:
+        return None
+    return int(i), int(j), -int(ti)
+
+
+def _mask_untested_links(result, cit, method="pcmci"):
+    """Untested PCMCI links: keep them, but report no p-value.
+
+    An abstained query answers ``p = 0`` so the link is kept (no separating
+    set). Where that answer is what ``p_matrix`` holds, the ``p_matrix`` /
+    ``val_matrix`` entry is set to NaN, so it never reads as the strongest
+    discovery. PCMCI writes ``p_matrix`` from each link's last (MCI) query, so
+    a link is masked when that query abstained. PCMCI+ keeps the largest p over
+    a link's skeleton tests, so a link is masked when its entry is not one of
+    its tested p-values (every query on it abstained). Returns the
+    ``(i, j, tau)`` links.
+    """
+    last = getattr(cit, "last_abstained", None)
+    if not last:
+        return []
+    pm = result["p_matrix"]
+    vm = result.get("val_matrix")
+    tested = getattr(cit, "tested_p", {})
+    if method == "pcmciplus":
+        keys = getattr(cit, "untested_links_seen", set())
+    else:
+        keys = [key for key, abstained in last.items() if abstained]
+    links = set()
+    for X, Y in keys:
+        link = _link_of(X, Y)
+        if link is None:
+            continue
+        i, j, tau = link
+        if not 0 <= tau < pm.shape[2]:
+            continue
+        if method == "pcmciplus" and float(pm[i, j, tau]) in tested.get(link, set()):
+            continue  # the entry is a tested p-value (the max over its tests)
+        if method != "pcmciplus" and tau == 0:
+            # PCMCI symmetrises lag 0 with the larger p of the two directions:
+            # a tested reverse query decided the entry.
+            rev = (((j, 0),), ((i, 0),))
+            if last.get(rev) is False:
+                continue
+        links.add(link)
+        if tau == 0:
+            links.add((j, i, 0))
+    for i, j, tau in links:
+        pm[i, j, tau] = np.nan
+        if vm is not None:
+            vm[i, j, tau] = np.nan
+    return sorted(links)
+
+
+def _abstention_mode(tig_df, cit):
+    """Whether this PCMCI run abstains on untestable queries."""
+    return isinstance(cit, CITestAdapter) and (
+        isinstance(cit, _MICITestAdapter)
+        or getattr(tig_df, "missing_flag", None) is not None
+    )
+
+
+def _check_fdr_with_abstention(tig_df, cit, fdr_method, method):
+    if fdr_method not in (None, "none") and _abstention_mode(tig_df, cit):
+        raise ValueError(
+            f"{method}: fdr_method={fdr_method!r} is not supported with missing "
+            "values and a causal-ts CI test: an untestable query has no p-value "
+            "to enter the correction (it would rank as p = 0 and loosen the "
+            "threshold for the others). Pass fdr_method='none'."
+        )
+
+
+def _tig_impute_info(cit, impute):
+    """``(impute_info, untested_queries)`` for run_pcmci / run_pcmciplus."""
+    from .cdnots.phase3_utils import _impute_info
+
+    abstained = isinstance(cit, CITestAdapter) and cit._abstain
+    counts = None
+    untested = []
+    if abstained:
+        counts = {}
+        for key, reason in cit.untested.items():
+            counts[reason] = counts.get(reason, 0) + 1
+            untested.append((*key, reason))
+    mi_kw = getattr(cit, "mi_settings", None)
+    frames = None
+    pooling = None
+    if mi_kw is not None:
+        frames = cit.mi_frames_attrs
+        pooling = cit._mi.pooling_name
+    eff = impute if (impute != "mi" or mi_kw is not None) else None
+    return _impute_info(eff, mi_kw, frames, pooling, counts), untested
+
+
+def _mi_base_test(ci_test, ci_kwargs, method, pooling="auto"):
+    """The causal-ts test that ``impute="mi"`` pools for ``ci_test``.
+
+    ``"parcorr"`` runs as ``ParCorrGPU`` (the same partial-correlation
+    t-test); other tigramite tests raise ``NotImplementedError``, and
+    causal-ts tests are checked by
+    :func:`~causalts.ci_tests.mi_pooled.resolve_mi_pool` for ``pooling``
+    (``NotImplementedError`` for an unsupported test, ``ValueError`` for a
+    rule the test cannot use).
+    """
+    from .ci_tests.cit_test import CIT_Base
+    from .ci_tests.mi_pooled import P_POOLED_TESTS, resolve_mi_pool
+
+    if isinstance(ci_test, str):
+        if ci_test.lower() != "parcorr":
+            raise NotImplementedError(
+                f"{method}: impute='mi' supports ci_test='parcorr' or a causal-ts "
+                f"CI test instance (ParCorrGPU, GCM, PCM, or a nonlinear test such "
+                f"as RAFTCI or RCOTGPU), not {ci_test!r}"
+            )
+        if ci_kwargs:
+            raise ValueError(
+                f"{method}: ci_kwargs are tigramite ParCorr options and do not "
+                "apply with impute='mi'; pass a ParCorrGPU instance instead"
+            )
+        from .ci_tests.parcorr_gpu import ParCorrGPU
+
+        base = ParCorrGPU(np.zeros((4, 2)), device="cpu")
+    elif isinstance(ci_test, CIT_Base) or type(ci_test).__name__ in P_POOLED_TESTS:
+        # CMIKNN is a CondIndTest, not a CIT_Base, but MIPooledCIT pools it
+        base = ci_test
+    else:
+        raise NotImplementedError(
+            f"{method}: impute='mi' needs ci_test='parcorr' or a causal-ts CI "
+            f"test instance, not {type(ci_test).__name__}"
+        )
+    resolve_mi_pool(base, pooling)
+    return base
 
 
 def _make_tigramite_ci_test(ci_test, **ci_kwargs):
@@ -332,6 +760,46 @@ def _to_tigramite_df(df: pd.DataFrame):
     from tigramite.data_processing import DataFrame as TigramiteDF
 
     return TigramiteDF(df.to_numpy(dtype=float), var_names=list(df.columns))
+
+
+def _missing_sentinel(values: np.ndarray) -> float:
+    """Return a finite float that does not occur anywhere in ``values``.
+
+    tigramite flags a sample as missing by exact equality with
+    ``missing_flag``, so the sentinel must not collide with real data.
+    """
+    flag = -9.876543210123457e307
+    while np.any(values == flag):
+        flag = float(np.nextafter(flag, 0.0))
+    return flag
+
+
+def _to_tigramite_df_missing(df: pd.DataFrame, impute, method: str):
+    """Wrap ``df`` for PCMCI/PCMCI+, routing NaN through ``missing_flag``.
+
+    With ``impute=None`` NaN raises (as tigramite would), with a message
+    listing the ``impute`` options. With ``impute="pairwise_complete"``, NaN is
+    replaced by a sentinel that tigramite turns back into NaN internally;
+    every CI test then drops the samples in which a tested variable, at its
+    lag, is missing (complete case per test).
+    """
+    from tigramite.data_processing import DataFrame as TigramiteDF
+
+    values = df.to_numpy(dtype=float, copy=True)
+    nan_mask = np.isnan(values)
+    if not nan_mask.any():
+        return TigramiteDF(values, var_names=list(df.columns))
+    if impute != "pairwise_complete":
+        raise ValueError(
+            f"{method}: df contains {int(nan_mask.sum())} missing value(s) "
+            "(NaN). Pass impute='mi' (multiple imputation with Rubin-pooled "
+            "CI tests), impute='pairwise_complete' (each CI test drops the "
+            "samples whose lagged window touches a missing value) or "
+            "impute='var_em' (single VAR-EM fill; inflates false positives)."
+        )
+    flag = _missing_sentinel(values[~nan_mask])
+    values[nan_mask] = flag
+    return TigramiteDF(values, var_names=list(df.columns), missing_flag=flag)
 
 
 def tigramite_graph_to_binary(
@@ -444,6 +912,201 @@ def tigramite_graph_to_binary(
 _tigramite_graph_to_binary = tigramite_graph_to_binary
 
 
+# ---------------------------------------------------------------------------
+# Lag-range knowledge (CausalKnowledge.forbid_edge / require_edge) for PCMCI(+)
+# ---------------------------------------------------------------------------
+
+
+def _reject_knowledge(kwargs, method):
+    """Raise for ``knowledge=`` constraints a method cannot enforce."""
+    from .knowledge_support import SUPPORTS, check_supported
+
+    if method in SUPPORTS:
+        check_supported(kwargs.pop("knowledge", None), method)
+        return
+    if kwargs.get("knowledge") is not None:
+        raise NotImplementedError(
+            f"knowledge= is not supported by {method}; use run_pcmci or "
+            "run_pcmciplus (or CDNOTS, Cedar, LGES)."
+        )
+    kwargs.pop("knowledge", None)
+
+
+def _knowledge_link_assumptions(
+    knowledge, var_names, tau_min, tau_max, plus, kwargs, fdr_method
+):
+    """``knowledge`` -> (tigramite ``link_assumptions``, required cells, groups,
+    :class:`~causalts.cdnots.ancestral.ConstraintPlan`).
+
+    Forbidden lags are left out of ``link_assumptions`` (never tested);
+    required lags are ``'-->'`` (kept without a test). At lag 0 PCMCI+ can
+    forbid one direction (``'<?-'``); PCMCI leaves lag-0 links unoriented, so
+    it drops a lag-0 link only when both directions are forbidden, raises for
+    a one-direction lag-0 forbid or a lag-0 require, and leaves lag 0 out of
+    ``quantifier="any"`` ranges.
+    """
+    from .cdnots.ancestral import _SHORTHANDS
+    from .knowledge_support import check_supported
+
+    check_supported(knowledge, "PCMCI+" if plus else "PCMCI")
+    if kwargs.get("link_assumptions") is not None:
+        raise ValueError(
+            "pass edge constraints either as knowledge= or as link_assumptions, "
+            "not both"
+        )
+    d = len(var_names)
+    plan = knowledge.compile(
+        var_names, range(tau_min, tau_max + 1), legacy_edges=True, any_lag0=plus
+    )
+    forbidden, required = set(plan.forbidden), set(plan.required)
+    groups = plan.any_lags
+    if not plus and tau_min == 0:
+        if any(lag == 0 for _, _, lag in required):
+            raise ValueError(
+                "PCMCI does not orient lag-0 links, so it cannot require one; "
+                "use run_pcmciplus or a lag >= 1"
+            )
+        # quantifier="any" ranges never contain lag 0 here (any_lag0=False above)
+        one_way = sorted(
+            (i, j) for i, j, lag in forbidden if lag == 0 and (j, i, 0) not in forbidden
+        )
+        if one_way:
+            pairs = [(var_names[i], var_names[j]) for i, j in one_way]
+            hint = (
+                " exogenous(), sink() and tiers() also forbid lag 0 one way: use "
+                "run_pcmciplus, or run with tau_min=1, which keeps only their "
+                "lagged part (tiers(..., contemporaneous_only=True) would then "
+                "constrain nothing)."
+                if any(
+                    src.method in _SHORTHANDS
+                    for i, j in one_way
+                    for src in plan.sources_of("forbidden", (i, j, 0))
+                )
+                else ""
+            )
+            raise ValueError(
+                "PCMCI does not orient lag-0 links, so it cannot forbid one "
+                f"direction at lag 0: {pairs}. To keep that forbid, forbid both "
+                "directions or use run_pcmciplus. If lag 0 only came in through "
+                "forbid_edge(..., lags=None), pass lags=range(1, tau_max + 1) "
+                "(or run with tau_min=1)." + hint
+            )
+    if groups and fdr_method != "none" and not plus:
+        raise ValueError(
+            "PCMCI's require_edge(..., quantifier='any') rescue re-runs the MCI tests of a "
+            "rescued target only, which cannot be combined with fdr_method; use "
+            "fdr_method='none', or run_pcmciplus (which re-runs the whole search)"
+        )
+    la = {j: {} for j in range(d)}
+    for j in range(d):
+        for i in range(d):
+            for tau in range(tau_min, tau_max + 1):
+                if i == j and tau == 0:
+                    continue
+                la[j][(i, -tau)] = "o?o" if tau == 0 else "-?>"
+    for i, j, tau in forbidden:
+        if tau > 0:
+            la[j].pop((i, -tau), None)
+        elif (j, i, 0) in forbidden:
+            la[j].pop((i, 0), None)
+            la[i].pop((j, 0), None)
+        elif plus:  # j -> i stays possible
+            la[j][(i, 0)] = "<?-"
+            la[i][(j, 0)] = "-?>"
+    for i, j, tau in required:
+        if tau > 0:
+            la[j][(i, -tau)] = "-->"
+        else:  # PCMCI+ only (PCMCI raised above)
+            la[j][(i, 0)] = "-->"
+            la[i][(j, 0)] = "<--"
+    return la, required, groups, plan
+
+
+def _check_pcmci_output(G_hat, plan, method):
+    """Final invariant: no forbidden cell and every required cell in
+    ``G_hat`` (any-lag groups are checked by the rescue loop, which also
+    accepts a found but unoriented lag-0 link)."""
+    from .cdnots.ancestral import check_plan_output
+
+    check_plan_output(
+        G_hat, plan.forbidden, plan.required, [], list(plan.var_names), method
+    )
+
+
+def _check_fixed_lag0_acyclic(la, var_names, method):
+    """Final invariant: the lag-0 links ``la`` fixes as ``'-->'`` (required
+    and rescued) are acyclic."""
+    from .cdnots.ancestral import check_lag0_acyclic
+
+    arcs = {
+        (i, j)
+        for j, links in la.items()
+        for (i, tau), v in links.items()
+        if tau == 0 and v == "-->"
+    }
+    check_lag0_acyclic(arcs, var_names, method)
+
+
+def _group_found(graph_raw, G_hat, i, j, lags):
+    """Whether ``i -> j`` is in the result at some lag of the group."""
+    for lag in lags:
+        if lag > 0 and G_hat[i, j, lag]:
+            return True
+        if lag == 0 and str(graph_raw[i, j, 0]) == "-->":
+            return True
+    return False
+
+
+def _rescue_record(var_names, i, j, lags, lag, p):
+    rec = {
+        "cause": var_names[i],
+        "effect": var_names[j],
+        "lags": tuple(lags),
+        "kept_lags": [lag],
+        "max_pvalue": {lag: float(p)},
+    }
+    warnings.warn(
+        f"Required edge {rec['cause']} -> {rec['effect']} (quantifier='any', "
+        f"lags={list(lags)}) was not found at any lag; kept at lag {lag} "
+        f"(p-value {float(p):.3g}).",
+        UserWarning,
+        stacklevel=external_stacklevel(),
+    )
+    return rec
+
+
+def _lag0_fixed_path(la, src, dst):
+    """Whether ``la`` fixes a lag-0 directed path ``src -> ... -> dst``."""
+    seen, stack = {src}, [src]
+    while stack:
+        u = stack.pop()
+        if u == dst:
+            return True
+        for v in la:
+            if v not in seen and la[v].get((u, 0)) == "-->":
+                seen.add(v)
+                stack.append(v)
+    return False
+
+
+def _pick_rescues(groups, rescued, graph_raw, G_hat, p_matrix):
+    """``{(i, j): lag}`` for groups the result misses: their smallest-p lag
+    (a lag with a finite p-value before any NaN one)."""
+    out = {}
+    for (i, j), lags in groups.items():
+        if (i, j) in rescued or _group_found(graph_raw, G_hat, i, j, lags):
+            continue
+        out[(i, j)] = min(lags, key=lambda lg: _p_rank(p_matrix[i, j, lg], lg))
+    return out
+
+
+def _p_rank(p, lag):
+    """Sort key for a rescue: finite p-values first (a NaN never beats a
+    number), then the smaller p, then the smaller lag."""
+    p = float(p)
+    return (not np.isfinite(p), p if np.isfinite(p) else 0.0, lag)
+
+
 def run_pcmciplus(
     df: pd.DataFrame,
     tau_max: int,
@@ -458,6 +1121,9 @@ def run_pcmciplus(
     verbosity: int = 0,
     ci_kwargs: dict | None = None,
     return_result: bool = False,
+    impute: str | None = None,
+    impute_kwargs: dict | None = None,
+    knowledge=None,
     **kwargs,
 ) -> tuple[np.ndarray, dict] | TigramiteResult:
     """Run PCMCI+ and return a binary causal graph.
@@ -504,6 +1170,52 @@ def run_pcmciplus(
     return_result : bool
         Return a :class:`~causalts.tigramite_result.TigramiteResult` instead
         of the ``(G_hat, info)`` tuple (default False).
+    impute : {None, "pairwise_complete", "mi", "var_em"}
+        How NaN in ``df`` is handled. ``None`` (default): NaN raises
+        ``ValueError`` (complete data is passed through unchanged).
+        ``"pairwise_complete"``: NaN goes through tigramite's ``missing_flag``
+        and each CI test drops the samples in which a tested variable, at its
+        lag, is missing (complete case per test); works with every CI test.
+        ``"mi"``: multiple imputation with pooled CI tests; ``m`` stochastic
+        completions of ``df`` are drawn (:func:`causalts.imputation.mi_impute`)
+        and every CI test is run on each and pooled
+        (:class:`causalts.ci_tests.mi_pooled.MIPooledCIT`). Supports
+        ``ci_test="parcorr"`` (run as ``ParCorrGPU``) and causal-ts test
+        instances (Rubin's rules for ``ParCorrGPU``, ``GCM`` / ``PCM``
+        experimental; experimental pooled p-values for the nonlinear tests,
+        ``impute_kwargs["pooling"]``; the imputer stays linear-Gaussian, so
+        nonlinear value-dependent gaps can over-reject); assumes the gaps are
+        missing at random; measured cost at ``m=10`` about 14 times complete
+        case with ``ParCorrGPU``, 3-26 times with RaFT and 12-65 with RCoT.
+        With gaps (``"pairwise_complete"``, ``"mi"``, causal-ts CI tests) a
+        query that fails the shared sample-adequacy rule or hits a numerical
+        failure is untestable: the link is kept (no separating set), its
+        ``p_matrix`` / ``val_matrix`` entry is NaN when it was the final
+        query, and the queries / links are listed in
+        ``info["untested_queries"]`` / ``info["untested_links"]``, counted in
+        ``info["impute_info"]``. ``"var_em"``: a single
+        VAR-EM fill (:func:`causalts.imputation.var_em_impute`) before
+        discovery; it treats imputed values as observed and can inflate false
+        positives, so prefer ``"pairwise_complete"`` or ``"mi"``. ``"mi"`` and
+        ``"var_em"`` are skipped with a warning when ``df`` has no NaN.
+    impute_kwargs : dict or None
+        For ``impute="mi"``: ``m`` (10), ``seed`` (0), ``n_lags`` (``tau_max``;
+        lower raises unless ``allow_short_imputation_lag=True``), ``n_sweeps``
+        (50), ``ridge`` (1.0) and ``pooling`` (``"auto"``); the resolved
+        values are in
+        ``info["impute_info"]["mi"]``. For ``impute="var_em"``: ``p``,
+        ``max_iter``, ``tol``, ``verbose``. Unknown keys raise ``ValueError``.
+    knowledge : CausalKnowledge or None
+        Edge constraints, translated into tigramite ``link_assumptions``
+        (so they cannot be combined with ``link_assumptions``). Forbidden lags are not tested; required lags
+        are kept without a test. Under ``require_edge(..., quantifier="any")``, if no
+        lag in the range is found, the lag with the smallest p-value is
+        kept: PCMCI+ is re-run with that link fixed
+        (``'-->'``), so every target's tests see it and can change; a wrong
+        prior adds a noise regressor to them. Such groups are listed in
+        ``info["knowledge_unsupported"]`` (and warned). The re-run uses the
+        given ``fdr_method``. Ancestor constraints raise. The compiled
+        constraints are ``info["knowledge_plan"]``.
     **kwargs : dict
         Extra kwargs passed to pcmci.run_pcmciplus().
 
@@ -526,38 +1238,130 @@ def run_pcmciplus(
             "use link_assumptions instead."
         )
 
-    ci_kwargs = ci_kwargs or {}
-    cit = _make_tigramite_ci_test(ci_test, **ci_kwargs)
-    tig_df = _to_tigramite_df(df)
+    if impute == "mi" and pc_alpha is not None and np.size(pc_alpha) == 1:
+        # one candidate is a fixed alpha; PCMCI+ would still send a list to its
+        # scoring optimizer, which MI cannot serve
+        pc_alpha = float(np.ravel(pc_alpha)[0])
+    tig_df, cit = _impute_setup(
+        df,
+        ci_test,
+        ci_kwargs,
+        impute,
+        impute_kwargs,
+        tau_max,
+        "run_pcmciplus",
+        pc_alpha=pc_alpha,
+    )
+    _check_fdr_with_abstention(tig_df, cit, fdr_method, "run_pcmciplus")
 
     pcmci = PCMCI(dataframe=tig_df, cond_ind_test=cit, verbosity=verbosity)
 
-    result = pcmci.run_pcmciplus(
-        tau_min=tau_min,
-        tau_max=tau_max,
-        pc_alpha=pc_alpha,
-        contemp_collider_rule=contemp_collider_rule,
-        conflict_resolution=conflict_resolution,
-        fdr_method=fdr_method,
-        link_assumptions=link_assumptions,
-        **kwargs,
-    )
+    groups = None
+    # The user's own link_assumptions bound the search domain; knowledge is
+    # translated into them below but is not part of that domain.
+    search_la = link_assumptions
+    if knowledge is not None:
+        la, _, groups, plan = _knowledge_link_assumptions(
+            knowledge,
+            list(tig_df.var_names),
+            tau_min,
+            tau_max,
+            True,
+            dict(kwargs, link_assumptions=link_assumptions),
+            fdr_method,
+        )
+        link_assumptions = la
 
+    def _run():
+        return pcmci.run_pcmciplus(
+            tau_min=tau_min,
+            tau_max=tau_max,
+            pc_alpha=pc_alpha,
+            contemp_collider_rule=contemp_collider_rule,
+            conflict_resolution=conflict_resolution,
+            fdr_method=fdr_method,
+            link_assumptions=link_assumptions,
+            **kwargs,
+        )
+
+    result = _run()
     G_hat = _tigramite_graph_to_binary(result["graph"])
+
+    violations = []
+    if groups:
+        # "require any" rescue: fix the smallest-p lag of each missed group
+        # as '-->' and re-run, until every group is found.
+        rescued, first_p = {}, {}
+        while True:
+            new = _pick_rescues(
+                groups, rescued, result["graph"], G_hat, result["p_matrix"]
+            )
+            if not new:
+                break
+            for (i, j), lag in list(new.items()):
+                if lag == 0 and _lag0_fixed_path(la, j, i):
+                    # fixing i -> j at lag 0 would close a lag-0 cycle
+                    rest = [lg for lg in groups[(i, j)] if lg > 0]
+                    if not rest:
+                        raise ValueError(
+                            f"require_edge({tig_df.var_names[i]!r}, "
+                            f"{tig_df.var_names[j]!r}, quantifier='any'): its only "
+                            "lag, 0, would close a cycle of lag-0 links"
+                        )
+                    lag = min(
+                        rest, key=lambda lg: _p_rank(result["p_matrix"][i, j, lg], lg)
+                    )
+                    new[(i, j)] = lag
+                p = result["p_matrix"][i, j, lag]
+                first_p[(i, j, lag)] = p
+                if lag == 0 and str(result["graph"][i, j, 0]) in ("o-o", "x-x"):
+                    pass  # found but unoriented: the prior only orients it
+                else:
+                    violations.append(
+                        _rescue_record(tig_df.var_names, i, j, groups[(i, j)], lag, p)
+                    )
+                if lag > 0:
+                    la[j][(i, -lag)] = "-->"
+                else:
+                    la[j][(i, 0)] = "-->"
+                    la[i][(j, 0)] = "<--"
+            rescued.update(new)
+            result = _run()
+            G_hat = _tigramite_graph_to_binary(result["graph"])
+        # A fixed link reports p = 0; show the evidence it had instead.
+        for (i, j, lag), p in first_p.items():
+            result["p_matrix"][i, j, lag] = p
+            if lag == 0:
+                result["p_matrix"][j, i, 0] = p
 
     info = {
         "method": "pcmciplus",
+        "tau_min": tau_min,
+        "search_link_assumptions": search_la,
         "p_matrix": result["p_matrix"],
         "val_matrix": result["val_matrix"],
         "graph_raw": result["graph"],
         "conf_matrix": result.get("conf_matrix"),
         "ambiguous_triples": result.get("ambiguous_triples", []),
     }
+    if knowledge is not None:
+        _check_fixed_lag0_acyclic(la, list(tig_df.var_names), info["method"])
+        _check_pcmci_output(G_hat, plan, info["method"])
+        info["link_assumptions"] = la
+        info["knowledge_unsupported"] = violations
+        info["knowledge_plan"] = plan
+    info["impute_info"], info["untested_queries"] = _tig_impute_info(
+        pcmci.cond_ind_test, impute
+    )
+    info["untested_links"] = _mask_untested_links(
+        result, pcmci.cond_ind_test, info["method"]
+    )
 
     if return_result:
-        from .tigramite_result import TigramiteResult
+        from .tigramite_result import TigramiteResult, _result_data
 
-        return TigramiteResult(G_hat, df, info)
+        data = _result_data(df, impute, impute_kwargs, tig_df)
+        return TigramiteResult(G_hat, data, info)
     return G_hat, info
 
 
@@ -574,6 +1378,9 @@ def run_pcmci(
     verbosity: int = 0,
     ci_kwargs: dict | None = None,
     return_result: bool = False,
+    impute: str | None = None,
+    impute_kwargs: dict | None = None,
+    knowledge=None,
     **kwargs,
 ) -> tuple[np.ndarray, dict] | TigramiteResult:
     """Run PCMCI and return a binary causal graph.
@@ -617,6 +1424,58 @@ def run_pcmci(
     return_result : bool
         Return a :class:`~causalts.tigramite_result.TigramiteResult` instead
         of the ``(G_hat, info)`` tuple (default False).
+    impute : {None, "pairwise_complete", "mi", "var_em"}
+        How NaN in ``df`` is handled. ``None`` (default): NaN raises
+        ``ValueError`` (complete data is passed through unchanged).
+        ``"pairwise_complete"``: NaN goes through tigramite's ``missing_flag``
+        and each CI test drops the samples in which a tested variable, at its
+        lag, is missing (complete case per test); works with every CI test.
+        ``"mi"``: multiple imputation with pooled CI tests; ``m`` stochastic
+        completions of ``df`` are drawn (:func:`causalts.imputation.mi_impute`)
+        and every CI test is run on each and pooled
+        (:class:`causalts.ci_tests.mi_pooled.MIPooledCIT`). Supports
+        ``ci_test="parcorr"`` (run as ``ParCorrGPU``) and causal-ts test
+        instances (Rubin's rules for ``ParCorrGPU``, ``GCM`` / ``PCM``
+        experimental; experimental pooled p-values for the nonlinear tests,
+        ``impute_kwargs["pooling"]``; the imputer stays linear-Gaussian, so
+        nonlinear value-dependent gaps can over-reject); assumes the gaps are
+        missing at random; measured cost at ``m=10`` about 14 times complete
+        case with ``ParCorrGPU``, 3-26 times with RaFT and 12-65 with RCoT.
+        With gaps (``"pairwise_complete"``, ``"mi"``, causal-ts CI tests) a
+        query that fails the shared sample-adequacy rule or hits a numerical
+        failure is untestable: the link is kept (no separating set), its
+        ``p_matrix`` / ``val_matrix`` entry is NaN when it was the final
+        query, and the queries / links are listed in
+        ``info["untested_queries"]`` / ``info["untested_links"]``, counted in
+        ``info["impute_info"]``. ``"var_em"``: a single
+        VAR-EM fill (:func:`causalts.imputation.var_em_impute`) before
+        discovery; it treats imputed values as observed and can inflate false
+        positives, so prefer ``"pairwise_complete"`` or ``"mi"``. ``"mi"`` and
+        ``"var_em"`` are skipped with a warning when ``df`` has no NaN.
+    impute_kwargs : dict or None
+        For ``impute="mi"``: ``m`` (10), ``seed`` (0), ``n_lags`` (``tau_max``;
+        lower raises unless ``allow_short_imputation_lag=True``), ``n_sweeps``
+        (50), ``ridge`` (1.0) and ``pooling`` (``"auto"``); the resolved
+        values are in
+        ``info["impute_info"]["mi"]``. For ``impute="var_em"``: ``p``,
+        ``max_iter``, ``tol``, ``verbose``. Unknown keys raise ``ValueError``.
+    knowledge : CausalKnowledge or None
+        Edge constraints, translated into tigramite ``link_assumptions``
+        (so they cannot be combined with ``link_assumptions``). Forbidden lags are not tested; required lags
+        are kept without a test. Under ``require_edge(..., quantifier="any")``, if no
+        lag in the range is found, the lag with the smallest p-value is
+        kept: it joins the target's parents and the
+        MCI tests of that target's lagged links are re-run (other targets are
+        unchanged), so those tests now condition on it; a wrong prior adds a
+        noise regressor to them. Such groups are listed in
+        ``info["knowledge_unsupported"]`` (and warned); the compiled
+        constraints are ``info["knowledge_plan"]``. ``quantifier="any"`` needs ``fdr_method="none"``. Lag-0
+        links are unoriented in PCMCI: a lag-0 link can only be forbidden in
+        both directions (a one-direction lag-0 forbid raises, including the
+        lag 0 of ``forbid_edge(..., lags=None)``: pass
+        ``lags=range(1, tau_max + 1)`` or use :func:`run_pcmciplus`), cannot be
+        required, and is left out of ``"any"`` ranges with ``lags=None`` (an
+        explicit lag 0 in a range raises). Ancestor constraints raise.
     **kwargs : dict
         Extra kwargs passed to pcmci.run_pcmci().
 
@@ -634,11 +1493,39 @@ def run_pcmci(
             "use link_assumptions instead."
         )
 
-    ci_kwargs = ci_kwargs or {}
-    cit = _make_tigramite_ci_test(ci_test, **ci_kwargs)
-    tig_df = _to_tigramite_df(df)
+    if impute == "mi" and pc_alpha is not None and np.size(pc_alpha) == 1:
+        # one candidate is a fixed alpha: pass it as a float so the MI
+        # adapter is never asked for a model-selection score
+        pc_alpha = float(np.ravel(pc_alpha)[0])
+    tig_df, cit = _impute_setup(
+        df,
+        ci_test,
+        ci_kwargs,
+        impute,
+        impute_kwargs,
+        tau_max,
+        "run_pcmci",
+        pc_alpha=pc_alpha,
+    )
+    _check_fdr_with_abstention(tig_df, cit, fdr_method, "run_pcmci")
 
     pcmci = PCMCI(dataframe=tig_df, cond_ind_test=cit, verbosity=verbosity)
+
+    groups = None
+    # The user's own link_assumptions bound the search domain; knowledge is
+    # translated into them below but is not part of that domain.
+    search_la = link_assumptions
+    if knowledge is not None:
+        la, _, groups, plan = _knowledge_link_assumptions(
+            knowledge,
+            list(tig_df.var_names),
+            tau_min,
+            tau_max,
+            False,
+            dict(kwargs, link_assumptions=link_assumptions),
+            fdr_method,
+        )
+        link_assumptions = la
 
     result = pcmci.run_pcmci(
         tau_min=tau_min,
@@ -654,19 +1541,95 @@ def run_pcmci(
         result["graph"], p_matrix=result["p_matrix"], alpha_level=alpha_level
     )
 
+    violations = []
+    if groups:
+        # "require any" rescue: the smallest-p lag of a missed group joins the
+        # target's parents, and the MCI tests of that target's lagged links
+        # are re-run; other targets keep their results.
+        rescued = {}
+        parents = {k: list(v) for k, v in pcmci.all_parents.items()}
+        graph = result["graph"]
+        while True:
+            new = _pick_rescues(groups, rescued, graph, G_hat, result["p_matrix"])
+            if not new:
+                break
+            targets = set()
+            for (i, j), lag in new.items():
+                p = result["p_matrix"][i, j, lag]
+                violations.append(
+                    _rescue_record(tig_df.var_names, i, j, groups[(i, j)], lag, p)
+                )
+                # first, so a max_conds_py cap never cuts it from the
+                # conditioning sets of the target's other tests
+                if (i, -lag) in parents[j]:
+                    parents[j].remove((i, -lag))
+                parents[j].insert(0, (i, -lag))
+                targets.add(j)
+            rescued.update(new)
+            la_t = {
+                k: (
+                    {lk: t for lk, t in la[k].items() if lk[1] != 0}
+                    if k in targets
+                    else {}
+                )
+                for k in la
+            }
+            rerun = pcmci.run_mci(
+                link_assumptions=la_t,
+                tau_min=max(tau_min, 1),
+                tau_max=tau_max,
+                parents=parents,
+                max_conds_py=kwargs.get("max_conds_py"),
+                max_conds_px=kwargs.get("max_conds_px"),
+                alpha_level=alpha_level,
+                fdr_method="none",
+            )
+            for j in targets:
+                for key in ("p_matrix", "val_matrix", "conf_matrix"):
+                    if result.get(key) is not None and rerun.get(key) is not None:
+                        result[key][:, j, 1:] = rerun[key][:, j, 1:]
+                for i in range(len(la)):
+                    for tau in range(max(tau_min, 1), tau_max + 1):
+                        hit = (i, -tau) in la[j] and (
+                            result["p_matrix"][i, j, tau] <= alpha_level
+                        )
+                        graph[i, j, tau] = "-->" if hit else ""
+            G_hat = _tigramite_graph_to_binary(
+                graph, p_matrix=result["p_matrix"], alpha_level=alpha_level
+            )
+        for (i, j), lag in rescued.items():
+            graph[i, j, lag] = "-->"
+            G_hat[i, j, lag] = 1
+            la[j][(i, -lag)] = "-->"  # info["link_assumptions"] shows it, as PCMCI+
+
     info = {
         "method": "pcmci",
+        "tau_min": tau_min,
+        "search_link_assumptions": search_la,
         "p_matrix": result["p_matrix"],
         "val_matrix": result["val_matrix"],
         "graph_raw": result["graph"],
         "conf_matrix": result.get("conf_matrix"),
         "alpha_level": alpha_level,
     }
+    if knowledge is not None:
+        _check_fixed_lag0_acyclic(la, list(tig_df.var_names), info["method"])
+        _check_pcmci_output(G_hat, plan, info["method"])
+        info["link_assumptions"] = la
+        info["knowledge_unsupported"] = violations
+        info["knowledge_plan"] = plan
+    info["impute_info"], info["untested_queries"] = _tig_impute_info(
+        pcmci.cond_ind_test, impute
+    )
+    info["untested_links"] = _mask_untested_links(
+        result, pcmci.cond_ind_test, info["method"]
+    )
 
     if return_result:
-        from .tigramite_result import TigramiteResult
+        from .tigramite_result import TigramiteResult, _result_data
 
-        return TigramiteResult(G_hat, df, info)
+        data = _result_data(df, impute, impute_kwargs, tig_df)
+        return TigramiteResult(G_hat, data, info)
     return G_hat, info
 
 
@@ -730,6 +1693,7 @@ def run_lpcmci(
           graph_raw, edge_types.
     """
     _require_tigramite("LPCMCI")
+    _reject_knowledge(kwargs, "LPCMCI")
     from tigramite.lpcmci import LPCMCI
 
     ci_kwargs = ci_kwargs or {}
@@ -755,6 +1719,8 @@ def run_lpcmci(
 
     info = {
         "method": "lpcmci",
+        "tau_min": tau_min,
+        "search_link_assumptions": kwargs.get("link_assumptions"),
         "p_matrix": result["p_matrix"],
         "val_matrix": result["val_matrix"],
         "graph_raw": result["graph"],
@@ -977,7 +1943,10 @@ def run_tigramite(
         Extra kwargs for CI test constructor.
     **kwargs : dict
         Passed to the tigramite method (e.g., pc_alpha, fdr_method,
-        contemp_collider_rule).
+        contemp_collider_rule). For ``"pcmciplus"`` and ``"pcmci"`` this
+        includes ``impute`` / ``impute_kwargs`` (see :func:`run_pcmci`); other
+        methods reject them. ``knowledge`` is supported for ``"pcmci"``
+        and ``"pcmciplus"`` (see :func:`run_pcmci`) and raises for the others.
 
     Returns
     -------
@@ -998,6 +1967,17 @@ def run_tigramite(
         raise ValueError(
             f"Unknown method: {method!r}. Available: {list(_METHOD_MAP.keys())}"
         )
+
+    if method_key not in ("pcmciplus", "pcmci") and (
+        kwargs.get("impute") is not None or kwargs.get("impute_kwargs")
+    ):
+        raise ValueError(
+            f"impute / impute_kwargs are supported for method='pcmciplus' and "
+            f"'pcmci' only, not {method!r}"
+        )
+    if method_key not in ("pcmciplus", "pcmci"):
+        kwargs.pop("impute", None)
+        kwargs.pop("impute_kwargs", None)
 
     # For pcmciplus and pcmci, delegate to dedicated wrappers
     if method_key == "pcmciplus":
@@ -1029,6 +2009,7 @@ def run_tigramite(
             **kwargs,
         )
 
+    _reject_knowledge(kwargs, f"tigramite method {method!r}")
     ci_kwargs = ci_kwargs or {}
     cit = _make_tigramite_ci_test(ci_test, **ci_kwargs)
     tig_df = _to_tigramite_df(df)
