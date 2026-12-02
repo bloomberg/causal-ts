@@ -473,7 +473,10 @@ def ci_test_info(test):
 )
 @_index_col_option
 @click.option(
-    "--max-lag", type=click.IntRange(min=0), default=None, help="Override the suggested max lag."
+    "--max-lag",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Override the suggested max lag.",
 )
 def inspect(data, var_names, index_col, max_lag):
     """Inspect a time series (CSV/parquet/feather): data health + recommended config.
@@ -516,7 +519,9 @@ def inspect(data, var_names, index_col, max_lag):
     "--algorithm pcmci/pcmciplus/lpcmci only. With those algorithms parcorr, "
     "cmiknn and gsquared also run tigramite's own test.",
 )
-@click.option("--max-lag", type=click.IntRange(min=0), default=3, help="Maximum time lag.")
+@click.option(
+    "--max-lag", type=click.IntRange(min=0), default=3, help="Maximum time lag."
+)
 @click.option(
     "--alpha",
     type=float,

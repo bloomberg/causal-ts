@@ -1052,6 +1052,12 @@ def _apply_tier_orientation(cpdag, tier_of):
 # ---------------------------------------------------------------------------
 
 
+def _check_max_lag(max_lag):
+    """Raise ``ValueError`` for a negative lag count."""
+    if max_lag < 0:
+        raise ValueError(f"max_lag must be >= 0, got {max_lag}")
+
+
 def temporal_forbidden(d, max_lag):
     """Forbidden-edges matrix enforcing "past can cause present, not vice versa".
 
@@ -1098,8 +1104,7 @@ def lges_discovery(df, max_lag=1, mode="lges", lambda_value=None):
     info : dict
         ``method``, ``mode``, ``score``, ``cpdag``, ``metrics``.
     """
-    if max_lag < 0:
-        raise ValueError("max_lag must be >= 0")
+    _check_max_lag(max_lag)
     data = df.values if isinstance(df, pd.DataFrame) else np.asarray(df)
     T_orig, d = data.shape
 
@@ -1194,6 +1199,7 @@ def tges_discovery(df, max_lag=1, mode="lges", lambda_value=None):
         ``method``, ``mode``, ``score``, ``cpdag`` (raw CPDAG before tier
         orientation), ``tiered_cpdag`` (after tier orientation), ``metrics``.
     """
+    _check_max_lag(max_lag)
     data = df.values if isinstance(df, pd.DataFrame) else np.asarray(df)
     T_orig, d = data.shape
 

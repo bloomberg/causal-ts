@@ -82,6 +82,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* A negative `max_lag` / `num_lags` now raises a clear `ValueError` in `run_cdnots`,
+  `run_cdnots_plus`, LGES/TGES/GES and `inspect_df`, and `--max-lag` rejects it in
+  `discover`, `inspect` and `generate`, instead of a pandas concatenate error or silent
+  acceptance (#225, #227).
 * `discover --json` listed the C node as `C<index>` (which could clash with a real
   column) and counted its links in `diagnostics`. C-node edges now take the result's
   `c_node_names` (made unique against the columns) and carry `"c_node": true`, and
