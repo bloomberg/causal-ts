@@ -16,6 +16,7 @@ from .compare import (  # noqa: F401
     plot_pvalue_distribution,
 )
 from .corrplot import compute_association_matrix, corr_table, corrplot  # noqa: F401
+from .imputation import plot_imputation  # noqa: F401
 from .lagplot import compute_lag_dependence, plot_lag_dependence  # noqa: F401
 from .leadlagplot import (  # noqa: F401
     phase_links_from_lags,

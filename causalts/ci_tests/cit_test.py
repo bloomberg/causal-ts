@@ -42,6 +42,65 @@ def _test_columns(X, Y, condition_set):
     return [operator.index(c) for c in cols]
 
 
+class CIUntestableError(Exception):
+    """A CI query that cannot be tested: no p-value exists for it.
+
+    Raised instead of returning a p-value when the query is untestable: too
+    few rows (``reason="insufficient_samples"``, see :func:`sample_adequate`)
+    or a numerical failure such as singular algebra
+    (``reason="numerical_failure"``). Untestable is not independence: a
+    discovery engine that catches it abstains on that query (PC / PCMCI /
+    CDNOTS keep the adjacency and record the query; Cedar skips the decision)
+    instead of reading a p-value into it.
+
+    A test raises it only in strict mode (``strict_untestable = True``, set by
+    the engines when the data have missing values or ``impute="mi"``, and on
+    every copy of :class:`~causalts.ci_tests.mi_pooled.MIPooledCIT`).
+    Otherwise it keeps its legacy answer ``(1.0, 0.0)``, so complete-data
+    results are unchanged.
+    """
+
+    REASONS = ("insufficient_samples", "numerical_failure")
+
+    def __init__(self, reason, detail="", n_rows=None):
+        if reason not in self.REASONS:
+            raise ValueError(f"reason must be one of {self.REASONS}, got {reason!r}")
+        self.reason = reason
+        self.detail = detail
+        self.n_rows = n_rows
+        msg = reason if not detail else f"{reason}: {detail}"
+        super().__init__(msg)
+
+    def __reduce__(self):
+        # rebuild from the structured fields (``args`` holds the message), so
+        # pickle and deepcopy work
+        return (type(self), (self.reason, self.detail, self.n_rows))
+
+
+def fresh_untestable(err):
+    """A new :class:`CIUntestableError` with the fields of a cached one.
+
+    Raising a cached instance attaches the current traceback to it, which keeps
+    that call's frames (and their data) alive for as long as the cache does.
+    Other exceptions are returned unchanged.
+    """
+    if isinstance(err, CIUntestableError):
+        return CIUntestableError(err.reason, err.detail, err.n_rows)
+    return err
+
+
+def sample_adequate(n_rows, min_samples=30, n_cond=0):
+    """The shared sample-adequacy rule for a CI query.
+
+    A query is testable when it has at least ``min_samples`` complete rows and
+    at least ``n_cond + 4`` of them (so a partial correlation on ``n_cond``
+    conditioning variables keeps ``n - n_cond - 3 >= 1`` degrees of freedom).
+    Used by the CI tests in strict mode, the tigramite complete-case adapter
+    and :class:`~causalts.ci_tests.mi_pooled.MIPooledCIT`.
+    """
+    return int(n_rows) >= max(int(min_samples), int(n_cond) + 4)
+
+
 def reject_inf(data, X, Y, condition_set, name):
     """Raise ``ValueError`` if a tested column holds +/-inf.
 
@@ -113,6 +172,73 @@ class CIT_Base(object):
     # column. Rank- and CDF-based tests accept one and leave this False;
     # StratifiedCIT follows its inner test.
     rejects_inf = False
+
+    #: Strict mode: an untestable query raises :class:`CIUntestableError`
+    #: instead of returning the legacy ``(1.0, 0.0)``. Set with
+    #: :meth:`set_strict_untestable`.
+    strict_untestable = False
+
+    def set_strict_untestable(self, strict=True):
+        """Switch strict mode (see :class:`CIUntestableError`) on or off.
+
+        Clears the in-memory p-value cache, which may hold legacy ``(1.0,
+        0.0)`` answers from the other mode. (An on-disk cache written in
+        legacy mode can still return one.)
+        """
+        strict = bool(strict)
+        if strict != self.strict_untestable:
+            self.pvalue_cache = {}
+            self.pvalue_local = {}
+        self.strict_untestable = strict
+        # any inner test with a strict mode, not only CIT_Base (tigramite-based
+        # PartialCorr / CMIKNN inside StratifiedCIT have their own setter)
+        inner = getattr(self, "inner_cit", None)
+        setter = getattr(inner, "set_strict_untestable", None)
+        if setter is not None:
+            setter(strict)
+        elif inner is not None and hasattr(inner, "strict_untestable"):
+            inner.strict_untestable = strict
+
+    def _check_clean_rows(self, condition_set):
+        """Strict mode: hold NaN-free data (a short series, or a stratum passed
+        in by :class:`StratifiedCIT`) to the same row rule as the NaN path,
+        which checks the complete rows of each query."""
+        if self.strict_untestable and not getattr(self, "_has_nan", True):
+            data = getattr(self, "data", None)
+            if getattr(data, "ndim", 0) == 2:
+                self._check_rows(int(data.shape[0]), condition_set)
+
+    def _raise_untestable(self, reason, detail="", n_rows=None):
+        """In strict mode raise :class:`CIUntestableError`; otherwise no-op.
+
+        Called just before a test's legacy ``(1.0, 0.0)`` answer, so legacy
+        mode is unchanged.
+        """
+        if self.strict_untestable:
+            raise CIUntestableError(
+                reason, f"{type(self).__name__}: {detail}".rstrip(": "), n_rows
+            )
+
+    def _check_rows(self, n_rows, condition_set=None):
+        """Strict mode: raise :class:`CIUntestableError` unless ``n_rows``
+        passes :func:`sample_adequate`. Legacy mode: no-op (each test keeps
+        its own ``min_samples`` check)."""
+        if not self.strict_untestable:
+            return
+        if condition_set is None:
+            k = 0
+        elif isinstance(condition_set, (int, np.integer)):
+            k = 1
+        else:
+            k = len(condition_set)
+        if not sample_adequate(n_rows, self._min_samples, k):
+            raise CIUntestableError(
+                "insufficient_samples",
+                f"{type(self).__name__}: {int(n_rows)} complete rows for a query "
+                f"with {k} conditioning variable(s) (need "
+                f"{max(int(self._min_samples), k + 4)})",
+                int(n_rows),
+            )
 
     def __init__(
         self,

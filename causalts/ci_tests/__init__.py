@@ -120,6 +120,7 @@ _CLASS_TO_MODULE = {
 }
 # Exported classes that are wrappers rather than registered tests.
 _CLASS_TO_MODULE["StratifiedCIT"] = "causalts.ci_tests.stratified_cit"
+_CLASS_TO_MODULE["MIPooledCIT"] = "causalts.ci_tests.mi_pooled"
 
 
 def __getattr__(name):

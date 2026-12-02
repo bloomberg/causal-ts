@@ -67,6 +67,12 @@
 ```{eval-rst}
 .. autofunction:: causalts.utils.linearity.check_linearity
 
+.. autofunction:: causalts.imputation.mi_impute
+
+.. autofunction:: causalts.imputation.mi_bands
+
+.. autoclass:: causalts.imputation.ExperimentalImputationWarning
+
 .. autofunction:: causalts.imputation.var_em_impute
 
 .. autofunction:: causalts.imputation.iterative_causal_impute

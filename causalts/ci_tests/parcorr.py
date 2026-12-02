@@ -15,7 +15,7 @@ import warnings
 import numpy as np
 from scipy import stats
 
-from .cit_test import reject_inf
+from .cit_test import CIUntestableError, reject_inf, sample_adequate
 from .independence_tests_base import CondIndTest
 
 
@@ -350,6 +350,13 @@ class ParCorr(CondIndTest):
 
 class PartialCorr(ParCorr):
 
+    #: Strict mode (see :class:`~causalts.ci_tests.cit_test.CIUntestableError`).
+    strict_untestable = False
+
+    def set_strict_untestable(self, strict=True):
+        """Raise ``CIUntestableError`` instead of returning ``(1.0, 0.0)``."""
+        self.strict_untestable = bool(strict)
+
     rejects_inf = True  # an infinite tested value raises ValueError
 
     def __init__(
@@ -403,9 +410,25 @@ class PartialCorr(ParCorr):
         if self._has_nan:
             cols = [X, Y] + list(condition_set)
             mask = ~np.isnan(data[:, cols]).any(axis=1)
+            if self.strict_untestable and not sample_adequate(
+                int(mask.sum()), 30, len(condition_set)
+            ):
+                raise CIUntestableError(
+                    "insufficient_samples",
+                    f"{type(self).__name__}: {int(mask.sum())} complete rows",
+                    int(mask.sum()),
+                )
             if mask.sum() < 30:
                 return 1.0, 0.0
             data = data[mask]
+        elif self.strict_untestable and not sample_adequate(
+            data.shape[0], 30, len(condition_set)
+        ):  # clean data (a short series, a NaN-free stratum): same rule
+            raise CIUntestableError(
+                "insufficient_samples",
+                f"{type(self).__name__}: {data.shape[0]} rows",
+                int(data.shape[0]),
+            )
         x = data[:, X]
         y = data[:, Y]
         z = data[:, condition_set]

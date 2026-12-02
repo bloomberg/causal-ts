@@ -81,6 +81,7 @@ class CMIknnGPU(CIT_Base):
 
     def __call__(self, X, Y, condition_set=None):
         self.n_tests += 1
+        self._check_clean_rows(condition_set)
         if condition_set is None:
             condition_set = []
 
@@ -107,6 +108,7 @@ class CMIknnGPU(CIT_Base):
         data = self.data
         if self._has_nan:
             mask = self._pairwise_complete(X, Y, condition_set)
+            self._check_rows(int(mask.sum()), condition_set)
             if mask.sum() < self._min_samples:
                 self.pvalue_cache[(cache_key, param_hash)] = [1.0, 0.0]
                 return 1.0, 0.0

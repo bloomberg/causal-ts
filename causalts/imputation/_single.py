@@ -1,6 +1,8 @@
 # Copyright 2025 Bloomberg Finance L.P.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+"""Single fills: VAR-EM and causal-iterative imputation."""
+
 import warnings
 
 import numpy as np
@@ -51,6 +53,10 @@ def var_em_impute(
         A new frame with the same index and columns as ``df``, with the missing
         cells filled in. Observed cells keep their original values. ``df`` is
         not modified. If ``df`` has no missing values, a copy of it is returned.
+        A column with no observed values has no column mean to start from and
+        is not supported: it stays ``NaN`` and makes the VAR fit fail or
+        return ``NaN``, so the other columns may not be imputed either. Drop
+        such columns before calling this function.
 
     Warns
     -----
