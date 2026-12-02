@@ -6,6 +6,7 @@ came with it: Cedar's jointly acyclic lag-0 choices, legacy lag=None,
 a fixed require outside an any-lag range, duplicate names."""
 
 import dataclasses
+import importlib.util
 import warnings
 
 import numpy as np
@@ -23,6 +24,10 @@ from causalts.cedar.discovery import Cedar
 from causalts.ci_tests import ParCorrGPU
 from causalts.lges import lges_discovery
 from causalts.tigramite_discovery import run_pcmci, run_pcmciplus
+
+needs_tigramite = pytest.mark.skipif(
+    importlib.util.find_spec("tigramite") is None, reason="needs tigramite"
+)
 
 NAMES = ["A", "B", "C", "D"]
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -189,6 +194,7 @@ def test_fixed_require_outside_any_range_raises(first):
         k.compile(NAMES, range(4))
 
 
+@needs_tigramite
 def test_fixed_require_outside_any_range_raises_in_algorithms():
     rng = np.random.default_rng(1)
     df = pd.DataFrame(rng.standard_normal((200, 4)), columns=NAMES)
@@ -475,6 +481,7 @@ def test_cedar_required_list_lag0_cycle_raises_up_front(df3):
 # ---------------------------------------------------------------------------
 
 
+@needs_tigramite
 def test_results_carry_the_plan(df3):
     k = CausalKnowledge().forbid_edge("A", "B", lags=1)
     with warnings.catch_warnings():

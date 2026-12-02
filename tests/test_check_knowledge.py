@@ -3,6 +3,8 @@
 
 """result.check_knowledge(kn): post-hoc audit of any result against CausalKnowledge."""
 
+import importlib.util
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -10,6 +12,10 @@ import pytest
 from causalts.cdnots.ancestral import CausalKnowledge
 from causalts.knowledge_check import KnowledgeCheck
 from causalts.result import CausalResult
+
+needs_tigramite = pytest.mark.skipif(
+    importlib.util.find_spec("tigramite") is None, reason="needs tigramite"
+)
 
 NAMES = ["X0", "X1", "X2", "X3"]
 
@@ -650,6 +656,7 @@ def _truth_knowledge():
     )
 
 
+@needs_tigramite
 def test_end_to_end_pcmciplus(chain_df):
     from causalts.ci_tests import ParCorrGPU
     from causalts.tigramite_result import run_pcmciplus_result
@@ -873,6 +880,7 @@ def test_cedar_search_domain(chain_df):
     assert out.not_evaluated
 
 
+@needs_tigramite
 def test_end_to_end_pcmci(chain_df):
     from causalts.ci_tests import ParCorrGPU
     from causalts.tigramite_result import run_pcmci_result, run_pcmciplus_result
@@ -888,6 +896,7 @@ def test_end_to_end_pcmci(chain_df):
     assert lag0.not_evaluated
 
 
+@needs_tigramite
 def test_pcmciplus_link_assumptions_bound_the_domain(chain_df):
     from causalts.ci_tests import ParCorrGPU
     from causalts.tigramite_result import run_pcmciplus_result
@@ -944,6 +953,7 @@ def test_recorded_searches_lag0_beats_the_mask_inference():
     assert out.satisfied and out.satisfied[0].lags == (0,)
 
 
+@needs_tigramite
 def test_results_record_searches_lag0(chain_df):
     from causalts.cedar import run_cedar
     from causalts.ci_tests import ParCorrGPU
@@ -1071,6 +1081,7 @@ def test_cedar_untestable_query_is_unresolved():
         assert [e.detail for e in out.unresolved] == ["untestable at lags [1]"]
 
 
+@needs_tigramite
 def test_pcmciplus_untested_links_are_unresolved():
     import warnings
 

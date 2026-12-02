@@ -6,6 +6,7 @@ lag-0 cycles and duplicate names raise in every consumer; evidence ranking
 for "require any" never prefers a missing or NaN p-value; a forbidden lag-0
 direction is never left possible."""
 
+import importlib.util
 import warnings
 
 import numpy as np
@@ -14,6 +15,10 @@ import pytest
 
 from causalts.cdnots.ancestral import CausalKnowledge
 from causalts.ci_tests import ParCorrGPU
+
+needs_tigramite = pytest.mark.skipif(
+    importlib.util.find_spec("tigramite") is None, reason="needs tigramite"
+)
 
 
 def _ci():
@@ -169,6 +174,7 @@ def test_resolver_refuses_duplicate_names():
         kn.resolve_lag_constraints(["X", "Y", "X"], range(2))
 
 
+@needs_tigramite
 def test_pcmciplus_refuses_duplicate_names_with_knowledge():
     from causalts.tigramite_discovery import run_pcmciplus
 
@@ -180,6 +186,7 @@ def test_pcmciplus_refuses_duplicate_names_with_knowledge():
 # --- PCMCI one-way lag-0 forbid -----------------------------------------------
 
 
+@needs_tigramite
 @pytest.mark.parametrize("lags", [0, None])
 def test_pcmci_refuses_a_one_way_lag0_forbid(monkeypatch, lags):
     from tigramite.pcmci import PCMCI
@@ -195,6 +202,7 @@ def test_pcmci_refuses_a_one_way_lag0_forbid(monkeypatch, lags):
         run_pcmci(_df(), tau_max=1, tau_min=0, knowledge=kn)
 
 
+@needs_tigramite
 def test_pcmci_accepts_a_two_way_lag0_forbid_and_positive_lag_ranges():
     from causalts.tigramite_discovery import run_pcmci
 

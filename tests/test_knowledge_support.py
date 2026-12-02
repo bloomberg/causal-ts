@@ -5,6 +5,7 @@
 the generated docs table, the single both-given rule and the add_*_edge
 deprecation."""
 
+import importlib.util
 import pathlib
 import warnings
 
@@ -17,6 +18,10 @@ from causalts.knowledge_support import (
     SUPPORTS,
     check_supported,
     support_table_markdown,
+)
+
+needs_tigramite = pytest.mark.skipif(
+    importlib.util.find_spec("tigramite") is None, reason="needs tigramite"
 )
 
 
@@ -87,6 +92,7 @@ def df():
     return pd.DataFrame(x, columns=["X0", "X1", "X2"])
 
 
+@needs_tigramite
 def test_lpcmci_raises_for_edges_and_accepts_empty_knowledge(df):
     from causalts.tigramite_discovery import run_lpcmci
 
