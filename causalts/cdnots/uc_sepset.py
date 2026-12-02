@@ -26,6 +26,7 @@ from causalts.cdnots.meek import (
     _find_unshielded_triples_fast,
     lag_copy_allowed,
 )
+from causalts.ci_tests.abstain import last_outcome
 
 
 def validate_priority(priority: int) -> None:
@@ -228,6 +229,7 @@ def uc_sepset(
 
     cg_new = deepcopy(cg)
     ambiguous = set()
+    undecided = set()  # triples left ambiguous only because of unknown votes
 
     R0 = []  # Records of possible orientations
     evidence = {}  # Full-vote collider evidence, filled on demand
@@ -500,19 +502,50 @@ def uc_sepset(
         return 0
 
     def _vote(x, y, z, all_subsets, base_j, base_i, full=False):
+        """:func:`_vote_body`, asking a reducing test to keep y in every set
+        (the vote is about y's membership, so a reduced set never drops it).
+
+        Votes are read from the test's outcomes (unknown votes) whenever the
+        test reports them for an engine phase: CDNOTS+ with gaps, with or
+        without a reducer. Plain CDNOTS sets no phase and keeps its rule."""
+        protect = getattr(ci_test, "set_protected", None)
+        outcomes = getattr(ci_test, "context_phase", None) is not None
+        if protect is None:
+            return _vote_body(x, y, z, all_subsets, base_j, base_i, full, outcomes)
+        protect([y])
+        try:
+            return _vote_body(x, y, z, all_subsets, base_j, base_i, full, True)
+        finally:
+            protect(())
+
+    def _vote_body(x, y, z, all_subsets, base_j, base_i, full=False, reducing=False):
         """Majority vote over ``all_subsets``, each extended by the bases.
 
         Stops as soon as the untested subsets can no longer change the
         outcome, so the decision is the same as testing every subset.
         ``full`` tests every subset and records the evidence in ``evidence``.
+
+        With a test that reports outcomes (``reducing``: CDNOTS+ with gaps,
+        an :class:`~causalts.ci_tests.abstain.AbstainingCIT` with an engine
+        phase set, usually around a
+        :class:`~causalts.ci_tests.abstain.ReducingCIT`), a vote is read
+        from what the test actually answered: an independence on a reduced
+        set is a separating set (y counts if it is in the set tested), a
+        dependence on a reduced set or an untestable query is an unknown
+        vote, and a reduced answer that collapses to a set already seen is
+        not counted again. The triple is classified only if every assignment
+        of the unknown votes gives the same class; otherwise it is
+        ambiguous. Without one (plain CDNOTS) every answer is read as before:
+        an untestable query's ``p = 0`` is a non-separating vote.
         """
         subsets = all_subsets[:max_combinations]
         # Untested subsets with / without y, and separating ones so far.
         rest_y = sum(y in S for S in subsets)
         rest_n = len(subsets) - rest_y
         sep_y = sep_n = 0
+        unk_y = unk_n = 0  # votes with no usable answer
         max_p_y = 0.0
-        separating_subsets = []
+        seen = set()  # actual queries counted
         for S in subsets:
             Z = list(S)
             Z += [p for p in base_j if p not in Z]
@@ -524,33 +557,71 @@ def uc_sepset(
             rest_y -= has_y
             rest_n -= not has_y
             p_val, _ = ci_test(x, z, Z)
-            if has_y:
-                max_p_y = max(max_p_y, p_val)
-            if p_val > alpha:
-                separating_subsets.append(S)
-                sep_y += has_y
-                sep_n += not has_y
+            oc = last_outcome(ci_test) if reducing else None
+            counted = True
+            if oc is not None:
+                actual = frozenset(oc.tested or ())
+                if oc.status == "reduced" and actual in seen:
+                    # collapsed onto a set already seen (full answers count
+                    # as on complete data)
+                    counted = False
+                elif oc.status == "reduced" and p_val > alpha:
+                    seen.add(actual)
+                    has_y = y in actual
+                elif oc.status == "full":
+                    seen.add(actual)
+                else:  # a reduced-set dependence, or untestable
+                    if oc.status == "reduced":
+                        seen.add(actual)
+                    unk_y += has_y
+                    unk_n += not has_y
+                    counted = False
+            if counted:
+                if has_y:
+                    max_p_y = max(max_p_y, p_val)
+                if p_val > alpha:
+                    sep_y += has_y
+                    sep_n += not has_y
             if full:
                 continue
             # The share can still rise to (sep_y + rest_y) / (... + sep_n)
-            # and fall to sep_y / (sep_y + sep_n + rest_n).
-            if sep_n and _band(sep_y + rest_y, sep_y + rest_y + sep_n) == 1:
+            # and fall to sep_y / (sep_y + sep_n + rest_n); unknown votes stay
+            # open for good.
+            hi_y = sep_y + rest_y + unk_y
+            if sep_n and _band(hi_y, hi_y + sep_n) == 1:
                 return True  # a collider, whatever remains
-            if sep_y and _band(sep_y, sep_y + sep_n + rest_n) == -1:
+            # y stays in a y-subset's tested set (_vote protects it), so the
+            # subsets to come cannot add votes without y beyond rest_n.
+            if sep_y and _band(sep_y, sep_y + sep_n + rest_n + unk_n) == -1:
                 return False  # a non-collider, whatever remains
 
-        if len(separating_subsets) == 0:
+        n_y, n_sep = sep_y, sep_y + sep_n
+        if unk_y or unk_n:
+            verdicts = {
+                None if n_sep + a + b == 0 else _band(n_y + a, n_sep + a + b)
+                for a in range(unk_y + 1)
+                for b in range(unk_n + 1)
+            }
+            if full and n_sep:
+                evidence[(x, y, z)] = (n_y / n_sep, max_p_y)
+            if len(verdicts) > 1 or verdicts == {0}:
+                ambiguous.update({(x, y, z), (z, y, x)})
+                if len(verdicts) > 1 and not full:
+                    undecided.add((x, y, z) if x < z else (z, y, x))
+                return False
+            return verdicts == {1}
+
+        if n_sep == 0:
             # no separating set found → ambiguous, do NOT orient
             ambiguous.update({(x, y, z), (z, y, x)})
             return False
 
-        n_y = sum(y in S for S in separating_subsets)
-        fraction = n_y / len(separating_subsets)
+        fraction = n_y / n_sep
         if full:
             evidence[(x, y, z)] = (fraction, max_p_y)
         # y absent from the majority → collider; present → non-collider;
         # a tie (or inside the majority_gamma band) → ambiguous, do NOT orient
-        verdict = _band(n_y, len(separating_subsets))
+        verdict = _band(n_y, n_sep)
         if verdict == 0:
             ambiguous.update({(x, y, z), (z, y, x)})
         return verdict == 1
@@ -732,6 +803,10 @@ def uc_sepset(
     if resolved:
         _resolve_collider_cycles(colliders, skipped)
     cg_new.ambiguous_triples = ambiguous
+    if undecided:
+        # Majority votes the unknown (reduced-dependent / untestable) answers
+        # left open; set only then, so complete-data graphs are unchanged.
+        cg_new.undecided_by_unknown = undecided
     # Triples the vote declared colliders, in both orders; with
     # ambiguous_triples this tells later steps which unshielded triples it
     # ruled non-colliders. Skipped triples are voted on only in the cycle

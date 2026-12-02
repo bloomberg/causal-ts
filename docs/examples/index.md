@@ -192,7 +192,7 @@ Experiments in the settings of the GRACE paper ([arXiv:2606.23880](https://arxiv
 
 <div class="ct-gallery">
 
-<a href="missing_values.html" class="ct-gallery-item" data-tooltip="Handling incomplete data: pairwise-complete masking, VAR-EM imputation, and causal iterative imputation strategies.">
+<a href="missing_values.html" class="ct-gallery-item" data-tooltip="Handling incomplete data: pairwise-complete masking, multiple imputation (Rubin pooling, D2-pooled nonlinear tests) and single-fill imputers across CDNOTS, Cedar and PCMCI, plus imputation bands (mi_bands, plot_imputation) checked for coverage.">
   <img src="../_static/img/thumbnails/missing_values_thumb.png" alt="Missing Values" />
   <span class="ct-gallery-title">Missing Values</span>
 </a>

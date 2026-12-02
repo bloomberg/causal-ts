@@ -1092,17 +1092,152 @@ def test_discover_tigramite_impute_var_em_and_refusals(tmp_path, algo):
     assert s["impute"] == "var_em"
     edges = {(e["source"], e["target"], e["lag"]) for e in s["edges"]}
     assert {("X0", "X1", 1), ("X1", "X2", 1)} <= edges
-    # pairwise_complete does not apply; no --impute on gaps is a clean error.
-    res = _discover_json(
-        tmp_path, str(path), "-a", algo, "--impute", "pairwise_complete"
-    )
-    assert res.exit_code == 2
-    assert f"--impute pairwise_complete does not apply to --algorithm {algo}" in (
-        res.output
-    )
+    # No --impute on gaps is a clean error naming the options.
     res = _discover_json(tmp_path, str(path), "-a", algo, "--max-lag", "1")
     assert res.exit_code == 1
-    assert "Traceback" not in res.output and "--impute var_em" in res.output
+    assert "Traceback" not in res.output
+    assert ("--impute var_em" if algo == "lpcmci" else "pairwise_complete") in (
+        res.output
+    )
+
+
+def test_discover_pcmciplus_impute_pairwise_complete_and_lpcmci_refusal(tmp_path):
+    pytest.importorskip("tigramite")
+    path = _tigramite_csv(tmp_path)
+    df = pd.read_csv(path)
+    mask = np.random.default_rng(3).random(df.shape) < 0.05
+    mask[:5] = False
+    df.mask(mask).to_csv(path, index=False)
+    res = _discover_json(
+        tmp_path,
+        str(path),
+        "-a",
+        "pcmciplus",
+        "--max-lag",
+        "1",
+        "--impute",
+        "pairwise_complete",
+    )
+    assert res.exit_code == 0, res.output
+    s = json.loads(res.output)
+    assert s["impute"] == "pairwise_complete"
+    edges = {(e["source"], e["target"], e["lag"]) for e in s["edges"]}
+    assert {("X0", "X1", 1), ("X1", "X2", 1)} <= edges
+    res = _discover_json(
+        tmp_path, str(path), "-a", "lpcmci", "--impute", "pairwise_complete"
+    )
+    assert res.exit_code == 2
+    assert "--impute pairwise_complete does not apply to --algorithm lpcmci" in (
+        res.output
+    )
+
+
+def test_discover_pcmciplus_impute_mi_with_seed_and_unpoolable_test(tmp_path):
+    pytest.importorskip("tigramite")
+    path = _tigramite_csv(tmp_path)
+    df = pd.read_csv(path)
+    mask = np.random.default_rng(3).random(df.shape) < 0.05
+    mask[:5] = False
+    df.mask(mask).to_csv(path, index=False)
+    base = ["-q", "-s", "0", "-o", str(tmp_path), "discover", str(path)]
+    base += ["-a", "pcmciplus", "--max-lag", "1", "--no-plot", "--json"]
+    res = CliRunner().invoke(
+        main, base + ["--impute", "mi", "--impute-kwargs", '{"m": 3}']
+    )
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.output)["impute"] == "mi"
+    # A test MI cannot pool: a CLI error, not a traceback.
+    res = CliRunner().invoke(main, base + ["--impute", "mi", "--ci-test", "cmiknn"])
+    assert res.exit_code == 1
+    assert "Traceback" not in res.output and "Error" in res.output
+
+
+def test_discover_pcmciplus_impute_mi_labels_the_pooled_test(tmp_path):
+    pytest.importorskip("tigramite")
+    path = _tigramite_csv(tmp_path)
+    df = pd.read_csv(path)
+    mask = np.random.default_rng(3).random(df.shape) < 0.05
+    mask[:5] = False
+    df.mask(mask).to_csv(path, index=False)
+    res = CliRunner().invoke(
+        main,
+        ["-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
+        + ["--max-lag", "1", "--ci-test", "parcorr", "--impute", "mi"]
+        + ["--impute-kwargs", '{"m": 3}', "--no-plot", "--json"],
+    )
+    assert res.exit_code == 0, res.output
+    assert "runs tigramite's own parcorr" not in res.output
+    s = json.loads(res.stdout)
+    assert s["ci_test"] == "parcorr-gpu (MI-pooled)"
+
+
+def test_discover_pcmciplus_impute_mi_reports_untested_links(tmp_path):
+    # Too few rows for any CI query: every kept edge is untested, and
+    # summary.json says so instead of presenting them as discoveries.
+    pytest.importorskip("tigramite")
+    df = pd.DataFrame(
+        np.random.default_rng(0).standard_normal((20, 2)), columns=["X0", "X1"]
+    )
+    df.iloc[5, 0] = np.nan
+    path = tmp_path / "short.csv"
+    df.to_csv(path, index=False)
+    res = CliRunner().invoke(
+        main,
+        ["-q", "-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
+        + ["--max-lag", "1", "--impute", "mi", "--no-plot", "--json"]
+        + ["--impute-kwargs", '{"m": 2, "n_sweeps": 2}'],
+    )
+    assert res.exit_code == 0, res.output
+    s = json.loads(res.stdout)
+    assert s["impute_info"]["impute"] == "mi"
+    assert s["untested_links"]
+    assert s["edges"] and all(e.get("untested") for e in s["edges"])
+    assert s["diagnostics"]["n_untested"] >= len(s["edges"])
+
+
+def test_discover_tigramite_flags_untested_unresolved_links(tmp_path, monkeypatch):
+    # An untested lag-0 o-o is left out of cg_tig: it is flagged where it is
+    # listed (unresolved_links), and diagnostics count it.
+    pytest.importorskip("tigramite")
+    import causalts.tigramite_result as tr
+
+    res_obj = _synthetic_tigramite_result(
+        {(0, 1, 0): "o-o", (1, 0, 0): "o-o", (1, 2, 1): "-->", (2, 1, 1): "<--"}
+    )
+    res_obj.info["untested_links"] = [(0, 1, 0), (1, 0, 0)]
+    monkeypatch.setattr(tr, "run_tigramite_algorithm", lambda *a, **k: res_obj)
+    path = _tigramite_csv(tmp_path)
+    res = _discover_json(tmp_path, str(path), "-a", "pcmciplus", "--max-lag", "1")
+    assert res.exit_code == 0, res.output
+    s = json.loads(res.output)
+    assert [u.get("untested") for u in s["unresolved_links"]] == [True]
+    assert not any(e.get("untested") for e in s["edges"])
+    assert s["diagnostics"]["n_untested"] == 1
+    assert len(s["untested_links"]) == 1  # the lag-0 pair once
+
+
+@pytest.mark.parametrize(
+    "algo, pointer",
+    [("pcmciplus", "flagged untested"), ("cdnots", "untested_queries")],
+)
+def test_discover_validate_with_gaps_notes_untestable_windows(tmp_path, algo, pointer):
+    if algo == "pcmciplus":
+        pytest.importorskip("tigramite")
+    x = np.random.default_rng(0).standard_normal((50, 2))
+    x[1:, 1] += 1.5 * x[:-1, 0]
+    x[[5, 25, 45], 0] = np.nan
+    path = tmp_path / "gaps.csv"
+    pd.DataFrame(x, columns=["X0", "X1"]).to_csv(path, index=False)
+    res = CliRunner().invoke(
+        main,
+        ["-q", "-s", "0", "-o", str(tmp_path), "discover", str(path)]
+        + ["-a", algo, "--max-lag", "1", "--impute", "mi", "--no-plot"]
+        + ["--impute-kwargs", '{"m": 2, "n_sweeps": 2}', "--json"]
+        + ["--validate", "--n-bootstrap", "3"],
+    )
+    assert res.exit_code == 0, res.output
+    note = json.loads(res.stdout)["stability"]["note"]
+    assert "could not test" in note and pointer in note
 
 
 def test_discover_tigramite_explicit_parcorr_gpu_is_noted(tmp_path):

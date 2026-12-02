@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from .._warnings import external_stacklevel
+from ..ci_tests.cit_test import CIUntestableError, sample_adequate
 from ..utils.helpers import normalize_nullable_numeric
 from .lag_selection import (
     compute_lag_importance,
@@ -29,19 +30,32 @@ _MULTI_LAG_KEEP_CHOICES = {"first", "all"}
 _DIRECTION_METHODS = {"dcor", "cross_lag"}
 
 
-def _normalize(data: np.ndarray, method: str = "minmax") -> np.ndarray:
+def _normalize(
+    data: np.ndarray, method: str = "minmax", ref: np.ndarray | None = None
+) -> np.ndarray:
+    """Normalise ``data`` column-wise with constants taken from ``ref``.
+
+    ``ref`` defaults to ``data``. Imputed copies pass the observed data as
+    ``ref`` so their observed cells map to exactly the observed values.
+    """
+    ref = data if ref is None else ref
     if method == "minmax":
-        mins = np.nanmin(data, axis=0, keepdims=True)
-        maxs = np.nanmax(data, axis=0, keepdims=True)
+        mins = np.nanmin(ref, axis=0, keepdims=True)
+        maxs = np.nanmax(ref, axis=0, keepdims=True)
         denom = maxs - mins
         denom[denom == 0] = 1.0
         return (data - mins) / denom
     elif method == "zscore":
-        mean = np.nanmean(data, axis=0, keepdims=True)
-        std = np.nanstd(data, axis=0, keepdims=True)
+        mean = np.nanmean(ref, axis=0, keepdims=True)
+        std = np.nanstd(ref, axis=0, keepdims=True)
         std[std == 0] = 1.0
         return (data - mean) / std
     return data.copy()
+
+
+def _slice_len(n_rows: int, spec: tuple) -> int:
+    """Length of ``data[start:stop, col]`` for ``spec = (start, stop, col)``."""
+    return len(range(n_rows)[spec[0] : spec[1]])
 
 
 def _compute_children_mask(
@@ -234,7 +248,7 @@ class Cedar:
             raise TypeError("df must be a pandas DataFrame")
         if max_lag < 1:
             raise ValueError("max_lag must be >= 1")
-        _IMPUTE_CHOICES = {None, "pairwise_complete", "var_em"}
+        _IMPUTE_CHOICES = {None, "pairwise_complete", "var_em", "mi"}
         if impute not in _IMPUTE_CHOICES:
             raise ValueError(f"impute must be one of {_IMPUTE_CHOICES}, got {impute!r}")
         if normalize is False:  # bool spelling used elsewhere in causalts; same as None
@@ -254,6 +268,13 @@ class Cedar:
             )
         self.impute = impute
         self.impute_kwargs = impute_kwargs or {}
+        self._mi_data = None
+        self._mi_ci = None
+        if impute == "mi":
+            from ..cdnots.phase3_utils import _mi_check, _mi_settings
+
+            self._mi_kw = _mi_settings(self.impute_kwargs, max_lag)
+            _mi_check(ci_test, self._mi_kw)
 
         self._df_raw = df
         self._var_names = list(df.columns)
@@ -314,8 +335,10 @@ class Cedar:
         if df.isna().any().any() and impute in (None, "pairwise_complete"):
             warnings.warn(
                 "Input data contains NaN values. Rows with NaN in any "
-                "test window will be dropped per-test. "
-                "Pass impute='var_em' to fill before discovery.",
+                "test window will be dropped per-test; a test left with too "
+                "few rows is skipped. impute='mi' (experimental for Cedar) "
+                "pools the CI tests over multiple imputations when deletion "
+                "leaves too few rows.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -327,7 +350,19 @@ class Cedar:
         -------
         CedarResult
         """
-        # --- Imputation (applied before normalization and lag selection) ---
+        from ..ci_tests.abstain import enable_strict
+
+        # With gaps the CI test runs in strict mode; hand it back in the mode
+        # it came in.
+        prev = bool(getattr(self._ci_test, "strict_untestable", False))
+        try:
+            return self._run()
+        finally:
+            enable_strict(self._ci_test, prev)
+
+    def _run(self) -> CedarResult:
+        # --- Imputation: var_em fills before lag selection; mi's copies are
+        # read by the CI stages only (lag selection uses the observed data) ---
         df_work = self._df_raw
         if self.impute == "var_em":
             if not df_work.isna().any().any():
@@ -340,6 +375,16 @@ class Cedar:
                 from ..imputation import var_em_impute
 
                 df_work = var_em_impute(df_work, **self.impute_kwargs)
+        run_mi = False
+        if self.impute == "mi":
+            if not df_work.isna().any().any():
+                warnings.warn(
+                    "impute='mi' set but no NaN values found; skipping.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            else:
+                run_mi = True
 
         # --- C node injection (nonstationarity variable) ---
         # Appended BEFORE normalization so it is treated as a regular variable
@@ -373,10 +418,51 @@ class Cedar:
                 )
             C_df = pd.DataFrame(C_data, columns=c_names)
             df_work = pd.concat([df_work.reset_index(drop=True), C_df], axis=1)
+        mi_frames = None
+        if run_mi:
+            from ..cdnots.phase3_utils import _mi_imputer_kwargs
+            from ..imputation import mi_impute
+
+            # Lag selection keeps the observed data (as impute=None does);
+            # only the CI tests read the imputed copies. C is a predictor in
+            # the imputation model, since the CI tests condition on it.
+            mi_frames = mi_impute(
+                df_work.iloc[:, : self._d],
+                exog=C_data if self.include_C else None,
+                **_mi_imputer_kwargs(self._mi_kw),
+            )
         _include_lag0 = True if self.include_C else self.include_lag0
 
         raw = df_work.values.astype(np.float64)
         data = _normalize(raw, self.normalize) if self.normalize else raw.copy()
+        self._mi_data = None
+        # Missing values: an untestable CI query (too few complete rows, a
+        # numerical failure) skips that Cond1 / Cond2 / MCI decision instead
+        # of reading p = 1 into it (which accepts at Cond2). Complete data
+        # keep the legacy behaviour.
+        from ..ci_tests.abstain import enable_strict
+
+        self._abstain = mi_frames is not None or bool(np.isnan(data).any())
+        self._untested = {}
+        enable_strict(self._ci_test, self._abstain)
+        if mi_frames is not None:
+            from ..ci_tests.mi_pooled import MIPooledCIT
+
+            c_part = df_work.iloc[:, self._d :].to_numpy(dtype=np.float64)
+            self._mi_data = []
+            for f in mi_frames:
+                raw_k = np.hstack([f.to_numpy(dtype=np.float64), c_part])
+                self._mi_data.append(
+                    _normalize(raw_k, self.normalize, ref=raw)
+                    if self.normalize
+                    else raw_k
+                )
+            self._mi_ci = MIPooledCIT(
+                self._ci_test,
+                m=self._mi_kw["m"],
+                seed=self._mi_kw["seed"],
+                pooling=self._mi_kw["pooling"],
+            )
         d = df_work.shape[1]
         _var_names = list(df_work.columns)
         c_start = d - n_c  # first C column index; == d when include_C=False
@@ -617,7 +703,7 @@ class Cedar:
             n_tests += extra_tests
             pruned = True
 
-        return CedarResult(
+        result = CedarResult(
             graph=graph,
             val_matrix=val_matrix,
             pvalue_matrix=pval_matrix,
@@ -638,6 +724,29 @@ class Cedar:
             c_node_names=c_names,
             ar_violations=ar_violations_dict or None,
             ar_order=ar_order_by_col or None,
+        )
+        self._attach_impute_info(result, mi_frames)
+        return result
+
+    def _attach_impute_info(self, result, mi_frames):
+        """``result.impute_info`` / ``result.untested_queries`` (see CDNOTS)."""
+        from ..cdnots.phase3_utils import _impute_info
+
+        untested = getattr(self, "_untested", {})
+        names = result.var_names
+        result.untested_queries = [
+            (names[c], names[t], int(lag), stage, r)
+            for (c, t, lag, stage), r in untested.items()
+        ]
+        counts = None
+        if getattr(self, "_abstain", False):
+            counts = {}
+            for r in untested.values():
+                counts[r] = counts.get(r, 0) + 1
+        pooling = None if mi_frames is None else self._mi_ci.pooling_name
+        impute = self.impute if (self.impute != "mi" or mi_frames is not None) else None
+        result.impute_info = _impute_info(
+            impute, getattr(self, "_mi_kw", None), mi_frames, pooling, counts
         )
 
     def _estimate_ar_order(self, data: np.ndarray, col: int, st: int, end: int) -> int:
@@ -817,6 +926,55 @@ class Cedar:
 
         return causes, lags_found, strengths, pvals_cond1, tests_done
 
+    def _ci_on(self, data, specs, min_len, none_if_empty=True, label=None):
+        """Run the CI test ``col0 _|_ col1 | rest`` on column slices of ``data``.
+
+        ``specs`` are ``(start, stop, column)`` slices, each cut to ``min_len``
+        rows. Without imputation, rows with a NaN are dropped (per-test complete
+        case) and ``None`` is returned below 10 rows. With ``impute="mi"`` the
+        same slices are cut from every imputed copy and the pooled test runs on
+        all ``min_len`` rows. Returns ``(p, stat)`` or ``None``.
+        """
+
+        def stack(arr):
+            return np.column_stack([arr[a:b, c][:min_len] for a, b, c in specs])
+
+        test_data = stack(data)
+        if self._mi_data is None:
+            nan_mask = np.isnan(test_data).any(axis=1)
+            if nan_mask.any():
+                test_data = test_data[~nan_mask]
+            if test_data.shape[0] < 10:
+                if getattr(self, "_abstain", False):
+                    self._untested.setdefault(
+                        label or tuple(specs), "insufficient_samples"
+                    )
+                return None
+            if getattr(self, "_abstain", False) and not sample_adequate(
+                test_data.shape[0],
+                getattr(self._ci_test, "_min_samples", 30),
+                test_data.shape[1] - 2,
+            ):
+                # The rows were dropped here, so the test never sees the gap:
+                # apply the shared sample-adequacy rule before calling it.
+                self._untested.setdefault(label or tuple(specs), "insufficient_samples")
+                return None
+            ci = self._ci_test
+            ci.data = test_data
+        else:
+            ci = self._mi_ci
+            ci.set_mi_data(test_data, [stack(a) for a in self._mi_data])
+        cond_set = np.arange(2, test_data.shape[1])
+        if none_if_empty and len(cond_set) == 0:
+            cond_set = None
+        try:
+            return ci(0, 1, cond_set)
+        except CIUntestableError as err:
+            if not getattr(self, "_abstain", False):
+                raise
+            self._untested.setdefault(label or tuple(specs), err.reason)
+            return None
+
     def _test_at_lag(
         self,
         cand_idx: int,
@@ -838,9 +996,11 @@ class Cedar:
         """
         tests = 0
 
-        x_cand = data[st:end, cand_idx]
-        y_shifted = data[st + w_i : end + w_i, target_idx]
-        y_prev = data[st + w_i - 1 : end + w_i - 1, target_idx]
+        # Columns are (row start, row stop, column) slices of ``data``; _ci_on
+        # materialises them on the observed data and on any imputed copies.
+        x_cand = (st, end, cand_idx)
+        y_shifted = (st + w_i, end + w_i, target_idx)
+        y_prev = (st + w_i - 1, end + w_i - 1, target_idx)
 
         # Conditioning set — shared by both Cond1 and Cond2 (same-Z structure from
         # the original SyPI paper).  Shift = w_i - w_k - 1 intentionally places X_k
@@ -876,29 +1036,22 @@ class Cedar:
             col_end = end + shift
             if col_start < 0 or col_end > T:
                 continue
-            cond_cols.append(data[col_start:col_end, other_idx])
+            cond_cols.append((col_start, col_end, other_idx))
 
-        min_len = min([len(x_cand), len(y_shifted)] + [len(c) for c in cond_cols])
-        min_len = min(min_len, len(x_cand), len(y_shifted))
+        min_len = min(_slice_len(T, s) for s in [x_cand, y_shifted] + cond_cols)
         if min_len < 10:
             return None
-        x_cand = x_cand[:min_len]
-        y_shifted = y_shifted[:min_len]
-        cond_cols = [c[:min_len] for c in cond_cols]
 
         # Cond1
-        test_data = np.column_stack([x_cand, y_shifted] + cond_cols)
-        nan_mask = np.isnan(test_data).any(axis=1)
-        if nan_mask.any():
-            test_data = test_data[~nan_mask]
-        if test_data.shape[0] < 10:
+        res = self._ci_on(
+            data,
+            [x_cand, y_shifted] + cond_cols,
+            min_len,
+            label=(cand_idx, target_idx, w_i, "cond1"),
+        )
+        if res is None:
             return None
-
-        self._ci_test.data = test_data
-        cond_set = np.arange(2, test_data.shape[1])
-        if len(cond_set) == 0:
-            cond_set = None
-        p_cond1, rho = self._ci_test(0, 1, cond_set)
+        p_cond1, rho = res
         tests += 1
 
         if p_cond1 > self.alpha_cond1:
@@ -918,7 +1071,7 @@ class Cedar:
                 p = j
                 extra_cond = extra_cond[: j - 1]
                 break
-            extra_cond.append(data[col_start_j:col_end_j, cand_idx][:min_len])
+            extra_cond.append((col_start_j, col_end_j, cand_idx))
 
         # Test variable: X(t-w-p), i.e. p steps before x_cand
         c2_start = st - p
@@ -927,21 +1080,19 @@ class Cedar:
             extra_cond = []
             c2_start = st - 1
 
-        x_cond2_test = data[c2_start : end - p, cand_idx][:min_len]
+        x_cond2_test = (c2_start, end - p, cand_idx)
 
-        test_data2 = np.column_stack(
-            [x_cond2_test, y_shifted] + cond_cols + extra_cond + [x_cand]
-        )
         # Note: cond_cols (same Z as Cond1) is intentionally used here — see comment above.
-        nan_mask = np.isnan(test_data2).any(axis=1)
-        if nan_mask.any():
-            test_data2 = test_data2[~nan_mask]
-        if test_data2.shape[0] < 10:
+        res = self._ci_on(
+            data,
+            [x_cond2_test, y_shifted] + cond_cols + extra_cond + [x_cand],
+            min_len,
+            none_if_empty=False,
+            label=(cand_idx, target_idx, w_i, "cond2"),
+        )
+        if res is None:
             return None
-
-        self._ci_test.data = test_data2
-        cond_set2 = np.arange(2, test_data2.shape[1])
-        p_cond2, _ = self._ci_test(0, 1, cond_set2)
+        p_cond2, _ = res
         tests += 1
 
         return (p_cond1, rho, p_cond2, tests)
@@ -1007,7 +1158,7 @@ class Cedar:
                 if (c, offset) in seen:
                     return
                 seen.add((c, offset))
-                cond_cols.append(data[st + offset : end + offset, c])
+                cond_cols.append((st + offset, end + offset, c))
 
             # Parents of target (excluding the cause under test and target itself —
             # target's own past is added explicitly below to avoid duplication when
@@ -1044,25 +1195,23 @@ class Cedar:
                 # C(t) ⊥ Xj | C(t-1), causing every true C edge to be removed)
                 _add(cause_idx, -1)
 
-            src = data[st:end, cause_idx]
-            tgt = data[st + lag : end + lag, target_idx]
+            src = (st, end, cause_idx)
+            tgt = (st + lag, end + lag, target_idx)
 
-            min_len = min(len(src), len(tgt), min(len(c) for c in cond_cols))
+            min_len = min(_slice_len(T, s) for s in [src, tgt] + cond_cols)
             if min_len < 10:
                 continue
 
-            test_data = np.column_stack(
-                [src[:min_len], tgt[:min_len]] + [c[:min_len] for c in cond_cols]
+            res = self._ci_on(
+                data,
+                [src, tgt] + cond_cols,
+                min_len,
+                none_if_empty=False,
+                label=(cause_idx, target_idx, lag, "mci"),
             )
-            nan_mask = np.isnan(test_data).any(axis=1)
-            if nan_mask.any():
-                test_data = test_data[~nan_mask]
-            if test_data.shape[0] < 10:
+            if res is None:
                 continue
-
-            self._ci_test.data = test_data
-            cond_set = np.arange(2, test_data.shape[1])
-            p_val, _ = self._ci_test(0, 1, cond_set)
+            p_val, _ = res
             n_tests += 1
 
             _alpha_prune = (
@@ -1193,13 +1342,33 @@ def run_cedar(
         format as ``forbidden``. Required edges are also protected from MCI
         pruning.
     impute : str or None, default None
-        Missing-value strategy applied before lag selection and CI testing.
+        Missing-value strategy.
         ``None`` / ``'pairwise_complete'`` — drop NaN rows per CI test
-        (default, no pre-processing).
-        ``'var_em'`` — fill NaN via iterative VAR-EM before discovery.
+        (default, no pre-processing). A query left with too few rows is
+        untestable and its decision is skipped (see below).
+        ``'var_em'`` — fill NaN via iterative VAR-EM before lag selection
+        and CI testing. A single fill treats imputed values as observed and
+        inflates false positives.
+        ``'mi'`` (experimental for Cedar) — multiple imputation, used in the
+        CI stages only: ``m`` stochastic completions
+        (:func:`causalts.imputation.mi_impute`), every Cond1 / Cond2 / MCI
+        test run on each and pooled
+        (:class:`~causalts.ci_tests.mi_pooled.MIPooledCIT`; Rubin's rules for
+        ``ParCorrGPU``, experimental pooled p-values for the nonlinear tests,
+        see ``run_cdnots``). Lag selection
+        runs on the observed data, so its uncertainty and any selection error
+        caused by the gaps are not propagated. GCM / PCM moment pooling is
+        experimental; assumes MAR.
+        With gaps (any ``impute`` except ``'var_em'``) an untestable CI query
+        (too few complete rows, a numerical failure) skips that decision
+        instead of reading a p-value into it; the count is in
+        ``result.impute_info``.
     impute_kwargs : dict, optional
         Extra keyword arguments forwarded to the imputer (e.g.
-        ``{"p": 2, "max_iter": 10}`` for ``var_em``).
+        ``{"p": 2, "max_iter": 10}`` for ``var_em``; ``m`` (10), ``seed`` (0),
+        ``n_lags`` (``max_lag``), ``n_sweeps`` (50), ``ridge`` (1.0) and
+        ``allow_short_imputation_lag`` (False) and ``pooling`` ("auto") for
+        ``mi``).
     include_C : bool, default False
         Append a nonstationarity time-index variable (C node) to the data
         before discovery. C is treated as a pure cause — it is tested as a

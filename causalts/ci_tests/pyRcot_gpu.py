@@ -7,6 +7,12 @@ from scipy.stats import gamma
 
 from .cit_test import CIT_Base, stable_seed
 
+#: Linear-algebra failures RCoT can hit on few rows (not OOM / device errors).
+_LINALG_ERRORS = (
+    getattr(torch.linalg, "LinAlgError", np.linalg.LinAlgError),
+    np.linalg.LinAlgError,
+)
+
 
 def normalize_gpu(a):
     """Normalize a tensor by subtracting the mean and dividing by the std.
@@ -498,6 +504,7 @@ class RCOTGPU(CIT_Base):
         # Before the cache: an entry persisted by an older build must not
         # answer for an infinite input.
         self._reject_inf(X, Y, condition_set)
+        self._check_clean_rows(condition_set)
         cache_key = self._get_array_hash(X, Y, condition_set)
         cache_key = f"{self.method}-{cache_key}"
         combined_hash = cache_key, self.param_hash
@@ -508,6 +515,7 @@ class RCOTGPU(CIT_Base):
         data_t = self.data_torch
         if self._has_nan:
             mask = self._pairwise_complete(X, Y, condition_set)
+            self._check_rows(int(mask.sum()), condition_set)
             if mask.sum() < self._min_samples:
                 self.pvalue_cache[combined_hash] = (1.0, 0.0)
                 return 1.0, 0.0
@@ -542,7 +550,16 @@ class RCOTGPU(CIT_Base):
         base_seed = None if self.seed is None else stable_seed(self.seed, cache_key)
 
         if effective_n_avg == 1:
-            p, stat = rcot(seed=base_seed, **rcot_kwargs)
+            try:
+                p, stat = rcot(seed=base_seed, **rcot_kwargs)
+            except _LINALG_ERRORS as exc:
+                # A conditioning covariance that is not positive definite on
+                # few rows. In strict mode that is an explicit numerical
+                # failure, never independence; legacy mode re-raises as
+                # before. Only linear-algebra errors: an out-of-memory or
+                # device error must not become an abstention.
+                self._raise_untestable("numerical_failure", repr(exc)[:200])
+                raise
         else:
             # Combine p-values from effective_n_avg independent RFF draws via the
             # harmonic mean (Wilson 2019, PNAS). Unlike arithmetic mean, the harmonic
@@ -552,7 +569,11 @@ class RCOTGPU(CIT_Base):
             ps, stat = [], None
             for i in range(effective_n_avg):
                 seed_i = None if base_seed is None else base_seed + i
-                p_i, stat_i = rcot(seed=seed_i, **rcot_kwargs)
+                try:
+                    p_i, stat_i = rcot(seed=seed_i, **rcot_kwargs)
+                except _LINALG_ERRORS as exc:
+                    self._raise_untestable("numerical_failure", repr(exc)[:200])
+                    raise
                 ps.append(max(p_i, 1e-300))  # guard against exact zero
                 if stat is None:
                     stat = stat_i

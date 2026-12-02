@@ -67,6 +67,26 @@ def is_tigramite_ci_test(name) -> bool:
     )
 
 
+def _result_data(df, impute, impute_kwargs, tig_df=None):
+    """The data a wrapper's ``TigramiteResult`` stores (``return_result=True``).
+
+    ``impute="var_em"`` fills a local copy inside the wrapper: read the filled
+    array back from the tigramite frame it built (``tig_df``), so the result
+    holds the data discovery ran on without a second VAR-EM fit. Falls back
+    to re-imputing if that array is not available. ``pairwise_complete`` /
+    ``mi`` keep the gaps.
+    """
+    if impute != "var_em" or not pd.DataFrame(df).isna().to_numpy().any():
+        return df
+    values = getattr(tig_df, "values", None)
+    arr = values.get(0) if isinstance(values, dict) else values
+    if arr is not None and np.shape(arr) == np.shape(df) and np.isfinite(arr).all():
+        return pd.DataFrame(np.asarray(arr), index=df.index, columns=df.columns)
+    from .imputation import var_em_impute
+
+    return var_em_impute(df, **dict(impute_kwargs or {}))
+
+
 def unresolved_marks(marks, names, present=None) -> list[dict]:
     """Every adjacency ``marks`` leaves without a direction, once each.
 
@@ -454,8 +474,8 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
     algorithm : str
         One of :data:`TIGRAMITE_ALGORITHMS`.
     df : pd.DataFrame
-        Time series data, shape ``(T, d)``, finite, and complete unless
-        ``impute="var_em"``.
+        Time series data, shape ``(T, d)``, finite. Missing values need an
+        ``impute`` option.
     max_lag : int
         The wrapper's ``tau_max``.
     ci_test : str, object or None
@@ -471,17 +491,19 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
         Significance level: ``alpha_level`` for PCMCI, ``pc_alpha`` for
         PCMCI+ and LPCMCI. ``None`` keeps the wrapper's default.
     **kw
-        Passed to the wrapper (``tau_min``, ``fdr_method``, ...). ``device``
-        is used only to build a causal-ts CI test. ``impute="var_em"`` (with
-        optional ``impute_kwargs`` for
-        :func:`~causalts.imputation.var_em_impute`) fills missing values here
-        before the run; the result then holds the filled data.
+        Passed to the wrapper (``tau_min``, ``fdr_method``, ``impute`` /
+        ``impute_kwargs`` for PCMCI and PCMCI+, ...). ``device`` is used only
+        to build a causal-ts CI test. ``impute="var_em"`` fills missing values
+        before the run and the result holds the filled data; PCMCI and PCMCI+
+        also take ``"pairwise_complete"`` and ``"mi"``, which keep the gaps.
+        LPCMCI takes ``impute="var_em"`` only.
 
     Raises
     ------
     ValueError
-        Unknown ``algorithm``, non-finite or (without ``impute="var_em"``)
-        missing data, or ``alpha`` given together with the parameter it sets.
+        Unknown ``algorithm``, non-finite data, missing data without an
+        ``impute`` option, or ``alpha`` given together with the parameter it
+        sets.
     ImportError
         If tigramite is not installed, or gpytorch for ``"gpdc_torch"``.
     """
@@ -501,31 +523,47 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
             f"{algorithm} needs finite data, but df has "
             f"{int(np.isinf(values).sum())} inf values."
         )
-    # The wrappers take complete data: fill here (var_em) or refuse NaN.
-    impute = kw.pop("impute", None)
-    impute_kwargs = dict(kw.pop("impute_kwargs", None) or {})
-    if impute not in (None, "var_em"):
-        raise ValueError(
-            f"{algorithm}: impute={impute!r} is not supported; it takes "
-            "impute='var_em' only."
-        )
-    if impute is None and impute_kwargs:
-        raise ValueError(f"{algorithm}: impute_kwargs given without impute='var_em'.")
     filled = False
-    if impute == "var_em":
-        _check_var_em_kwargs(algorithm, impute_kwargs)
-        if np.isnan(values).any():
+    if algorithm == "lpcmci":
+        # run_lpcmci has no impute=: fill here (var_em) or require complete data.
+        impute = kw.pop("impute", None)
+        impute_kwargs = dict(kw.pop("impute_kwargs", None) or {})
+        if impute not in (None, "var_em"):
+            raise ValueError(
+                f"lpcmci: impute={impute!r} is not supported; it takes "
+                "impute='var_em' only (pcmci and pcmciplus also take "
+                "'pairwise_complete' and 'mi')."
+            )
+        if impute is None and impute_kwargs:
+            raise ValueError("lpcmci: impute_kwargs given without impute='var_em'.")
+        if impute == "var_em":
+            _check_var_em_kwargs(algorithm, impute_kwargs)
+        if impute == "var_em" and np.isnan(values).any():
             from .imputation import var_em_impute
 
             df = var_em_impute(df, **impute_kwargs)
             values = df.to_numpy(dtype=float)
             filled = True
-    if np.isnan(values).any():
-        raise ValueError(
-            f"{algorithm} needs complete data, but df has "
-            f"{int(np.isnan(values).sum())} NaN values. Pass impute='var_em' "
-            "(CLI: --impute var_em)."
-        )
+        if np.isnan(values).any():
+            raise ValueError(
+                f"lpcmci needs complete data, but df has "
+                f"{int(np.isnan(values).sum())} NaN values. Pass impute='var_em' "
+                "(CLI: --impute var_em)."
+            )
+    elif kw.get("impute") == "var_em" and np.isnan(values).any():
+        # Fill here (as for LPCMCI) rather than in the wrapper, so the result's
+        # data (read by the DoWhy bridge and the filters) is what discovery ran
+        # on. The wrapper's impute_info is then not recorded; "impute" is.
+        from .imputation import var_em_impute
+
+        kw.pop("impute")
+        impute_kwargs = dict(kw.pop("impute_kwargs", None) or {})
+        _check_var_em_kwargs(algorithm, impute_kwargs)
+        df = var_em_impute(df, **impute_kwargs)
+        values = df.to_numpy(dtype=float)
+        filled = True
+    # Otherwise pcmci / pcmciplus NaN is handled by the wrapper's own impute=
+    # (None raises, listing the options; pairwise_complete / mi keep the gaps).
     device = kw.pop("device", None)
     kw.pop("return_result", None)  # always a TigramiteResult here
     if isinstance(ci_test, str) and ci_test.lower().replace("-", "_") == "gpdc_torch":

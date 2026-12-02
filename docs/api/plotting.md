@@ -174,6 +174,19 @@ The `(d, d, max_lag+1)` score array behind `plot_lag_dependence`.
 .. autofunction:: causalts.plotting.lagplot.compute_lag_dependence
 ```
 
+## Imputation
+
+### `plot_imputation`
+
+Observed values, the imputed mean and a shaded pointwise band (from
+`causalts.imputation.mi_bands`) over the gaps, one panel per column, with an
+optional overlay of the true values for synthetic data. See the
+[missing values notebook](../examples/missing_values) (Example 5).
+
+```{eval-rst}
+.. autofunction:: causalts.plotting.imputation.plot_imputation
+```
+
 ## Quick Examples
 
 **Network plot from CDNOTS output:**

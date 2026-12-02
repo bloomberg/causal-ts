@@ -135,6 +135,9 @@ class ParCorrGPU(CIT_Base):
         # The data setter also sets param_hash (it fingerprints the data).
         super().__init__(data, method="parcorr_gpu", **kwargs)
         self.enable_batching = enable_batching and not self._has_nan
+        # What the caller asked for, before NaN data switched batching off
+        # (MIPooledCIT re-enables it on its complete imputed copies).
+        self.batching_requested = bool(enable_batching)
         self.enable_caching = enable_caching
         if not self._has_nan:
             self.assert_input_data_is_valid()
@@ -255,6 +258,7 @@ class ParCorrGPU(CIT_Base):
         if self._has_nan:
             mask = self._pairwise_complete(X, Y, condition_set)
             n_valid = int(mask.sum())
+            self._check_rows(n_valid, condition_set)
             if n_valid < self._min_samples:
                 self.pvalue_cache[combined_hash] = 1.0, 0.0
                 return 1.0, 0.0
@@ -262,6 +266,8 @@ class ParCorrGPU(CIT_Base):
             val = self._compute_parcorr_on(data_clean, X, Y, condition_set)
             pval = self._analytic_pvalue(val, condition_set, n_override=n_valid)
         else:
+            # strict mode holds clean data to the same row minimum
+            self._check_rows(self.data_torch.shape[0], condition_set)
             val = None
             if (
                 self._method == "precision"
@@ -485,6 +491,10 @@ class ParCorrGPU(CIT_Base):
                 raise ValueError(
                     "ParCorrGPU: the tested columns contain infinite values"
                 )
+        if self.strict_untestable:  # same row minimum as the scalar path
+            n_rows = self.data_torch.shape[0]
+            for _, _, cond in tests:
+                self._check_rows(n_rows, cond)
         if not self.enable_caching:
             return self._batch_test_fast(tests)
 

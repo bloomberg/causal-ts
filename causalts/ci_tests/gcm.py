@@ -89,11 +89,11 @@ class GCM(ResidualScoreCIT):
     def _param_hash(self):
         return f"{super()._param_hash()}-v{self.variance}"
 
-    def _statistic(self, ex, ey, Z, rng):
-        q = ex * ey
+    def _moment(self, q):
+        """``(mean, standard error)`` of the residual products, or ``None``."""
         n = q.shape[0]
         if n < 3:
-            return 1.0, 0.0
+            return None
 
         mean_q = float(q.mean())
         if self.variance == "hac":
@@ -103,8 +103,37 @@ class GCM(ResidualScoreCIT):
             se = sd / np.sqrt(n) if sd > 1e-12 else np.inf
 
         if not np.isfinite(se) or se <= 0:
-            return 1.0, 0.0
+            return None
+        return mean_q, se
 
-        stat = mean_q / se
+    def _statistic(self, ex, ey, Z, rng):
+        mom = self._moment(ex * ey)
+        if mom is None:
+            self._raise_untestable(
+                "numerical_failure", "zero or non-finite residual-product variance"
+            )
+            return 1.0, 0.0
+        stat = mom[0] / mom[1]
         p = 2.0 * stats.norm.sf(abs(stat))
         return p, stat
+
+    def mi_moment(self, X, Y, condition_set=None):
+        """The test's estimate and its sampling variance, for Rubin pooling.
+
+        Returns ``(p, stat, estimate, variance)``: ``(p, stat)`` as
+        :meth:`__call__` would give them, ``estimate`` the mean residual
+        product and ``variance`` its squared standard error. An untestable
+        query gives ``(1.0, 0.0, None, None)``. Not cached.
+        """
+        condition_set = sorted([] if condition_set is None else condition_set)
+        self._reject_inf(X, Y, condition_set)
+        resid = self._query_residuals(X, Y, condition_set)
+        mom = None if resid is None else self._moment(resid[0] * resid[1])
+        if mom is None:
+            self._raise_untestable(
+                "numerical_failure", "zero or non-finite residual-product variance"
+            )
+            return 1.0, 0.0, None, None
+        stat = mom[0] / mom[1]
+        p = float(min(max(2.0 * stats.norm.sf(abs(stat)), 0.0), 1.0))
+        return p, float(stat), mom[0], mom[1] ** 2

@@ -10,7 +10,7 @@ import warnings
 import numpy as np
 from scipy.stats import chi2
 
-from .cit_test import CIT_Base
+from .cit_test import CIT_Base, CIUntestableError
 
 
 def compute_discrete_indices(discrete_col_names, df, lags, include_C=True):
@@ -194,7 +194,16 @@ class StratifiedCIT(CIT_Base):
                 p, stat = self.inner_cit(X, Y, condition_set)
                 self.pvalue_cache[combined_hash] = (p, stat)
                 return p, stat
-            p_s, _ = self._test_stratum(X, Y, cont_in_z, mask)
+            try:
+                p_s, _ = self._test_stratum(X, Y, cont_in_z, mask)
+            except CIUntestableError as err:
+                if err.reason != "insufficient_samples":
+                    raise
+                # The stratum passed min_stratum but not the inner test's own row
+                # rule: fall back to the full data, as for a small stratum.
+                p, stat = self.inner_cit(X, Y, condition_set)
+                self.pvalue_cache[combined_hash] = (p, stat)
+                return p, stat
             pvals.append(p_s)
 
         p = self._fisher_combine(pvals)

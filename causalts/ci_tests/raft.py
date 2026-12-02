@@ -556,6 +556,7 @@ class RAFTCI(CIT_Base):
         # stays valid (and is safe under in-place mutation). ``set_data`` (base
         # class) also clears the p-value caches.
         self._data = d
+        self._has_nan = bool(np.isnan(d).any()) if d is not None else False
         if d is not None:
             self.sample_size, self.num_features = d.shape
 
@@ -811,6 +812,12 @@ class RAFTCI(CIT_Base):
         returns p = 1, which a constraint-based search reads as independence."""
         self.n_saturated += 1
         self._call_saturated = True
+        if full or rows:
+            self._raise_untestable(
+                "insufficient_samples",
+                f"n={n} rows cannot support any regression direction",
+                n,
+            )
         kind = "rows" if rows else "full" if full else "partial"
         if kind in self._warned:
             return
@@ -1156,6 +1163,8 @@ class RAFTCI(CIT_Base):
             raise ValueError("raft/rift: the tested columns contain infinite values")
         mask = None
         ok = ~np.isnan(data).any(axis=1)
+        # strict mode: the tested columns' complete rows, clean or not
+        self._check_rows(int(ok.sum()), zi)
         if not ok.all():
             if ok.sum() < self._min_samples:
                 return 1.0, 0.0

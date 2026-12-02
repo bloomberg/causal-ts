@@ -775,17 +775,97 @@ def test_discover_df_var_em_matches_filling_first(algorithm):
     np.testing.assert_array_equal(res.cg_tig, G)
 
 
-@pytest.mark.parametrize("algorithm", ["pcmci", "pcmciplus", "lpcmci"])
-def test_tigramite_algorithms_refuse_missing_values_and_other_imputers(algorithm):
+@pytest.mark.parametrize(
+    "impute, impute_kwargs",
+    [("pairwise_complete", None), ("var_em", None), ("mi", {"m": 3, "seed": 0})],
+)
+def test_discover_df_passes_impute_to_pcmciplus(impute, impute_kwargs):
+    from causalts.inspection import discover_df
+    from causalts.tigramite_result import TigramiteResult
+
+    df = _chain_with_gaps()
+    kw = {"impute_kwargs": impute_kwargs} if impute_kwargs else {}
+    res = discover_df(df, algorithm="pcmciplus", max_lag=1, impute=impute, **kw)
+    assert isinstance(res, TigramiteResult)
+    assert {(0, 1, 1), (1, 2, 1)} <= _cross_edges(res.cg_tig)
+    # Same as calling the wrapper directly with the same impute=.
+    G, _ = td.run_pcmciplus(df, tau_max=1, impute=impute, **kw)
+    np.testing.assert_array_equal(res.cg_tig, G)
+
+
+def test_return_result_keeps_the_wrappers_impute_info():
+    df = _chain_with_gaps()
+    G, info = td.run_pcmci(df, tau_max=1, impute="pairwise_complete")
+    res = td.run_pcmci(df, tau_max=1, impute="pairwise_complete", return_result=True)
+    np.testing.assert_array_equal(res.cg_tig, G)
+    assert "impute_info" in info and res.info["impute_info"] == info["impute_info"]
+
+
+def test_tigramite_algorithms_on_missing_values_without_impute_or_unsupported():
     from causalts.inspection import discover_df
 
     df = _chain_with_gaps()
-    with pytest.raises(ValueError, match="NaN values. Pass impute='var_em'"):
-        discover_df(df, algorithm=algorithm, max_lag=1)
+    with pytest.raises(ValueError, match="impute"):  # the wrapper's own message
+        discover_df(df, algorithm="pcmciplus", max_lag=1)
+    with pytest.raises(ValueError, match="var_em"):
+        discover_df(df, algorithm="lpcmci", max_lag=1)
     with pytest.raises(ValueError, match="impute='var_em' only"):
-        discover_df(df, algorithm=algorithm, max_lag=1, impute="pairwise_complete")
-    with pytest.raises(ValueError, match="impute_kwargs given without"):
-        discover_df(df, algorithm=algorithm, max_lag=1, impute_kwargs={"p": 2})
+        discover_df(df, algorithm="lpcmci", max_lag=1, impute="pairwise_complete")
+    res = discover_df(df, algorithm="lpcmci", max_lag=1, impute="var_em")
+    assert {(0, 1, 1), (1, 2, 1)} <= _cross_edges(res.cg_tig)
+
+
+def test_var_em_fills_the_results_data_and_gaps_block_the_bridge():
+    from causalts.inspection import discover_df
+
+    df = _chain_with_gaps()
+    res = discover_df(df, algorithm="pcmciplus", max_lag=1, impute="var_em")
+    assert not res._df.isna().any().any()  # the data discovery ran on
+    assert res.info["impute"] == "var_em"
+    # pairwise_complete keeps the gaps: bridge and filters refuse clearly.
+    res = discover_df(df, algorithm="pcmciplus", max_lag=1, impute="pairwise_complete")
+    assert res._df.isna().any().any()
+    res.bridge_policy = "drop_unresolved"
+    with pytest.raises(ValueError, match="needs complete data"):
+        res.estimate_effect("X0", "X1", treatment_lag=1)
+    with pytest.raises(ValueError, match="needs complete data"):
+        res.pds_filter()
+
+
+@pytest.mark.parametrize("fn", ["run_pcmci", "run_pcmciplus"])
+def test_wrapper_return_result_with_var_em_stores_the_filled_data(fn):
+    df = _chain_with_gaps()
+    res = getattr(td, fn)(df, tau_max=1, impute="var_em", return_result=True)
+    assert not res._df.isna().any().any()
+    res.bridge_policy = "drop_unresolved"
+    res._require_complete_data("check")  # no refusal: the data is complete
+
+
+def test_wrapper_return_result_var_em_fits_once(monkeypatch):
+    import causalts.imputation as imp
+
+    calls = []
+    real = imp.var_em_impute
+
+    def counting(df, **kw):
+        calls.append(1)
+        return real(df, **kw)
+
+    monkeypatch.setattr(imp, "var_em_impute", counting)
+    df = _chain_with_gaps()
+    res = td.run_pcmciplus(df, tau_max=1, impute="var_em", return_result=True)
+    assert len(calls) == 1  # the wrapper's own fill is reused
+    pd.testing.assert_frame_equal(res._df, real(df), check_dtype=False)
+
+
+def test_wrapper_return_result_with_mi_matches_the_tuple():
+    df = _chain_with_gaps()
+    kw = dict(tau_max=1, impute="mi", impute_kwargs={"m": 3, "seed": 0})
+    G, info = td.run_pcmciplus(df, **kw)
+    res = td.run_pcmciplus(df, return_result=True, **kw)
+    np.testing.assert_array_equal(res.cg_tig, G)
+    assert res.info["impute_info"]["impute"] == "mi"
+    assert res._df.isna().any().any()  # MI keeps the gaps in the stored data
 
 
 @pytest.mark.parametrize("algorithm", ["pcmci", "pcmciplus", "lpcmci"])

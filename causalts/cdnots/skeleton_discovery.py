@@ -20,6 +20,44 @@ from causallearn.utils.PCUtils.Helper import append_value
 from numpy import ndarray
 from tqdm.auto import tqdm
 
+from ..ci_tests.abstain import last_outcome
+
+
+def _partial_answer(ci_test, Z, p_val, alpha):
+    """How a search reads a CI answer that was not the requested full query.
+
+    Returns None for a full answer (the caller's ordinary rule applies), the
+    tested part of ``Z`` (a tuple) for an independence found on a reduced set
+    -- it removes the edge, with that set as the separating set -- or
+    ``False`` for no usable answer: a dependence on a reduced set (a dropped
+    node can leave a path open, so it answers a different query) or an
+    untestable query. That keeps the edge and updates no numeric strength or
+    p-value record (a parent with no usable full answer yet is ranked last).
+
+    Sepset convention: the separating set holds only the explicit separating
+    variables, i.e. the part of the tested set inside the engine's ``Z``.
+    """
+    oc = last_outcome(ci_test)
+    if oc is None or oc.status == "full":
+        return None
+    if oc.status == "reduced" and p_val > alpha:
+        tested = set(oc.tested)
+        return tuple(v for v in Z if v in tested)
+    return False
+
+
+def _rank_key(val_min, unknown):
+    """Sort key (strongest first, with reverse=True): a parent with no full
+    answer yet ranks last; required parents (never tested) keep inf."""
+
+    def key(p):
+        v = val_min.get(p, 0)
+        if p in unknown and v == np.inf:
+            return -1.0
+        return v
+
+    return key
+
 
 def initialize_graph(
     data: ndarray,
@@ -519,6 +557,7 @@ def skeleton_discovery_pervar(
     *,
     include_C: bool = False,
     num_c_cols: int = 0,
+    rank_hook=None,
 ) -> CausalGraph:
     """Per-variable PC skeleton discovery (CDNOTS+ phase 1).
 
@@ -555,12 +594,28 @@ def skeleton_discovery_pervar(
     include_C, num_c_cols : bool, int
         Screen the lag-0 C nodes (the last ``num_c_cols`` of each slice) as
         candidate parents too. Off by default.
+    rank_hook : callable, optional
+        ``rank_hook(j, val_min, unknown)`` is called once per target ``j``
+        with the live strength map of its candidate parents and the set of
+        parents with no full answer yet (e.g. for a reduced-conditioning plan
+        that drops the currently weakest parents first).
+
+    With an :class:`~causalts.ci_tests.abstain.AbstainingCIT`, an answer
+    that is not the requested full query is read asymmetrically: an
+    independence on a reduced set removes the parent (separating set and
+    p-value record: the set tested); a dependence on a reduced set, or an
+    untestable query, keeps the parent and updates no strength or record. A
+    parent with no full answer ranks last.
 
     Returns
     -------
     CausalGraph
         Skeleton graph after per-variable discovery. If ``return_pvals``
-        is True, returns ``(cg, pvals)`` instead.
+        is True, returns ``(cg, pvals)`` instead. ``cg.parent_order`` ranks
+        the surviving parents of each variable, strongest first; with a
+        ``rank_hook``, ``cg.parent_strength`` holds their strengths
+        (``{j: {parent: s}}``; 0 for a parent with no full answer, inf for one
+        never tested).
     """
     assert 0 < alpha < 1
     assert ci_test is not None
@@ -616,6 +671,7 @@ def skeleton_discovery_pervar(
 
     # Per-variable results: surviving parents after PC testing
     surviving_parents = {}
+    parent_strength = {}
 
     for j in range(no_of_inst_var):
         if show_progress:
@@ -624,6 +680,9 @@ def skeleton_discovery_pervar(
 
         parents = list(initial_parents[j])
         val_min = {p: np.inf for p in parents}
+        unknown = set()  # parents with no full answer yet
+        if rank_hook is not None:
+            rank_hook(j, val_min, unknown)
         max_d = max_degree if max_degree is not None else len(parents)
 
         for conds_dim in range(max_d + 1):
@@ -651,6 +710,22 @@ def skeleton_discovery_pervar(
                         break
 
                     p_val, stat = ci_test(parent, j, list(S))
+                    part = _partial_answer(ci_test, S, p_val, alpha)
+                    if part is False:
+                        unknown.add(parent)
+                        continue
+                    if part is not None:
+                        if return_pvals:
+                            pvals.append((j, parent, part, p_val))
+                        if verbose:
+                            print(
+                                f"  {parent} ind {j} | {list(part)} (reduced from "
+                                f"{list(S)}) p={p_val:.6f} [dim={conds_dim}]"
+                            )
+                        nonsig_parents.append(parent)
+                        append_value(cg.sepset, parent, j, part)
+                        append_value(cg.sepset, j, parent, part)
+                        break
                     if return_pvals:
                         # (effect, cause, cond, p), matching build_pvalue_matrix's
                         # convention and the plain (non-per-var) skeleton function
@@ -683,9 +758,13 @@ def skeleton_discovery_pervar(
                     parents.remove(parent)
                     val_min.pop(parent, None)
 
-            parents.sort(key=lambda p: val_min.get(p, 0), reverse=True)
+            parents.sort(key=_rank_key(val_min, unknown), reverse=True)
 
         surviving_parents[j] = list(parents)  # strongest first, as PCMCI ranks them
+        parent_strength[j] = {
+            p: 0.0 if (p in unknown and val_min[p] == np.inf) else val_min[p]
+            for p in parents
+        }
 
     # Apply all removals at once (after all variables processed). Lag-0
     # edges other than C's are untouched here — handled in Phase 2 (MCI).
@@ -697,6 +776,8 @@ def skeleton_discovery_pervar(
     # The ranking is what max_conds_py / max_conds_px truncate in phase 2;
     # graph neighbours alone come back in node order.
     cg.parent_order = surviving_parents
+    if rank_hook is not None:
+        cg.parent_strength = parent_strength
 
     if show_progress:
         pbar.close()
@@ -845,6 +926,7 @@ def mci_skeleton(
     all_parents = {}  # {j: [current parent indices]}
     all_contemp = {}  # {j: [current contemp parent indices]}
     all_val_min = {}  # {j: {p: min |stat|}}
+    all_unknown = {}  # {j: parents with no full answer yet}
     all_base_j = {}  # {j: base lagged conditions for Y}
 
     # Pairs forbidden in both directions go before any test, as in
@@ -872,6 +954,7 @@ def mci_skeleton(
         p_list = [p for p in cg.neighbors(j) if not _is_c_node(p) or _is_lag0_c(p)]
         all_parents[j] = p_list
         all_val_min[j] = {p: np.inf for p in p_list}
+        all_unknown[j] = set()
         all_contemp[j] = [p for p in p_list if p < no_of_inst_var and not _is_lag0_c(p)]
         base_j = [p for p in lagged_parents.get(j, []) if not _is_c_node(p)]
         if max_conds_py is not None:
@@ -960,6 +1043,22 @@ def mci_skeleton(
                     Z += [p for p in base_conds_x if p not in Z]
 
                     p_val, stat = ci_test(parent, j, Z)
+                    part = _partial_answer(ci_test, Z, p_val, alpha)
+                    if part is False:
+                        all_unknown[j].add(parent)
+                        continue
+                    if part is not None:
+                        if return_pvals:
+                            pvals.append((j, parent, part, p_val))
+                        if verbose:
+                            print(
+                                f"  MCI: {parent} ind {j} | {list(part)} (reduced "
+                                f"from {list(Z)}) p={p_val:.6f} [dim={conds_dim}]"
+                            )
+                        removals.append((parent, j, part))
+                        append_value(cg.sepset, parent, j, part)
+                        append_value(cg.sepset, j, parent, part)
+                        break
                     if return_pvals:
                         # (effect, cause, cond, p) -- see the matching fix/comment
                         # in skeleton_discovery_pervar above.
@@ -1009,9 +1108,9 @@ def mci_skeleton(
         for j in range(no_of_inst_var):
             if _is_c_node(j):
                 continue
-            vm = all_val_min[j]
-            all_parents[j].sort(key=lambda p: vm.get(p, 0), reverse=True)
-            all_contemp[j].sort(key=lambda p: vm.get(p, 0), reverse=True)
+            key = _rank_key(all_val_min[j], all_unknown[j])
+            all_parents[j].sort(key=key, reverse=True)
+            all_contemp[j].sort(key=key, reverse=True)
 
         if not tested_any:
             break
@@ -1058,7 +1157,10 @@ def lag_verification_pass(
     spurious paths). Here we condition only on other lags of the **cause**
     variable, not the effect variable's history.
 
-    Single-lag pairs are left untouched.
+    Single-lag pairs are left untouched. With an
+    :class:`~causalts.ci_tests.abstain.AbstainingCIT`, an answer on a reduced
+    set that dropped one of the other lags is no answer (the lag stays); a
+    :class:`~causalts.ci_tests.abstain.ReducingCIT` is asked to keep them.
 
     Parameters
     ----------
@@ -1172,7 +1274,23 @@ def lag_verification_pass(
 
             n_edges_tested += 1
             n_ci_tests += 1
-            p, _ = ci_test(y, x, cond_set)
+            protect = getattr(ci_test, "set_protected", None)
+            if protect is not None:
+                protect(other_y)  # the reducer keeps the other lags
+            try:
+                p, _ = ci_test(y, x, cond_set)
+            finally:
+                if protect is not None:
+                    protect(())
+            oc = last_outcome(ci_test)
+            if (
+                oc is not None
+                and oc.status == "reduced"
+                and not set(other_y) <= set(oc.tested)
+            ):
+                # A reduced set without the other lags no longer asks whether
+                # this lag is redundant given them: no answer, keep the lag.
+                continue
 
             if p > alpha_lv:
                 # X_j(t-τ) becomes independent of X_i(t) given the other lags
