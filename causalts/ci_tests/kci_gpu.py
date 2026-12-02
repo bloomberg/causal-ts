@@ -353,6 +353,20 @@ class KCIGPU(CIT_Base):
 
     rejects_inf = True  # an infinite tested value raises ValueError
 
+    # Passed on to CIT_Base in **kwargs and read back below.
+    _kwargs_read_by_subclass = frozenset(
+        {
+            "width_x",
+            "width_y",
+            "width_xz",
+            "width_z",
+            "approx",
+            "nperms",
+            "lamda",
+            "thresh",
+        }
+    )
+
     def __init__(self, data, device=None, **kwargs):
         """
         Initialize the KCIGPU class.
