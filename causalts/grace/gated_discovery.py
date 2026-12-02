@@ -346,12 +346,18 @@ def compute_lambda_cv(
     model_seed: Optional[int] = None,
     device: Optional[str] = None,
     verbose: bool = True,
+    pinned: Optional[np.ndarray] = None,
+    ar_forbidden: Optional[np.ndarray] = None,
 ) -> float:
     """Select L0 penalty lambda via cross-validation on held-out prediction loss.
 
     Splits data temporally (last val_frac as validation), trains at each lambda
     in a grid, and returns the lambda that minimizes validation NLL.  Models are
     warm-started from the previous lambda (ascending order) for efficiency.
+    ``pinned`` (boolean ``[cause, effect, lag]``) pins gates open in every model,
+    as :meth:`GatedCausalDiscovery.set_pinned_mask` does in the final one;
+    ``ar_forbidden`` drops forbidden own lags from every AR head
+    (:meth:`GatedCausalDiscovery.set_ar_forbidden`).
     """
     if model_kwargs is None:
         model_kwargs = {}
@@ -396,6 +402,10 @@ def compute_lambda_cv(
         )
         model.init_from_skeleton(skeleton)
         model.set_skeleton_mask(skeleton)
+        if pinned is not None:
+            model.set_pinned_mask(pinned)
+        if ar_forbidden is not None:
+            model.set_ar_forbidden(ar_forbidden)
 
         if prev_model is not None:
             with torch.no_grad():
@@ -791,6 +801,10 @@ class GatedCausalDiscovery(LightningModule):
 
         # Optional skeleton mask (None = no mask)
         self._skeleton_mask: Optional[torch.Tensor] = None
+        # Optional mask of gates pinned open (required edges; None = none)
+        self._pinned_mask: Optional[torch.Tensor] = None
+        # Optional [d, L] mask of the AR head's own-lag inputs (None = all used)
+        self._ar_keep: Optional[torch.Tensor] = None
 
         # Store gate values for get_estimated_graph
         self._gate_values: Optional[np.ndarray] = None
@@ -864,6 +878,7 @@ class GatedCausalDiscovery(LightningModule):
         if self._skeleton_mask is not None:
             skel_mask = self._skeleton_mask.to(log_alpha.device)
             log_alpha[~skel_mask] = -1e10
+        self._pin(log_alpha)
 
         # Compute gates
         if self.training:
@@ -918,6 +933,8 @@ class GatedCausalDiscovery(LightningModule):
         sig = F.softplus(out[..., 1]) + EPS  # [B, num_vars]
         if self.ar_path:
             own = x[:, :, :-1]  # [B, d, L] own lags (lag 0 excluded)
+            if self._ar_keep is not None:  # forbidden self-lags are no input
+                own = own * self._ar_keep.to(own.device)
             feats = torch.cat([own, own**2, own.abs()], dim=-1)  # [B, d, 3L]
             h = F.silu(torch.einsum("bdk,dkh->bdh", feats, self.ar_W1) + self.ar_b1)
             ar = (h * self.ar_W2).sum(-1) + (own * self.ar_lin).sum(-1) + self.ar_b2
@@ -979,6 +996,7 @@ class GatedCausalDiscovery(LightningModule):
             log_alpha[~self.gate_mask] = -1e10
             if self._skeleton_mask is not None:
                 log_alpha[~self._skeleton_mask.to(log_alpha.device)] = -1e10
+            self._pin(log_alpha)
             gate_probs = self._l0_penalty(log_alpha)  # P(gate != 0)
             gate_probs = gate_probs * self.gate_mask.float()
 
@@ -1045,6 +1063,7 @@ class GatedCausalDiscovery(LightningModule):
             log_alpha[~self.gate_mask] = -1e10
             if self._skeleton_mask is not None:
                 log_alpha[~self._skeleton_mask.to(log_alpha.device)] = -1e10
+            self._pin(log_alpha)
             gates = self._deterministic_gate(log_alpha)
             gates = gates * self.gate_mask.float()
             if self._skeleton_mask is not None:
@@ -1121,6 +1140,51 @@ class GatedCausalDiscovery(LightningModule):
         # Convert to internal [cause, lag(L..0), effect]
         skel_internal = np.transpose(skeleton[:, :, ::-1], (0, 2, 1)).copy()
         self._skeleton_mask = torch.tensor(skel_internal > 0.5, dtype=torch.bool)
+
+    def set_pinned_mask(self, pinned: Optional[np.ndarray]):
+        """Pin gates open (gate value 1, no L0 gradient), e.g. for required edges.
+
+        Parameters
+        ----------
+        pinned : numpy.ndarray or None
+            Boolean ``(d, d, max_lag + 1)`` array indexed ``[cause, effect, lag]``;
+            None clears the pins. A pinned gate outside the skeleton or the
+            structural mask (lag-0 self-loops, and self-loops under ``ar_path``)
+            stays closed.
+        """
+        if pinned is None:
+            self._pinned_mask = None
+            return
+        internal = np.transpose(np.asarray(pinned)[:, :, ::-1], (0, 2, 1)).copy()
+        self._pinned_mask = torch.tensor(internal > 0.5, dtype=torch.bool)
+
+    def set_ar_forbidden(self, forbidden: Optional[np.ndarray]):
+        """Drop forbidden own lags from the AR head's inputs (``ar_path``).
+
+        Parameters
+        ----------
+        forbidden : numpy.ndarray or None
+            Boolean ``(d, d, max_lag + 1)`` array indexed ``[cause, effect, lag]``;
+            a diagonal cell ``forbidden[e, e, lag]`` (lag >= 1) removes
+            ``x_e(t-lag)`` from target ``e``'s AR head, so the forbidden
+            self-loop is not a model input. None uses every own lag.
+        """
+        if forbidden is None or not self.ar_path:
+            self._ar_keep = None
+            return
+        diag = np.asarray(forbidden)[np.arange(self.num_vars), np.arange(self.num_vars)]
+        # internal own-lag order is lag L..1 (x[:, :, :-1])
+        keep = ~diag[:, 1:][:, ::-1].astype(bool)  # [d, L]
+        self._ar_keep = None if keep.all() else torch.tensor(keep, dtype=torch.float32)
+
+    def _pin(self, log_alpha: torch.Tensor) -> None:
+        """Open the pinned gates of ``log_alpha`` in place (after the masks)."""
+        if self._pinned_mask is None:
+            return
+        pin = self._pinned_mask.to(log_alpha.device) & self.gate_mask
+        if self._skeleton_mask is not None:
+            pin = pin & self._skeleton_mask.to(log_alpha.device)
+        log_alpha[pin] = 1e10
 
 
 # ---------------------------------------------------------------------------
@@ -2046,6 +2110,17 @@ def _warn_unused_ci_test(ci_test, caller: str) -> None:
 def _check_model_kwargs(model_kwargs: dict, caller: str, reserved=()) -> None:
     """Fail fast on keyword arguments ``GatedCausalDiscovery`` does not take, or that
     ``caller`` sets itself, before any expensive skeleton or training run."""
+    for key in ("knowledge", "background_knowledge"):
+        if key in model_kwargs:
+            # The gates, grow rounds and shrink each add or remove edges, so
+            # constraints passed to the skeleton alone would not hold;
+            # run_cdnots_gated (run_grace / run_reap) enforces knowledge= itself.
+            hint = (
+                "use run_grace or run_reap (knowledge=) for edge knowledge"
+                if caller == "run_stability_selection"
+                else "pass a CausalKnowledge as knowledge= instead"
+            )
+            raise NotImplementedError(f"{caller}() does not support {key}=; {hint}")
     allowed = set(inspect.signature(GatedCausalDiscovery.__init__).parameters) - {
         "self",
         "kwargs",
@@ -2058,6 +2133,79 @@ def _check_model_kwargs(model_kwargs: dict, caller: str, reserved=()) -> None:
     clash = sorted(set(model_kwargs) & set(reserved))
     if clash:
         raise TypeError(f"{caller}() sets {', '.join(clash)} itself; do not pass it")
+
+
+def _compile_knowledge(knowledge, var_names, max_lag: int, algorithm: str):
+    """Compile ``knowledge`` once for this run; None without knowledge.
+
+    Raises for constraint kinds ``algorithm`` does not enforce, and for
+    invalid constraints (:meth:`~causalts.cdnots.ancestral.CausalKnowledge.compile`).
+    """
+    if knowledge is None:
+        return None
+    from ..knowledge_support import check_supported
+
+    check_supported(knowledge, algorithm)
+    return knowledge.compile(list(var_names), range(max_lag + 1), legacy_edges=True)
+
+
+def _knowledge_masks(plan, max_lag: int):
+    """Forbidden and required ``[cause, effect, lag]`` masks of a compiled plan.
+
+    Returns ``(None, None)`` when there is no plan or it has no cell, so a run
+    with empty knowledge takes exactly the path of a run without it.
+    """
+    if plan is None or not (plan.forbidden or plan.required):
+        return None, None
+    d = len(plan.var_names)
+    forbid = np.zeros((d, d, max_lag + 1), dtype=bool)
+    require = np.zeros_like(forbid)
+    for c, e, lag in plan.forbidden:
+        forbid[c, e, lag] = True
+    for c, e, lag in plan.required:
+        require[c, e, lag] = True
+    # A required lag-0 edge fixes the direction: the reverse lag-0 cell is
+    # forbidden, so the gates cannot also keep it (a 2-cycle).
+    r0 = require[:, :, 0]
+    forbid[:, :, 0] |= r0.T & ~r0
+    return forbid, require
+
+
+def _pairs(mask) -> list:
+    """``(c, e)`` index pairs of a boolean (d, d) mask."""
+    return [(int(c), int(e)) for c, e in np.argwhere(mask)]
+
+
+def _check_knowledge_held(G, forbid, require, var_names) -> None:
+    """Raise ``RuntimeError`` if the final graph breaks the knowledge.
+
+    Every stage enforces it; this guards against a path that does not.
+    """
+    if forbid is None:
+        return
+    d = forbid.shape[0]
+    G = np.asarray(G)[:d, :d] != 0
+    names = list(var_names)
+
+    def show(cells):
+        return ", ".join(
+            f"{names[c]} -> {names[e]} (lag {lag})" for c, e, lag in cells[:5]
+        )
+
+    bad, missing = np.argwhere(G & forbid), np.argwhere(require & ~G)
+    if len(bad) or len(missing):
+        raise RuntimeError(
+            "GRACE/REAP result breaks the knowledge (an internal error; please "
+            "report it): "
+            + "; ".join(
+                part
+                for part in (
+                    f"forbidden edges present: {show(bad)}" if len(bad) else "",
+                    f"required edges missing: {show(missing)}" if len(missing) else "",
+                )
+                if part
+            )
+        )
 
 
 def _cdnots_graph_to_binary(cg_tig, n_vars: int, max_lag: int) -> np.ndarray:
@@ -2134,6 +2282,7 @@ def run_cdnots_gated(
     contemporaneous_test="spline",
     contemporaneous_alpha: float = 0.001,
     ci_test=None,
+    knowledge=None,
     **model_kwargs,
 ) -> "GraceResult":
     """CDNOTS skeleton + refinement (no stability selection).
@@ -2441,6 +2590,23 @@ def run_cdnots_gated(
         Accepted so ``causalts.algorithms.run_algorithm`` can pass its CI-test
         instance; not used (a warning says so). GRACE builds its CI test on its
         transformed data; choose the test with ``ci_test_class``.
+    knowledge : CausalKnowledge or None
+        Edge knowledge at fixed lags (``forbid_edge``, ``require_edge`` at one
+        lag or with ``quantifier="all"``, and the deprecated ``add_*_edge``);
+        ``quantifier="any"`` ranges and ancestor constraints raise
+        ``NotImplementedError``. Enforced through the whole run: the CDNOTS
+        skeleton gets the knowledge; forbidden cells are removed from the
+        candidates, their gates stay closed and the grow rounds never test them;
+        required cells join the candidates, their gates are pinned open (under
+        ``refine="shrink"`` they are never eliminated) and no cutoff, effect
+        floor or self-loop test removes them. Under ``ar_path`` self-loops are
+        set by the knowledge where it names them, and a forbidden self-lag is
+        dropped from the AR head's inputs and from the self-loop test, so it is
+        not a model input either. A required lag-0 edge needs a
+        run that models lag 0 (``include_instantaneous=True`` under ``"gates"``,
+        ``contemporaneous=True`` under ``"shrink"``), else ``ValueError``; under
+        ``contemporaneous`` the lag-0 cells go to CDNOTS+ as background
+        knowledge. Raw ``background_knowledge=`` is not accepted.
     **model_kwargs : dict
         Forwarded to GatedCausalDiscovery.
 
@@ -2584,6 +2750,21 @@ def run_cdnots_gated(
         raise ValueError(
             f"data_transform must be None or 'rank', got {data_transform!r}"
         )
+    knowledge_plan = _compile_knowledge(
+        knowledge, df.columns, max_lag, "GRACE" if gates else "REAP"
+    )
+    kn_forbid, kn_require = _knowledge_masks(knowledge_plan, max_lag)
+    if kn_require is not None and kn_require[:, :, 0].any():
+        if not (
+            model_kwargs.get("include_instantaneous") if gates else contemporaneous
+        ):
+            c, e = np.argwhere(kn_require[:, :, 0])[0]
+            raise ValueError(
+                f"knowledge requires the lag-0 edge {df.columns[c]} -> "
+                f"{df.columns[e]}, but this run finds lagged edges only; use "
+                + ("include_instantaneous=True" if gates else "contemporaneous=True")
+                + " to model lag-0 edges"
+            )
     # Validate the preset up front (and learn its width) so a typo fails before
     # the expensive skeleton run rather than after it.
     if include_C or include_C_in_model:
@@ -2711,6 +2892,7 @@ def run_cdnots_gated(
                 )
                 + f", got {np.shape(skeleton)}"
             )
+    skeleton_bk = None  # the plan's cells, over CDNOTS's window
     if skeleton is not None:
         t_skeleton = skeleton_runtime
         if verbose:
@@ -2723,6 +2905,14 @@ def run_cdnots_gated(
             ci_test_class = _get_parcorr_class()
 
         skeleton_test = ci_test_class(np.ascontiguousarray(df.values))
+        if knowledge_plan is not None and (
+            knowledge_plan.forbidden or knowledge_plan.required
+        ):
+            from ..cdnots.phase3_utils import plan_background_knowledge
+
+            skeleton_bk = plan_background_knowledge(
+                knowledge_plan, max_lag, include_C, num_c_cols=n_c_cols
+            )
         cdnots_res = run_cdnots(
             df=df,
             indep_test=skeleton_test,
@@ -2733,11 +2923,26 @@ def run_cdnots_gated(
             stable=True,
             show_progress=verbose,
             discrete_cols=discrete_cols,
+            background_knowledge=skeleton_bk,
         )
 
         skel_vars = num_vars + n_c_cols if include_C_in_model else num_vars
         skeleton = _cdnots_graph_to_binary(cdnots_res.cg_tig, skel_vars, max_lag)
         t_skeleton = _time.time() - t0
+    kn_domain = None  # forbidden cells that were candidates before knowledge
+    if kn_forbid is not None:
+        # A skeleton run here had the knowledge applied, and CDNOTS searches its
+        # whole window, so every forbidden cell left it because of the knowledge.
+        # A caller's skeleton was built without it: only its own cells count.
+        kn_domain = kn_forbid.copy()
+        if skeleton_bk is None:
+            kn_domain &= np.asarray(skeleton)[:num_vars, :num_vars] != 0
+        # Forbidden cells leave the candidates (so their gates are masked closed
+        # and the shrink never sees them); required cells join them.
+        skeleton = np.array(skeleton, copy=True)
+        block = skeleton[:num_vars, :num_vars]
+        block[kn_forbid] = 0
+        block[kn_require] = 1
 
     # Optionally append the C basis columns to the model data
     if include_C_in_model:
@@ -2754,6 +2959,34 @@ def run_cdnots_gated(
         model_num_vars = num_vars
 
     n_possible = model_num_vars * model_num_vars * (max_lag + 1) - model_num_vars
+    pinned = None  # required cells over the model's variables (C columns last)
+    if kn_require is not None and kn_require.any():
+        pinned = np.zeros((model_num_vars, model_num_vars, max_lag + 1), dtype=bool)
+        pinned[:num_vars, :num_vars] = kn_require
+
+    ar_forbidden = None  # forbidden self-lags, kept out of the AR head
+    if ar_path and kn_forbid is not None and kn_forbid[:, :, 1:].any():
+        diag = kn_forbid[np.arange(num_vars), np.arange(num_vars), 1:]
+        if diag.any():
+            ar_forbidden = np.zeros(
+                (model_num_vars, model_num_vars, max_lag + 1), dtype=bool
+            )
+            ar_forbidden[:num_vars, :num_vars] = kn_forbid
+
+    def _unpinned(gate_values):
+        """Gate values with the required cells zeroed, for choosing a cutoff."""
+        if kn_require is None:
+            return gate_values
+        return np.where(kn_require, 0.0, gate_values)
+
+    def _apply_knowledge(G):
+        """Required cells set, forbidden cells cleared, over the d variables."""
+        if kn_forbid is None:
+            return G
+        G = np.array(G, copy=True)
+        G[:num_vars, :num_vars][kn_forbid] = 0
+        G[:num_vars, :num_vars][kn_require] = 1
+        return G
 
     if (
         refine == "gates"
@@ -2777,8 +3010,12 @@ def run_cdnots_gated(
         else:
             accelerator = device
 
+    self_loop_pv = None  # p-values of the last self-loop test (ar_path)
+    self_loop_defined = None  # its defined tests, forbidden own lags included
+
     def _fit_and_cut(skeleton):
         """Train the gated model on ``skeleton``; return gates, lambda and graph."""
+        nonlocal self_loop_pv, self_loop_defined
         if ar_path:  # density over the gates the model trains: cross, lag-0 masked
             m = skeleton.shape[0]  # unless include_instantaneous
             lags = slice(0 if model_kwargs.get("include_instantaneous") else 1, None)
@@ -2804,6 +3041,8 @@ def run_cdnots_gated(
                 model_seed=model_seed,
                 device=device,
                 verbose=verbose,
+                pinned=pinned,
+                ar_forbidden=ar_forbidden,
             )
         else:
             lambda_src = "formula"
@@ -2830,6 +3069,10 @@ def run_cdnots_gated(
         )
         model.init_from_skeleton(skeleton)
         model.set_skeleton_mask(skeleton)
+        if pinned is not None:
+            model.set_pinned_mask(pinned)
+        if ar_forbidden is not None:
+            model.set_ar_forbidden(ar_forbidden)
 
         _silence_lightning()
         trainer = Trainer(
@@ -2865,7 +3108,8 @@ def run_cdnots_gated(
             n_gated = gate_values.shape[0]
             off_diag = ~np.eye(n_gated, dtype=bool)[:, :, None]
             cand = off_diag & (np.asarray(skeleton)[:n_gated, :n_gated] != 0)
-            cross_g = np.where(cand, gate_values, 0.0)
+            # Pinned (required) gates are left out of the cutoff, as below.
+            cross_g = np.where(cand, _unpinned(gate_values), 0.0)
             # As below: a supplied skeleton under 'auto' gets Li only when the
             # cross gates form two clusters, else the plain 0.5 cut.
             unimodal = (
@@ -2888,9 +3132,12 @@ def run_cdnots_gated(
             else:  # at or above, as for the 'fixed' rule
                 cut, rule = float(gate_threshold), "ar_fixed"
                 G_hat = ((cross_g >= cut) & cand).astype(np.int8)
+            # Required cells are exempt from the cutoff (and condition the
+            # self-loop test); a required lag-0 cell implies include_instantaneous.
+            G_hat = _apply_knowledge(G_hat)
             if not model_kwargs.get("include_instantaneous"):
                 G_hat[:, :, 0] = 0
-            self_loops = self_loop_test(
+            self_loops, self_loop_pv, self_loop_defined = self_loop_test(
                 # Always on rank-Gaussianized data: the F-test is not robust to
                 # heavy tails, and re-ranking data_transform="rank" output is a no-op.
                 df.to_numpy(dtype=float),
@@ -2900,12 +3147,19 @@ def run_cdnots_gated(
                 exog=c_tests,
                 nuisance_basis=grow_nuisance_basis,
                 test_basis=self_loop_basis,
+                exclude=kn_forbid,
+                return_pvalues=True,
+                return_defined=True,
             )
             G_hat = (G_hat.astype(bool) | self_loops).astype(np.int8)
+            G_hat = _apply_knowledge(G_hat)  # forbidden / required self-loops
             np.fill_diagonal(G_hat[:, :, 0], 0)
             return gate_values, lambda_l0, G_hat, cut, rule
 
         # Gates outside the skeleton are masked to 0, so Li sees only candidates.
+        # Pinned (required) gates are left out of the cutoff: they are kept anyway
+        # and must not move the cut of the other edges.
+        thr_g = _unpinned(gate_values)
         # 'auto': GRACE's own CDNOTS skeleton is loose by construction, so Li;
         # a supplied skeleton may already be precise (one cluster of open
         # gates), so Li only when the gates form two clusters, else 0.5.
@@ -2914,25 +3168,28 @@ def run_cdnots_gated(
             and (
                 own_skeleton
                 or gates_bimodal(
-                    gate_values,
+                    thr_g,
                     stretch_gamma=model_kwargs.get("stretch_gamma", -0.1),
                     stretch_zeta=model_kwargs.get("stretch_zeta", 1.1),
                 )
             )
         )
         if use_li:
-            cut = li_threshold(gate_values)
+            cut = li_threshold(thr_g)
             rule = "li" if cut is not None else "li_fallback"
             if cut is None:
                 cut = 0.5
-            G_hat = (gate_values > cut).astype(np.int8)
+            G_hat = (thr_g > cut).astype(np.int8)
         elif gate_threshold == "auto":
             cut, rule = 0.5, "auto_unimodal"
-            G_hat = (gate_values >= cut).astype(np.int8)
+            G_hat = (thr_g >= cut).astype(np.int8)
         else:
             cut = float(gate_threshold)
             rule = "fixed"
-            G_hat = (gate_values >= cut).astype(np.int8)
+            G_hat = (thr_g >= cut).astype(np.int8)
+        # Required cells are exempt from the cutoff; forbidden gates are masked
+        # closed, cleared here too so a cutoff of 0 cannot select them.
+        G_hat = _apply_knowledge(G_hat)
         # Zero self-loops at lag 0
         np.fill_diagonal(G_hat[:, :, 0], 0)
         return gate_values, lambda_l0, G_hat, cut, rule
@@ -2981,7 +3238,11 @@ def run_cdnots_gated(
             basis=shrink_basis,
             exog=c_exog,
             interactions=shrink_interactions,
+            protect=kn_require,
         )
+        if kn_require is not None:
+            # A required parent with no feature columns is never tested; keep it.
+            G[:, :, 1:] |= kn_require[:, :, 1:]
         return None, None, G.astype(np.int8), None, None
 
     if verbose:
@@ -3009,6 +3270,7 @@ def run_cdnots_gated(
 
     # ---- Step 4 (optional): grow-shrink recall repair ----
     grow_history = []
+    grow_tested = np.zeros((num_vars, num_vars, max_lag + 1), dtype=bool)
     if grow_rounds > 0:
         from .grow import grow_candidates, grow_variance_candidates
 
@@ -3021,7 +3283,9 @@ def run_cdnots_gated(
             sk_d = skeleton[:num_vars, :num_vars, :].astype(bool)
             if ar_path:  # self-loops are decided by the F-test, never grown
                 sk_d = sk_d | np.eye(num_vars, dtype=bool)[:, :, None]
-            add, n_tests = grow_candidates(
+            if kn_forbid is not None:  # not candidates: not tested, not grown
+                sk_d = sk_d | kn_forbid
+            add, n_tests, tested = grow_candidates(
                 X_grow,
                 G_hat.astype(bool),
                 sk_d,
@@ -3033,10 +3297,12 @@ def run_cdnots_gated(
                 interactions=refine == "shrink" and shrink_interactions,
                 nuisance_basis=grow_nuisance_basis,
                 effect_floor=effect_floor if refine == "gates" else 0.0,
+                return_tested=True,
             )
+            grow_tested |= tested
             n_tests_var = n_added_var = None
             if grow_variance:
-                add_v, n_tests_var = grow_variance_candidates(
+                add_v, n_tests_var, tested_v = grow_variance_candidates(
                     X_grow,
                     G_hat.astype(bool) | add,  # fresh mean parents enter the fit
                     sk_d | add,
@@ -3046,7 +3312,9 @@ def run_cdnots_gated(
                     exog=c_tests,
                     nuisance_basis=grow_nuisance_basis,
                     effect_floor=effect_floor if refine == "gates" else 0.0,
+                    return_tested=True,
                 )
+                grow_tested |= tested_v
                 n_added_var = int((add_v & ~add).sum())
                 add = add | add_v
             n_added = int(add.sum())
@@ -3104,6 +3372,7 @@ def run_cdnots_gated(
             basis=shrink_basis,
             nuisance_basis=grow_nuisance_basis,
             relative=relative,
+            protect=kn_require,
         )
         effect_pruned = (np.asarray(G_hat[:num_vars, :num_vars]) != 0) & (G_pruned == 0)
         n_effect_pruned = int(effect_pruned.sum())
@@ -3138,6 +3407,8 @@ def run_cdnots_gated(
             c_preset=c_preset,
             discrete_cols=discrete_cols,
             show_progress=verbose,
+            lag0_forbidden=(() if kn_forbid is None else _pairs(kn_forbid[:, :, 0])),
+            lag0_required=(() if kn_require is None else _pairs(kn_require[:, :, 0])),
         )
         G_hat = np.array(G_hat, copy=True)
         G_hat[:, :, 0] = np.asarray(contemporaneous_result.cg_tig)[
@@ -3168,6 +3439,7 @@ def run_cdnots_gated(
                 effect_floor,
                 exog=c_tests,
                 nuisance_basis=grow_nuisance_basis,
+                protect=kn_require,
             )
             effect_pruned = (np.asarray(G_hat[:num_vars, :num_vars]) != 0) & (
                 G_pruned == 0
@@ -3179,6 +3451,113 @@ def run_cdnots_gated(
                 print(
                     f"  Effect floor {effect_floor:.4f}: {n_effect_pruned} edges pruned"
                 )
+
+    _check_knowledge_held(G_hat, kn_forbid, kn_require, df.columns)
+    if knowledge_plan is not None:  # the invariant every algorithm checks
+        from ..cdnots.ancestral import check_plan_output
+
+        check_plan_output(
+            np.asarray(G_hat)[:num_vars, :num_vars] != 0,
+            knowledge_plan.forbidden,
+            knowledge_plan.required,
+            knowledge_plan.any_groups,
+            list(df.columns),
+            "GRACE" if gates else "REAP",
+        )
+
+    def _knowledge_probe(cells):
+        """Which forbidden ``cells`` would have a defined test: the grow test of
+        adding the cell's cause block to its effect's regression on the final
+        graph (empty block, no new direction, no residual df or an exact fit:
+        undefined). Nothing is tested; the graph is unchanged."""
+        from .grow import grow_candidates
+
+        X_p = X_refine if X_refine is not None else df.to_numpy(dtype=float)
+        if np.isnan(X_p).any():  # no test runs on missing values
+            return np.zeros_like(cells)
+        G_p = np.asarray(G_hat)[:num_vars, :num_vars] != 0
+        *_, defined = grow_candidates(
+            X_p,
+            G_p,
+            np.ones_like(cells),  # every cell a candidate: nothing is tested
+            max_lag,
+            grow_q,
+            grow_transform,
+            exog=c_tests,
+            basis=shrink_basis if refine == "shrink" else "rff",
+            interactions=refine == "shrink" and shrink_interactions,
+            nuisance_basis=grow_nuisance_basis,
+            probe=cells,
+        )
+        return defined
+
+    # The cells the refinement considered, for audits (conservative): the final
+    # candidates the gates / shrink saw, the defined grow tests, the defined
+    # self-loop tests under ar_path, and lag 0 only when it is modelled. It is
+    # the domain before knowledge: a forbidden cell that a stage would have
+    # considered but for the knowledge counts as searched where its test would
+    # have been defined, so an audit finds the forbid satisfied rather than not
+    # evaluated; where it would not, the cell is untestable (never definitive).
+    searches_lag0 = bool(
+        model_kwargs.get("include_instantaneous") if gates else contemporaneous
+    )
+    off_diag = ~np.eye(num_vars, dtype=bool)[:, :, None]
+    searched_mask = np.asarray(skeleton)[:num_vars, :num_vars] != 0
+    if ar_path:  # self-lags are not gated; the self-loop test decides them
+        searched_mask &= off_diag
+        if self_loop_pv is not None:
+            searched_mask |= ~np.isnan(self_loop_pv) & ~off_diag
+    searched_mask |= grow_tested
+    # CDNOTS+ searched every lag-0 pair, except where its query could not run
+    lag0_untestable = None
+    if contemporaneous_result is not None:
+        um = contemporaneous_result.untestable_mask
+        if um is not None:
+            lag0_untestable = np.asarray(um, dtype=bool)[:num_vars, :num_vars, 0]
+    if searches_lag0 and contemporaneous:
+        lag0 = ~np.eye(num_vars, dtype=bool)
+        if lag0_untestable is not None:
+            lag0 &= ~lag0_untestable
+        searched_mask[:, :, 0] |= lag0
+    kn_untestable = None
+    if kn_forbid is not None:
+        kn_restore = kn_domain.copy()  # candidates but for the knowledge
+        if grow_rounds > 0:
+            # The grow rounds test every lagged non-candidate (cross pairs only
+            # under ar_path); forbidden cells were left out for the knowledge.
+            grow_kn = kn_forbid.copy()
+            grow_kn[:, :, 0] = False
+            kn_restore |= grow_kn
+        if searches_lag0 and contemporaneous:  # left out of CDNOTS+'s search
+            kn_restore[:, :, 0] |= kn_forbid[:, :, 0]
+        if ar_path:
+            kn_restore &= off_diag
+            if self_loop_pv is not None:  # left out of the self-loop test
+                kn_restore |= kn_forbid & ~off_diag
+        if not searches_lag0:
+            kn_restore[:, :, 0] = False
+        kn_restore[:, :, 0] &= off_diag[:, :, 0]
+        testable = np.zeros_like(kn_restore)
+        if ar_path and self_loop_defined is not None:
+            testable |= self_loop_defined & ~off_diag
+        probe = kn_restore & (off_diag if ar_path else True)
+        if probe.any():
+            testable |= _knowledge_probe(probe)
+        searched_mask |= kn_restore & testable
+        kn_untestable = kn_restore & ~testable
+    if not searches_lag0:
+        searched_mask[:, :, 0] = False
+    searched_mask[:, :, 0] &= off_diag[:, :, 0]
+    # Cells whose test could not run: knowledge-forbidden cells whose test would
+    # have been undefined, and CDNOTS+'s untestable lag-0 pairs.
+    untestable_mask = np.zeros_like(searched_mask)
+    if kn_untestable is not None:
+        untestable_mask |= kn_untestable
+    if lag0_untestable is not None and searches_lag0:
+        untestable_mask[:, :, 0] |= lag0_untestable & off_diag[:, :, 0]
+    searched_mask &= ~untestable_mask
+    if not untestable_mask.any():
+        untestable_mask = None
 
     n_skeleton_edges = int(skeleton.sum())
     skeleton_density = n_skeleton_edges / n_possible if n_possible > 0 else 0.0
@@ -3258,4 +3637,8 @@ def run_cdnots_gated(
         edge_pvalue=edge_pvalue,
         edge_strength=edge_strength,
         contemporaneous_result=contemporaneous_result,
+        knowledge_plan=knowledge_plan,
+        searched_mask=searched_mask,
+        untestable_mask=untestable_mask,
+        searches_lag0=searches_lag0,
     )

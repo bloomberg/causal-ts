@@ -564,8 +564,11 @@ result.plot(figsize=(8, 6));
 # %% [markdown]
 # ## 8. Background Knowledge
 #
-# `run_cedar` accepts `forbidden` and `required` edge lists.
-# Each entry is `(cause_var, effect_var, lag)` — pass `None` as lag to cover all lags.
+# `run_cedar` takes background knowledge as a `CausalKnowledge` through `knowledge=`:
+# `forbid_edge(cause, effect, lags)` and `require_edge(cause, effect, lags)`, where
+# `lags` is a lag, a range, or `None` for every searched lag. For `require_edge`, a range
+# or `None` means "at some lag in it" (`quantifier="any"`, the default); pass
+# `quantifier="all"` to force every lag.
 #
 # - **Forbidden** edges are skipped before any CI test (zero wasted computation).
 # - **Required** edges are force-included in the final graph and protected from MCI pruning.
@@ -614,7 +617,14 @@ print(f"Forbidding {forbid} ({'false positive' if fps else 'edge found by the ba
 
 # Apply background knowledge
 ci_bk2  = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
-res_bk  = run_cedar(df_ex2, ci_bk2, max_lag=3, forbidden=forbid, required=require)
+from causalts import CausalKnowledge
+
+kn = CausalKnowledge()
+for cv, ev, tau in forbid:
+    kn.forbid_edge(cv, ev, lags=tau)
+for cv, ev, tau in require:
+    kn.require_edge(cv, ev, lags=tau)
+res_bk  = run_cedar(df_ex2, ci_bk2, max_lag=3, knowledge=kn)
 p2, r2, f2, s2, e2 = eval_graph(res_bk.cg_tig, gt_ex2)
 print(f"With BK  : F1={f2:.3f}  Prec={p2:.3f}  Rec={r2:.3f}  SHD={s2}")
 for name, (cv, ev, tau) in [("forbidden", e) for e in forbid] + [("required", e) for e in require]:

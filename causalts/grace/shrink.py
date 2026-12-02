@@ -111,6 +111,7 @@ def shrink_parents(
     basis: str = "spline",
     exog: Optional[np.ndarray] = None,
     interactions: bool = False,
+    protect: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Backward elimination of each target's lagged candidate parents.
 
@@ -159,6 +160,10 @@ def shrink_parents(
         number of candidates k, and so does the cost; tests left with fewer than
         10 residual degrees of freedom are undefined, and ties among them are
         broken by the strongest pairwise association.
+    protect : numpy.ndarray or None
+        Boolean, same shape as ``candidates``: candidate parents that are never
+        removed (required edges). They stay in every regression and get p-values
+        like the others, but only unprotected parents are eliminated.
 
     Returns
     -------
@@ -197,6 +202,7 @@ def shrink_parents(
         raise ValueError(
             f"candidates must have shape {(d, d, L + 1)}, got {cand.shape}"
         )
+    keep = np.zeros_like(cand) if protect is None else np.asarray(protect, bool)
     Z = _lagged(X, L)
     n = Z.shape[0]
     base = []
@@ -285,8 +291,11 @@ def shrink_parents(
         while kept:
             items, groups = design(kept)
             scores = {p: direct(items, g) for p, g in zip(kept, groups)}
-            top = max(scores[p][0] for p in kept)
-            tied = [p for p in kept if scores[p][0] == top]
+            removable = [p for p in kept if not keep[p[0], e, p[1]]]
+            if not removable:
+                break
+            top = max(scores[p][0] for p in removable)
+            tied = [p for p in removable if scores[p][0] == top]
             weakest = (
                 tied[0] if len(tied) == 1 else max(tied, key=lambda p: -marginal(p))
             )
@@ -297,7 +306,8 @@ def shrink_parents(
         if not kept:
             scores = {}
         # Removed candidates keep the scores they were removed with (p > alpha by
-        # construction), so edge_pvalue never contradicts the selection.
+        # construction), so edge_pvalue never contradicts the selection, except
+        # that a protected (required) parent is kept whatever its p-value.
         scores.update(removed_scores)
         for (c, lag), (pv, r2) in scores.items():
             pvalue[c, e, lag], strength[c, e, lag] = pv, r2

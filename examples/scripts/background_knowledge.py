@@ -13,543 +13,938 @@
 # ---
 
 # %% [markdown]
-# # Background Knowledge: Whitelisting & Blacklisting Edges
+# # Background knowledge for causal discovery
 #
-# Domain experts often know that certain causal relationships are impossible
-# (e.g. temperature cannot cause latitude) or must exist (e.g. upstream flow
-# causes downstream flow). **CDNOTS+, CDNOTS, and CEDAR** all support encoding
-# this knowledge via forbidden (blacklist) and required (whitelist) constraints.
+# `CausalKnowledge` stores constraints that a supported discovery algorithm enforces
+# when you pass it as `knowledge=`.
 #
-# Two levels of constraint are available:
+# | Constraint | API | Meaning |
+# |---|---|---|
+# | Exact edge | `forbid_edge(a, b, lags=k)` | `a(t-k) → b(t)` must be absent |
+# | Exact edge | `require_edge(a, b, lags=k)` | `a(t-k) → b(t)` must be present |
+# | Lag range | `require_edge(a, b, lags=range(...))` | at least one lag in the range must be present |
+# | Ancestor path | `require_ancestor(a, b)` | a directed path from `a` to `b` must exist |
+# | Ancestor path | `forbid_ancestor(a, b)` | no directed path from `a` to `b` may exist |
 #
-# | Constraint | Level | Enforced at | Mechanism |
-# |------------|-------|-------------|-----------|
-# | **Forbidden edge** | Direct (path length 1) | Skeleton phase | Removes the specific edge before CI testing begins (a lag-0 forbid is one-sided: the reverse stays allowed, so forbid both directions to remove a lag-0 adjacency) |
-# | **Required edge** | Direct (path length 1) | Skeleton phase | Skips CI testing — edge is always kept in skeleton |
-# | **Required ancestor** | Path (any length) | Post-orientation | (1) Orient undirected edges on existing semi-directed path; (2) bridge via best-correlated skeleton neighbor; (3) force-add direct edge at AR-residualized best lag |
-# | **Forbidden ancestor** | Path (any length) | Post-orientation + Meek | Remove direct A→D edges + all lag-shifted copies; remove last-hop Y→D for surviving multi-hop paths; block new Meek orientations that would recreate the path |
+# The notebook covers:
 #
-# **Part 1** (Examples 1–3): edge-level constraints with CDNOTS+ using the classic `background_knowledge=` API.  
-# **Part 2** (Examples 4–5): path-level constraints with `AncestralKnowledge` (CDNOTS+).  
-# **Part 3** (Example 6): background knowledge with CEDAR.
-#
-# Each edge constraint tuple is `(cause, effect, cause_lag, effect_lag)` — lags are 0-indexed.
+# 1. Exact edges with CDNOTS+ (Examples 1–3)
+# 2. Auditing a result with `check_knowledge` (Example 4)
+# 3. Lag ranges (Examples 5–6)
+# 4. Tiers, exogenous and sink variables (Example 7)
+# 5. Ancestor constraints, advanced (Examples 8–9)
+# 6. CEDAR (Example 10)
+# 7. GRACE and REAP (Example 11)
+# 8. When lag-0 knowledge removes an adjacency (Example 12)
 
 # %%
 import warnings
-warnings.filterwarnings("ignore")
 
+import matplotlib.lines as mlines
+import matplotlib.patches as mpatches
+import matplotlib.pyplot as plt
 import numpy as np
-from causalts.synthetic_data.synthetic_datasets import load_dataset
+import pandas as pd
+
+# tqdm warns at import time when ipywidgets is not installed; ignore only that one
+warnings.filterwarnings("ignore", message="IProgress not found")
+
+from causalts import CausalKnowledge, run_cdnots_plus, run_cedar
 from causalts.ci_tests import ParCorrGPU
-from causalts import run_cdnots_plus, run_cedar, AncestralKnowledge
+from causalts.plotting.compare import compare_graphs
+from causalts.synthetic_data.synthetic_datasets import load_dataset
 from causalts.utils import evaluate_graph
 
 # %% [markdown]
-# ## Part 1 — CDNOTS+: Edge-Level Constraints
+# ## Algorithm support
 #
-# ### Setup: Baseline Discovery
-#
-# Run CDNOTS+ on the ex2 dataset (6-variable linear, T=500) without any
-# background knowledge to establish a baseline.
+# The table below is generated from `causalts.knowledge_support.SUPPORTS`, the
+# registry each algorithm checks before it runs. A constraint kind marked "no" raises
+# `NotImplementedError`; Examples 10 and 11 show two such errors. In the table, a
+# `quantifier="all"` range (Part 3) counts as fixed lags, and `tiers` / `exogenous` /
+# `sink` (Part 4) count as forbidden edges.
 
 # %%
-result = load_dataset("ex2", seed=42, T=500)
-df, gt = result["df"], result["ground_truth"]
-d = df.shape[1]
-var_names = list(df.columns)
-max_lag = gt.shape[2] - 1
+from IPython.display import Markdown
+from causalts.cdnots.ancestral import KIND_ANCESTOR, KIND_ANY_LAG, KIND_LAG_EDGE
+from causalts.knowledge_support import SUPPORTS
 
-ci_test = ParCorrGPU(np.zeros((2, 2)), device="cpu")
-_res = run_cdnots_plus(
-    df=df, indep_test=ci_test, num_lags=max_lag,
-    include_C=False, alpha=0.05, lag_verify=True,
-    verbose=False, show_progress=False,
-)
-g = _res.cg_tig[:d, :d, :]
-m = evaluate_graph(g, gt)
-print(f"Baseline: F1={m['F1']:.3f}, Precision={m['Precision']:.3f}, TPR={m['TPR']:.3f}, SHD={m['SHD']}")
-import matplotlib.pyplot as plt
-from causalts.plotting.compare import compare_graphs
+groups = {
+    "CEDAR": ["Cedar"],
+    "CDNOTS / CDNOTS+": ["CDNOTS", "CDNOTS+"],
+    "PCMCI / PCMCI+": ["PCMCI", "PCMCI+"],
+    "LGES / TGES / GES": ["LGES / TGES / GES"],
+    "GRACE / REAP": ["GRACE", "REAP"],
+    "LPCMCI / RPCMCI": ["LPCMCI", "RPCMCI"],
+}
+cols = [
+    ("Exact edge (incl. tiers / exogenous / sink)", KIND_LAG_EDGE),
+    ('Lag range, `quantifier="any"`', KIND_ANY_LAG),
+    ("Ancestor path", KIND_ANCESTOR),
+]
+rows = ["| Algorithm | " + " | ".join(c for c, _ in cols) + " |",
+        "|---" * (len(cols) + 1) + "|"]
+for label, names in groups.items():
+    ok = [all(k in SUPPORTS[n] for n in names) for _, k in cols]
+    rows.append(f"| {label} | " + " | ".join("yes" if o else "no" for o in ok) + " |")
+Markdown("\n".join(rows))
 
-fig, ax = plt.subplots(figsize=(4, 5))
-_, _, baseline_pos = compare_graphs(
-    gt, g, var_names=var_names, fig_ax=(fig, ax),
-    title=f"Baseline Discovery (F1={m['F1']:.3f})",
-    legend_loc="lower left",
-    arrow_linewidth=3,
-    node_layout="sfdp",
-    node_label_size=12,
-    node_size=0.2,
-    return_pos=True,
-)
-plt.tight_layout()
-plt.show()
+# %% [markdown]
+# ---
+# ## Part 1. Exact edge constraints with CDNOTS+
+#
+# We use the six-variable `ex2` dataset (linear, T=500). The first run uses no
+# knowledge. We use `alpha=0.05` (the default is 0.01) so the baseline makes a few
+# mistakes for the knowledge to correct. F1 and SHD are computed from `result.cg_tig`, so they score oriented
+# edges only; an unoriented adjacency (o-o) is listed and drawn, but not counted.
 
-# Identify false positives and false negatives
+# %%
+data = load_dataset("ex2", seed=42, T=500)
+df, gt = data["df"], data["ground_truth"]
+d, var_names, max_lag = df.shape[1], list(df.columns), gt.shape[2] - 1
+
+
+def run_ex2(knowledge=None):
+    "CDNOTS+ on ex2: the result, its oriented graph, its marks and its scores."
+    res = run_cdnots_plus(
+        df=df, indep_test=ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        num_lags=max_lag, include_C=False, alpha=0.05, lag_verify=True,
+        verbose=False, show_progress=False, knowledge=knowledge,
+    )
+    g = res.cg_tig[:d, :d, :]  # oriented edges: what F1 and SHD score
+    marks = res.to_marks()[:d, :d, :]  # full graph, incl. o-o: what the plots draw
+    return res, g, marks, evaluate_graph(g, gt)
+
+
+def scores(m):
+    return (f"F1={m['F1']:.3f}, Precision={m['Precision']:.3f}, "
+            f"TPR={m['TPR']:.3f}, SHD={m['SHD']}")
+
+
+def edge_list(mask):
+    return [f"{var_names[c]} -> {var_names[e]} at lag {l}" for c, e, l in np.argwhere(mask)]
+
+
+res_base, g, mk_g, m = run_ex2()
 fps = np.argwhere((g == 1) & (gt == 0))
 fns = np.argwhere((g == 0) & (gt == 1))
-print(f"\nFalse positives ({len(fps)}):")
+print("Baseline:", scores(m))
+print("False positives:", edge_list((g == 1) & (gt == 0)))
+print("False negatives:", edge_list((g == 0) & (gt == 1)))
+print("Unoriented (o-o, not scored):",
+      [f"{var_names[a]} o-o {var_names[b]} at lag {l}"
+       for a, b, l in np.argwhere(mk_g == "o-o") if l > 0 or a < b])
+
+# %% [markdown]
+# ### Example 1: forbid exact edges
+#
+# We forbid the three false positives of the baseline, each at its observed lag.
+
+# %%
+kn_forb = CausalKnowledge()
 for c, e, l in fps:
-    print(f"  {var_names[c]} -> {var_names[e]} at lag {l}")
-print(f"\nFalse negatives ({len(fns)}):")
+    kn_forb.forbid_edge(var_names[c], var_names[e], lags=int(l))
+print(kn_forb)
+
+_, g2, mk_g2, m2 = run_ex2(kn_forb)
+print("Forbidden:", scores(m2))
+
+# %% [markdown]
+# ### Example 2: require an exact edge
+#
+# The baseline misses X2(t-1) → X5(t). We require that edge at lag 1.
+
+# %%
+kn_req = CausalKnowledge()
 for c, e, l in fns:
-    print(f"  {var_names[c]} -> {var_names[e]} at lag {l}")
+    kn_req.require_edge(var_names[c], var_names[e], lags=int(l))
+print(kn_req)
+
+_, g3, mk_g3, m3 = run_ex2(kn_req)
+print("Required:", scores(m3))
 
 # %% [markdown]
-# ## Example 1: Forbidden Edges (Blacklist)
+# ### Example 3: combine forbidden and required edges
 #
-# Suppose domain knowledge tells us that a specific discovered edge is
-# impossible. We can forbid it and re-run discovery.
+# One `CausalKnowledge` object can hold both kinds. This run forbids the three
+# baseline false positives and requires the missed X2(t-1) → X5(t).
 
 # %%
-# Forbid all false positives identified above
-forbidden_edges = [(var_names[c], var_names[e], int(l), 0) for c, e, l in fps]
-# A lag-0 forbid is one-sided, so also forbid the reverse to remove the adjacency
-forbidden_edges += [(var_names[e], var_names[c], 0, 0) for c, e, l in fps if l == 0]
-print("Forbidding:", forbidden_edges)
+kn_both = CausalKnowledge()
+for c, e, l in fps:
+    kn_both.forbid_edge(var_names[c], var_names[e], lags=int(l))
+for c, e, l in fns:
+    kn_both.require_edge(var_names[c], var_names[e], lags=int(l))
 
-bk = _res.make_background_knowledge(
-    forbidden=forbidden_edges,
-)
-
-ci_test2 = ParCorrGPU(np.zeros((2, 2)), device="cpu")
-_res = run_cdnots_plus(
-    df=df, indep_test=ci_test2, num_lags=max_lag,
-    include_C=False, alpha=0.05, lag_verify=True,
-    verbose=False, show_progress=False,
-    background_knowledge=bk,
-)
-g2 = _res.cg_tig[:d, :d, :]
-m2 = evaluate_graph(g2, gt)
-print(f"With forbidden edges: F1={m2['F1']:.3f}, Precision={m2['Precision']:.3f}, TPR={m2['TPR']:.3f}, SHD={m2['SHD']}")
-print(f"Improvement: F1 {m['F1']:.3f} -> {m2['F1']:.3f}")
+res_both, g4, mk_g4, m4 = run_ex2(kn_both)
+print("Combined:", scores(m4))
 
 # %% [markdown]
-# ## Example 2: Required Edges (Whitelist)
+# #### One remaining false positive
 #
-# Required edges prevent the algorithm from removing them during skeleton
-# discovery, even if the CI test finds them independent. This is useful when
-# you know a causal link exists from domain knowledge but the statistical test
-# lacks power to detect it.
+# The combined run still reports X1(t-3) → X5(t). The cell below tests X1(t-3)
+# against X5 by partial correlation with two conditioning sets: the true parents of
+# X5 (p=0.034), and the true parents plus X5(t-2), the self-lag that the knowledge
+# forbids (p=0.059). The edge is borderline at `alpha=0.05`. This is not a trace of
+# the full CDNOTS+ search.
 
 # %%
-# Require all false negatives (edges the algorithm missed but are in ground truth)
-required_edges = [(var_names[c], var_names[e], int(l), 0) for c, e, l in fns]
-print("Requiring:", required_edges)
+from scipy import stats
 
-bk3 = _res.make_background_knowledge(
-    required=required_edges,
-)
+print("False positives in Combined:", edge_list((g4 == 1) & (gt == 0)))
 
-ci_test3 = ParCorrGPU(np.zeros((2, 2)), device="cpu")
-_res = run_cdnots_plus(
-    df=df, indep_test=ci_test3, num_lags=max_lag,
-    include_C=False, alpha=0.05, lag_verify=True,
-    verbose=False, show_progress=False,
-    background_knowledge=bk3,
-)
-g3 = _res.cg_tig[:d, :d, :]
-m3 = evaluate_graph(g3, gt)
-print(f"With required edges: F1={m3['F1']:.3f}, Precision={m3['Precision']:.3f}, TPR={m3['TPR']:.3f}, SHD={m3['SHD']}")
-print(f"Improvement: F1 {m['F1']:.3f} -> {m3['F1']:.3f}")
+vals, T_ = df.to_numpy(), len(df)
+col = {n: i for i, n in enumerate(var_names)}
+
+
+def lagged(name, lag):
+    return vals[max_lag - lag:T_ - lag, col[name]]
+
+
+def partial_p(x, y, cond):
+    Z = np.column_stack([np.ones(len(y))] + [lagged(n, l) for n, l in cond])
+    rx = x - Z @ np.linalg.lstsq(Z, x, rcond=None)[0]
+    ry = y - Z @ np.linalg.lstsq(Z, y, rcond=None)[0]
+    return stats.pearsonr(rx, ry)[1]
+
+
+x1_3, x5 = lagged("X1", 3), lagged("X5", 0)
+true_parents = [("X5", 1), ("X4", 2), ("X2", 1)]
+print(f"X1(t-3) vs X5 | true parents of X5:          p = {partial_p(x1_3, x5, true_parents):.3f}")
+print(f"X1(t-3) vs X5 | true parents + X5(t-2):      p = "
+      f"{partial_p(x1_3, x5, true_parents + [('X5', 2)]):.3f}")
 
 # %% [markdown]
-# ## Example 3: Combined — Forbid + Require
+# ### Comparison
 #
-# In practice, you might know both: certain edges are impossible *and* certain
-# edges must exist. Both can be combined in a single call.
+# The four panels share node positions. Each result is drawn against the true graph:
+# green arrow = true positive, orange arrow = false positive, red dashed = false
+# negative (missed). A line without an arrowhead is an unoriented adjacency (o-o),
+# here X2 o-o X5 at lag 0; it is drawn but not scored. Numbers on the edges are lags;
+# on some labels, ✓ marks a true lag and ✗ a false one.
+#
+# A constrained run can change edges beyond those named in the knowledge, because
+# discovery is rerun with a different set of candidate edges; X1(t-3) → X5 in the
+# combined run is one such change.
 
 # %%
-bk4 = _res.make_background_knowledge(
-    forbidden=forbidden_edges,
-    required=required_edges,
-)
-
-ci_test4 = ParCorrGPU(np.zeros((2, 2)), device="cpu")
-_res = run_cdnots_plus(
-    df=df, indep_test=ci_test4, num_lags=max_lag,
-    include_C=False, alpha=0.05, lag_verify=True,
-    verbose=False, show_progress=False,
-    background_knowledge=bk4,
-)
-g4 = _res.cg_tig[:d, :d, :]
-m4 = evaluate_graph(g4, gt)
-print(f"Combined (forbid + require): F1={m4['F1']:.3f}, Precision={m4['Precision']:.3f}, TPR={m4['TPR']:.3f}, SHD={m4['SHD']}")
-print(f"Improvement: F1 {m['F1']:.3f} -> {m4['F1']:.3f}")
-
-# %% [markdown]
-# ## Visual Comparison
-#
-# Network graphs showing TP (green), FP (orange), and FN (red dashed) edges for each scenario.
-
-# %%
-fig, axes = plt.subplots(1, 4, figsize=(20, 5))
-
-scenarios = [
-    (g,  f"Baseline (F1={m['F1']:.3f})"),
-    (g2, f"Forbidden (F1={m2['F1']:.3f})"),
-    (g3, f"Required (F1={m3['F1']:.3f})"),
-    (g4, f"Combined (F1={m4['F1']:.3f})"),
+PLOT = dict(var_names=var_names, show_self_loops=True, undirected="adjacency",
+            conflict="adjacency", node_label_size=11, node_size=0.2,
+            arrow_linewidth=2.5, curved_radius=0.35, label_fontsize=9.5,
+            show_legend=False)
+LEGEND = [
+    mpatches.Patch(color="green", label="True positive"),
+    mpatches.Patch(color="orange", label="False positive (directed)"),
+    mlines.Line2D([], [], color="red", linestyle="dashed", linewidth=2,
+                  label="False negative"),
+    mlines.Line2D([], [], color="orange", linewidth=3,
+                  label="Unoriented adjacency (o-o; not scored)"),
 ]
 
-for ax, (g_est, title) in zip(axes, scenarios):
-    compare_graphs(
-        gt, g_est,
-        var_names=var_names,
-        fig_ax=(fig, ax),
-        node_pos=baseline_pos,
-        title=title,
-        show_legend=False,
-        return_pos=True,
+
+def panel(ax, marks, name, m, pos=None, truth=None):
+    "Draw one result against the true graph; return the node positions used."
+    _, _, pos = compare_graphs(
+        gt if truth is None else truth, marks, fig_ax=(ax.figure, ax),
+        node_pos=pos, node_layout="auto", return_pos=True,
+        title=f"{name}\nF1 {m['F1']:.3f} · SHD {m['SHD']}", **PLOT,
     )
+    return pos
 
-import matplotlib.patches as mpatches
-import matplotlib.lines as mlines
-legend_handles = [
-    mpatches.Patch(color="green", label="True Positive"),
-    mpatches.Patch(color="orange", label="False Positive"),
-    mlines.Line2D([], [], color="red", linestyle="dashed", linewidth=2, label="False Negative"),
-]
-fig.legend(handles=legend_handles, loc="lower center", ncol=3, fontsize=11,
-           bbox_to_anchor=(0.5, -0.04))
-plt.tight_layout()
-plt.subplots_adjust(bottom=0.08)
+
+def add_legend(fig, bottom):
+    fig.legend(handles=LEGEND, loc="lower center", ncol=4, fontsize=9.5,
+               frameon=False)
+    fig.tight_layout(rect=(0, bottom, 1, 1))
+
+
+# %%
+fig, axes = plt.subplots(2, 2, figsize=(10, 9))
+baseline_pos = panel(axes[0, 0], mk_g, "Baseline", m)
+panel(axes[0, 1], mk_g2, "Forbidden", m2, pos=baseline_pos)
+panel(axes[1, 0], mk_g3, "Required", m3, pos=baseline_pos)
+panel(axes[1, 1], mk_g4, "Combined", m4, pos=baseline_pos)
+add_legend(fig, bottom=0.04)
 plt.show()
 
 # %% [markdown]
-# > **Note on cascades (edge constraints):** `forbidden_edge` and `required_edge` change the skeleton, which changes the CI conditioning sets for all remaining edges. The final graph can therefore change beyond just the specified edge. This cascade applies to **edge-level constraints only** — path constraints (`required_ancestor`, `forbidden_ancestor`) are enforced post-orientation after all CI tests have completed.
+# ---
+# ## Part 2. Auditing a result with `check_knowledge`
+#
+# `result.check_knowledge(kn)` compares a finished result with a `CausalKnowledge`
+# object. It works for every constraint kind, whether or not the algorithm enforced
+# it, and it does not modify the result. Each constraint gets one status:
+#
+# | Status | Meaning |
+# |---|---|
+# | satisfied | the searched graph agrees with the constraint |
+# | violated | the graph contradicts the constraint |
+# | unresolved | the graph cannot decide it, e.g. the adjacency is o-o or only some of its lags were searched |
+# | not_evaluated | none of its cells was searched |
+#
+# `check.ok` is True only when every constraint is satisfied. `check.no_violations` is
+# True when none is violated, even if some are unresolved or not evaluated.
+#
+# ### Example 4: audit the knowledge given, then claims not given
+#
+# First, the combined result of Example 3 against the knowledge it was fitted with.
+
+# %%
+check_given = res_both.check_knowledge(kn_both)
+print(check_given.summary())
+
+# %% [markdown]
+# All four constraints are satisfied, as expected: the run enforced them.
+#
+# The audit is more useful for claims the run was not given. Below are four claims
+# about ex2. The first is wrong: X0 does drive X1 in the true graph.
+
+# %%
+claims = (
+    CausalKnowledge()
+    .forbid_edge("X0", "X1")             # "X0 never drives X1" (wrong)
+    .forbid_edge("X5", "X2", lags=0)     # "X5 does not act on X2 at the same time"
+    .exogenous("X0")                     # "nothing drives X0"
+    .require_ancestor("X0", "X5")        # "X0 reaches X5 through some path"
+)
+check = res_both.check_knowledge(claims)
+print(check.summary())
+print("ok:", check.ok, "| no_violations:", check.no_violations)
+print("True X0 -> X1 lags:", np.flatnonzero(gt[0, 1]).tolist())
+
+# %% [markdown]
+# The audit reports agreement or disagreement between a graph and a claim; it does
+# not decide which one is right. Here `forbid_edge("X0", "X1")` is violated at lag 2,
+# and the claim is the wrong part. `forbid_edge("X5", "X2", lags=0)` is unresolved,
+# because X2 and X5 are an unoriented adjacency (o-o) at lag 0, so the result allows
+# both directions. `exogenous("X0")` and `require_ancestor("X0", "X5")` are satisfied.
+#
+# With only unresolved entries, `no_violations` is True while `ok` stays False:
+
+# %%
+only_lag0 = res_both.check_knowledge(CausalKnowledge().forbid_edge("X5", "X2", lags=0))
+print("ok:", only_lag0.ok, "| no_violations:", only_lag0.no_violations)
 
 # %% [markdown]
 # ---
-# ## Part 2: Ancestral Constraints with `AncestralKnowledge`
+# ## Part 3. Lag ranges
 #
-# The `AncestralKnowledge` class is a unified interface for all knowledge types.
-# Edge constraints (Part 1) are a special case — path of length 1.
+# Use a lag range when the direction is known but the lag is not:
 #
 # ```python
-# ak = AncestralKnowledge()
-# ak.add_forbidden_edge("X0", "X4", cause_lag=1)      # removes X0(t-1)→X4 from skeleton
-# ak.add_required_edge("X2", "X5", cause_lag=1)        # keeps X2(t-1)→X5 in skeleton always
-# ak.add_required_ancestor("X2", "X5")                 # ensures a directed path X2→…→X5 exists
-# ak.add_forbidden_ancestor("X4", "X0")                # removes all directed paths X4→…→X0
+# # at least one lag in 1, 2, 3, 4 (quantifier="any", the default)
+# CausalKnowledge().require_edge("X0", "X1", lags=range(1, 5))
 #
-# run_cdnots_plus(df, indep_test, ..., knowledge=ak)   # replaces background_knowledge=
+# # every lag in 1, 2, 3, 4
+# CausalKnowledge().require_edge("X0", "X1", lags=range(1, 5), quantifier="all")
 # ```
 #
-# ### How `required_ancestor(A, D)` works:
-# 1. **Already satisfied?** Check if any lag copy of A is already a directed ancestor of D — if yes, done.
-# 2. **Best lag selection**: rank lags 1..max_lag by |Pearson r| between A(t-k) and the AR(1)-residualized D (i.e. D residualized on its own lag-1 to isolate A's direct causal signal, excluding lag-0).
-# 3. **Orient existing skeleton path**: BFS from A(t-k) to D(t), excluding other lag copies of D as intermediate nodes (prevents autoregressive stepping-stone paths). Orient any undirected edges along the path.
-# 4. **Bridge**: if no skeleton path, look for a direct skeleton neighbor N of A(t-k) that already has a path to D; orient A→N.
-# 5. **Force-add**: if no bridge, add the direct edge A(t-k)→D.
+# With `"any"`, the result keeps at least one lag of the range. If the data alone do
+# not support the kept lag, it is listed in `result.knowledge_unsupported` and a
+# warning is raised (Example 6).
 #
-# ### How `forbidden_ancestor(A, D)` works:
-# 1. **Pass 1** (direct + lag-shifted copies): remove A(t-k)→D for all k, plus all lag-shifted copies A(t-k-1)→D(t-1), A(t-k-2)→D(t-2), …
-# 2. **Pass 2** (multi-hop): if a path A→…→Y→D still exists through other variables after Pass 1 + Meek, remove the last-hop Y→D edge.
-# 3. **Proactive Meek guard**: during all Meek passes, any orientation that would recreate a forbidden path is blocked.
-#
-# > **Warning:** `forbidden_ancestor` is stronger than `forbidden_edge`. If A→X→D is a genuine causal path in the true graph, enforcing `forbidden_ancestor(A, D)` will remove X→D (a true positive). Use `add_forbidden_edge` when you only want to forbid the direct connection.
+# Part 3 uses a small simulated dataset instead of `ex2`: a 5-variable linear VAR
+# (`simulate_weak`, below) with a weak X0 → X1 effect at lag 3 (coefficient 0.18,
+# T=250), next to clearly detectable edges X1 → X2 and X3 → X4. We compare no prior, the `"any"`
+# prior, the `"all"` prior and a wrong prior (`X3 → X1`, which does not exist) on
+# CEDAR, CDNOTS+, PCMCI+ and LGES.
+
+# %%
+from causalts import run_pcmciplus
+from causalts.lges import lges_discovery
+
+LR_NAMES = ["X0", "X1", "X2", "X3", "X4"]
+LR_LAG = 4
+
+
+def simulate_weak(seed, T=250, coef=0.18):
+    rng = np.random.default_rng(seed)
+    x = np.zeros((T + 50, 5))
+    e = rng.standard_normal((T + 50, 5))
+    for t in range(4, T + 50):
+        x[t, 0] = 0.5 * x[t - 1, 0] + e[t, 0]
+        x[t, 1] = 0.4 * x[t - 1, 1] + coef * x[t - 3, 0] + e[t, 1]  # weak, lag 3
+        x[t, 2] = 0.4 * x[t - 1, 2] + 0.5 * x[t - 1, 1] + e[t, 2]
+        x[t, 3] = 0.5 * x[t - 1, 3] + e[t, 3]
+        x[t, 4] = 0.3 * x[t - 1, 4] + 0.4 * x[t - 2, 3] + e[t, 4]
+    return pd.DataFrame(x[50:], columns=LR_NAMES)
+
+
+def _ci():
+    return ParCorrGPU(np.zeros((2, 2)), device="cpu")
+
+
+LR_ALGS = {
+    "CEDAR": lambda df, k: run_cedar(df, _ci(), LR_LAG, knowledge=k),
+    "CDNOTS+": lambda df, k: run_cdnots_plus(
+        df, _ci(), num_lags=LR_LAG, include_C=False, knowledge=k, show_progress=False
+    ),
+    "PCMCI+": lambda df, k: run_pcmciplus(df, LR_LAG, knowledge=k),
+    "LGES": lambda df, k: lges_discovery(df, LR_LAG, knowledge=k),
+}
+LR_ARMS = {
+    "no prior": lambda: None,
+    "any lag 1-4": lambda: CausalKnowledge().require_edge("X0", "X1", lags=range(1, 5)),
+    "all lags 1-4": lambda: CausalKnowledge().require_edge(
+        "X0", "X1", lags=range(1, 5), quantifier="all"
+    ),
+    "wrong X3->X1": lambda: CausalKnowledge().require_edge("X3", "X1", lags=range(1, 5)),
+}
+
+
+def lr_run(alg, df, arm):
+    # Run one algorithm with one prior. Returns its (5, 5, lag+1) graph and whether
+    # it warned that a kept required lag is not supported by the data (Example 6).
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = LR_ALGS[alg](df, LR_ARMS[arm]())
+    flagged = False
+    for w in caught:
+        if str(w.message).startswith("Required edge"):
+            flagged = True
+        else:  # pass any other warning through
+            warnings.warn(w.message, w.category)
+    G = out[0] if isinstance(out, tuple) else out.cg_tig
+    return np.asarray(G)[:5, :5], flagged
+
+
+def lags_of(G, c, e):
+    return ", ".join(str(l) for l in np.flatnonzero(G[c, e])) or "-"
+
+
+df_lr = simulate_weak(seed=0)
+rows = []
+for alg in LR_ALGS:
+    for arm in LR_ARMS:
+        G, _ = lr_run(alg, df_lr, arm)
+        rows.append({"algorithm": alg, "prior": arm,
+                     "X0->X1": lags_of(G, 0, 1), "X3->X1": lags_of(G, 3, 1)})
+tab = pd.DataFrame(rows).set_index(["algorithm", "prior"])
+seed0 = tab["X0->X1"].unstack("prior").reindex(list(LR_ALGS))
+seed0 = seed0[["no prior", "any lag 1-4", "all lags 1-4"]]
+seed0.columns = pd.MultiIndex.from_product([["X0->X1 lags (true lag 3)"], seed0.columns])
+wrong_arm = tab.xs("wrong X3->X1", level="prior")
+seed0[("wrong prior X3->X1", "X3->X1 lags")] = wrong_arm["X3->X1"]
+seed0[("wrong prior X3->X1", "X0->X1 lags")] = wrong_arm["X0->X1"]
+seed0
 
 # %% [markdown]
-# ## Example 4: Required Ancestor (Path Constraint)
+# ### Example 5: one dataset (seed 0)
 #
-# The baseline missed `X2 → X5` at lag 1 (false negative). With
-# `required_ancestor("X2", "X5")` we express: *X2 must causally reach X5
-# somewhere in the graph* — without specifying the exact lag or whether
-# the connection is direct or indirect.
+# The table lists the lags at which each algorithm reports X0 → X1 (true lag 3) and,
+# for the wrong prior, the lags of X3 → X1. Without knowledge, CEDAR, CDNOTS+ and
+# PCMCI+ miss the weak edge; with the `"any"` prior they report it at lag 3 only. The
+# `"all"` prior keeps all four lags, three of them false. LGES finds lag 3 without
+# knowledge but picks lag 4 with the `"any"` prior. The wrong prior adds X3 → X1 at
+# lag 4 in all four algorithms.
 #
-# The AR(1)-residualized |Pearson r| selects the best lag: X5 is residualized
-# on X5(t-1) via OLS to remove its own autoregressive component, then X2's lags
-# are ranked by correlation with the residuals. This isolates X2's direct causal
-# signal and avoids confounding from X5's own dynamics.
-#
-# Since the skeleton does not contain X2(t-1)→X5 (it was pruned by CI tests),
-# no skeleton path or bridge exists — the algorithm falls back to force-adding
-# the edge at the best AR-residualized lag.
-#
-# The output below shows which lag was chosen. When it differs from the true
-# lag, the forced edge is a false positive and F1 drops even though the
-# constraint itself is satisfied.
+# The next cell repeats this over 10 seeds. "flagged" is the share of runs that warn
+# that a kept required lag is not supported by the data.
 
 # %%
-ak_anc = AncestralKnowledge()
-ak_anc.add_required_ancestor("X2", "X5")
-print("Constraint:", ak_anc)
+rows = []
+for seed in range(10):
+    df_s = simulate_weak(seed)
+    for alg in LR_ALGS:
+        for arm in LR_ARMS:
+            G, flagged = lr_run(alg, df_s, arm)
+            lags = np.flatnonzero(G[0, 1]).tolist()
+            rows.append({"algorithm": alg, "prior": arm, "only lag 3": lags == [3],
+                         "lags kept": len(lags), "X3->X1 kept": bool(G[3, 1].any()),
+                         "flagged": flagged})
+rate = pd.DataFrame(rows).groupby(["algorithm", "prior"], sort=False).mean()
 
-ci_anc = ParCorrGPU(np.zeros((2, 2)), device="cpu")
-res_anc = run_cdnots_plus(
-    df=df, indep_test=ci_anc, num_lags=max_lag,
-    include_C=False, alpha=0.05, lag_verify=True,
-    verbose=False, show_progress=False,
-    knowledge=ak_anc,
-)
-g_anc = res_anc.cg_tig[:d, :d, :]
-m_anc = evaluate_graph(g_anc, gt)
-print(f"Required ancestor X2→X5: F1={m_anc['F1']:.3f}, "
-      f"Precision={m_anc['Precision']:.3f}, TPR={m_anc['TPR']:.3f}, SHD={m_anc['SHD']}")
-print(f"Change: F1 {m['F1']:.3f} -> {m_anc['F1']:.3f}")
 
-# Check if X2 is now an ancestor of X5 in the result
-x2, x5 = var_names.index("X2"), var_names.index("X5")
-x2_reaches_x5 = any(g_anc[x2, x5, :] == 1) or any(
-    g_anc[x2, k, :].any() and g_anc[k, x5, :].any() for k in range(d)
-)
-print(f"X2 is ancestor of X5 in result: {x2_reaches_x5}")
+def arm(name, column):
+    return rate.xs(name, level="prior")[column]
+
+
+pd.DataFrame({
+    "only lag 3: no prior": arm("no prior", "only lag 3"),
+    "only lag 3: any": arm("any lag 1-4", "only lag 3"),
+    "only lag 3: all": arm("all lags 1-4", "only lag 3"),
+    "lags kept: any": arm("any lag 1-4", "lags kept"),
+    "lags kept: all": arm("all lags 1-4", "lags kept"),
+    "flagged: any": arm("any lag 1-4", "flagged"),
+    "wrong prior: X3->X1 kept": arm("wrong X3->X1", "X3->X1 kept"),
+    "wrong prior: flagged": arm("wrong X3->X1", "flagged"),
+}).round(2)
+
+# %% [markdown]
+# Over 10 seeds, the share of runs that report X0 → X1 at exactly lag 3 rises from 0.4
+# without knowledge to 0.9 (CEDAR) or 0.8 (CDNOTS+, PCMCI+) with the `"any"` prior; for
+# LGES it falls from 0.7 to 0.6. The `"any"` prior keeps about one lag, `"all"` always
+# keeps four. The wrong prior X3 → X1 is kept and flagged in every run. The correct
+# `"any"` prior is flagged in 6 of 10 runs (4 of 10 for LGES).
+#
+# ### Example 6: a wrong prior
+#
+# `result.knowledge_unsupported` lists each required edge whose kept lag the data alone
+# do not support. Below, one CDNOTS+ run with both the wrong prior (X3 → X1) and the
+# right one (X0 → X1), on the same generator at T=300 and at T=500.
 
 # %%
-import matplotlib.pyplot as plt
-from causalts.plotting.compare import compare_graphs
+kn_priors = (CausalKnowledge()
+             .require_edge("X3", "X1", lags=range(1, 5))   # wrong
+             .require_edge("X0", "X1", lags=range(1, 5)))  # right
+runs = {}
+for T in (300, 500):
+    df_T = simulate_weak(seed=0, T=T)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res_T = run_cdnots_plus(df_T, _ci(), num_lags=LR_LAG, include_C=False,
+                                knowledge=kn_priors, show_progress=False)
+    for w in caught:  # pass any warning other than the expected one through
+        if not str(w.message).startswith("Required edge"):
+            warnings.warn(w.message, w.category)
+    runs[T] = (res_T, df_T)
+    flagged = {(r["cause"], r["effect"]) for r in res_T.knowledge_unsupported}
+    for pair, label in [(("X0", "X1"), "right"), (("X3", "X1"), "wrong")]:
+        lags = np.flatnonzero(
+            res_T.cg_tig[LR_NAMES.index(pair[0]), LR_NAMES.index(pair[1])]).tolist()
+        print(f"T={T}, {label} prior {pair[0]} -> {pair[1]}: kept at lag {lags}, "
+              f"{'listed' if pair in flagged else 'not listed'} in knowledge_unsupported")
 
-fig, axes = plt.subplots(1, 2, figsize=(10, 5))
-_, _, pos_anc = compare_graphs(
-    gt, g, var_names=var_names, fig_ax=(fig, axes[0]),
-    title=f"Baseline CDNOTS+ (F1={m['F1']:.3f})",
-    node_layout="sfdp", node_label_size=11, node_size=0.2,
-    arrow_linewidth=3, legend_loc="lower left", return_pos=True,
-)
-compare_graphs(
-    gt, g_anc, var_names=var_names, fig_ax=(fig, axes[1]),
-    title=f"required_ancestor(X2→X5) (F1={m_anc['F1']:.3f})",
-    node_pos=pos_anc, node_label_size=11, node_size=0.2,
-    arrow_linewidth=3, show_legend=False,
-)
+# %% [markdown]
+# #### The same check with the lead-lag profile
+#
+# `causalts.experimental.leadlag.lead_lag_profile` (experimental) asks, for each edge in a
+# result, at which lag the cause best *predicts* the effect over sliding windows. A
+# supported edge shows a clear lag; a forced one shows none. On a short record, pass a
+# longer `window` than the default (here 150 steps).
 
-import matplotlib.patches as mpatches, matplotlib.lines as mlines
-fig.legend(handles=[
-    mpatches.Patch(color="green",  label="True Positive"),
-    mpatches.Patch(color="orange", label="False Positive"),
-    mlines.Line2D([], [], color="red", linestyle="dashed", linewidth=2, label="False Negative"),
-], loc="lower center", ncol=3, fontsize=10, bbox_to_anchor=(0.5, -0.04))
-plt.suptitle("required_ancestor: before vs. after", fontsize=12, y=1.01)
+# %%
+from causalts.experimental.leadlag import lead_lag_profile
+
+show = [("X0", "X1", "right prior"), ("X3", "X1", "wrong prior"), ("X1", "X2", "found edge")]
+rows, profs = [], {}
+for T, (res_T, df_T) in runs.items():
+    profs[T] = lead_lag_profile(res_T, df_T, window=150)
+    tab = profs[T].table.set_index(["cause", "effect"])
+    for c, e, label in show:
+        r = tab.loc[(c, e)]
+        rows.append({"T": T, "edge": f"{c} -> {e} ({label})",
+                     "best lag": int(r["best_predictive_lag"]),
+                     "lag score": round(float(r["lag_score"]), 3),
+                     "identified": round(float(r["identified_share"]), 2)})
+print(pd.DataFrame(rows).to_string(index=False))
+
+fig, axes = plt.subplots(2, 2, figsize=(11, 4.6), sharey=True)
+for j, T in enumerate(runs):
+    for i, (c, e, label) in enumerate(show[:2]):
+        profs[T].plot_surface(c, e, ax=axes[i, j])
+        axes[i, j].set_title(f"T={T}: {c} -> {e} ({label})")
 plt.tight_layout()
-plt.subplots_adjust(bottom=0.12)
 plt.show()
 
-# Which X2 -> X5 edges did the constraint add, and are they real?
-added = [l for l in range(g.shape[2]) if g_anc[x2, x5, l] and not g[x2, x5, l]]
-for l in added:
-    status = "true positive" if gt[x2, x5, l] else "false positive"
-    print(f"Added X2 -> X5 at lag {l}: {status}")
-true_lags = [l for l in range(gt.shape[2]) if gt[x2, x5, l]]
-print(f"True X2 -> X5 lag(s): {true_lags}")
-other_changes = int(((g_anc != g).sum()) - len(added))
-print(f"Other edges that changed: {other_changes}")
 
 # %% [markdown]
-# ## Example 5: Forbidden Ancestor (Path Constraint)
+# **Reading the surfaces.** The shading shows which lag wins locally among the
+# candidates (a relative weight that saturates), not how strong the evidence is, so a
+# short, weak stretch can still look dark. The orange line marks where the profile
+# commits to a lag. The strength is in the table: `lag score` at or below 0 means no
+# predictive support, and `identified` is the share of time with a committed lag. The
+# dark patch at lag 4 in the T=300 right-prior panel has lag score -0.008 and is never
+# committed (identified 0.00).
 #
-# The baseline has false-positive edges. With `forbidden_ancestor(A, D)` we
-# express: *no directed path from A to D may exist in the final graph*. We add
-# one constraint per cross-variable false positive. A self-lag false positive
-# (a variable driving itself at the wrong lag) cannot be written as an
-# ancestral constraint between two variables, so it is left out here; use
-# `add_forbidden_edge` for that case.
-#
-# **Enforcement (two-pass + proactive):**
-#
-# **Pass 1 — direct + propagated copies:**
-# Remove A(t-k)→D for all lag copies k AND all lag-shifted copies
-# (A(t-k-1)→D(t-1), A(t-k-2)→D(t-2), …). CDNOTS propagates edges across lags
-# when it orients them; this pass removes the direct FP and all its copies
-# together, preventing autoregressive chains from re-creating indirect paths.
-#
-# **Pass 2 — genuine multi-hop paths:**
-# After Pass 1 + Meek, if a path A→…→Y→D still exists through *other* variables,
-# remove the last-hop Y→D edge.
-#
-# **Proactive Meek guard:**
-# During all Meek orientation passes, any edge orientation that would complete a
-# forbidden path A→…→D is blocked before being applied.
-#
-# > **Note:** `forbidden_ancestor` is stronger than `forbidden_edge`.  
-# > Use `forbidden_edge(A, D, ...)` to forbid only the direct connection.  
-# > Use `forbidden_ancestor(A, D)` only when you are certain no path from A to D
-# > exists in the true causal graph — otherwise it may remove true-positive edges
-# > that form indirect A→X→D paths.
-
-# %%
-# A forbidden ancestor needs two different variables: a self-lag FP such as
-# X5(t-2) -> X5 cannot be expressed this way (use add_forbidden_edge for it).
-forb_pairs = sorted({(var_names[c], var_names[e]) for c, e, l in fps if c != e})
-ak_forb = AncestralKnowledge()
-for cause, effect in forb_pairs:
-    ak_forb.add_forbidden_ancestor(cause, effect)
-print("Constraints:", ak_forb)
-
-ci_forb = ParCorrGPU(np.zeros((2, 2)), device="cpu")
-res_forb = run_cdnots_plus(
-    df=df, indep_test=ci_forb, num_lags=max_lag,
-    include_C=False, alpha=0.05, lag_verify=True,
-    verbose=False, show_progress=False,
-    knowledge=ak_forb,
-)
-g_forb = res_forb.cg_tig[:d, :d, :]
-m_forb = evaluate_graph(g_forb, gt)
-print(f"Forbidden ancestors (baseline FPs): F1={m_forb['F1']:.3f}, "
-      f"Precision={m_forb['Precision']:.3f}, TPR={m_forb['TPR']:.3f}, SHD={m_forb['SHD']}")
-print(f"Change: F1 {m['F1']:.3f} -> {m_forb['F1']:.3f}")
-print()
-print("Each FP edge and all its lag-shifted copies are removed (Pass 1).")
-print("If removing those edges leaves a multi-hop path A->X->D still intact,")
-print("the last-hop X->D edge is removed in Pass 2.")
-print("This can lower F1 if X->D is a true-positive edge shared by another genuine path.")
-print("Use add_forbidden_edge() to remove only the direct connection without affecting other paths.")
-compare_graphs(
-    gt, g_forb, var_names=var_names,
-    title=f"forbidden_ancestors={forb_pairs}",
-    node_pos=pos_anc, node_label_size=11, node_size=0.2,
-    arrow_linewidth=3, show_legend=False,
-);
+# At T=300 both priors are listed in `knowledge_unsupported`, and the lead-lag profile
+# finds no lag for either. At T=500 only the wrong prior is listed, and the right one gets
+# lag 3 with positive support while the wrong one still gets none. On this dataset (seed 0),
+# more data lets both tools tell the two priors apart; over seeds this varies (see the
+# 10-seed rates above). `knowledge_unsupported` is a fit diagnostic, not a
+# truth test: at T=300 the correct prior is listed because the data alone would not keep
+# the edge yet.
 
 # %% [markdown]
 # ---
-# ## Part 3 — CEDAR: Background Knowledge
+# ## Part 4. Tiers, exogenous and sink variables
 #
-# CEDAR supports edge-level constraints via its native `forbidden=` / `required=`
-# parameters (3-tuples `(cause, effect, lag)`) **or** via the unified `knowledge=`
-# parameter.
+# These shorthands create groups of forbidden edges:
 #
-# **Edge constraints** (`forbidden_edge` / `required_edge`) are enforced during
-# CEDAR's Cond1/Cond2 CI testing — forbidden candidates are skipped, required
-# candidates bypass the independence test.
+# | API | Constraint |
+# |---|---|
+# | `exogenous("X0")` | no other variable causes X0 |
+# | `sink("X5")` | X5 causes no other variable |
+# | `tiers([[A], [B, C], [D]])` | no variable in a later tier causes one in an earlier tier |
 #
-# **Path constraints** (`required_ancestor` / `forbidden_ancestor`) are **not
-# enforced in CEDAR**. When `knowledge=` is passed to `run_cedar`, only the edge
-# constraints (`_forbidden_edges`, `_required_edges`) are extracted and applied;
-# ancestral path constraints are silently ignored. Use CDNOTS family if path-level
-# enforcement is needed.
+# List tiers from upstream to downstream. Edges from earlier to later tiers stay
+# optional, edges within one tier stay allowed, and variables left out of every tier
+# are not constrained. Self-lags stay allowed.
 #
-# ### Example 6: CEDAR with forbidden and required edges
+# ### Example 7: tiers on ex2
+#
+# In ex2, X0 drives the system and X5 drives nothing, so we use
+# `tiers([["X0"], ["X1", "X2", "X3", "X4"], ["X5"]])`. With a one-variable first and
+# last tier, this equals `exogenous("X0")` + `sink("X5")`; the cell checks that and
+# the explicit `forbid_edge` version.
 
 # %%
-# --- CEDAR baseline ---
-ci_cedar = ParCorrGPU(np.zeros((2, 2)), device="cpu")
-res_cedar = run_cedar(
-    df=df, ci_test=ci_cedar, max_lag=max_lag,
-    alpha_cond1=0.05, alpha_cond2=0.05,
-)
-g_cedar = res_cedar.cg_tig[:d, :d, :]
-m_cedar = evaluate_graph(g_cedar, gt)
-print(f"CEDAR Baseline: F1={m_cedar['F1']:.3f}, Precision={m_cedar['Precision']:.3f}, "
-      f"TPR={m_cedar['TPR']:.3f}, SHD={m_cedar['SHD']}")
+def changed_edges(old, new):
+    "Cells whose mark differs between two results (a lag-0 pair is listed once)."
+    rows = []
+    for a, b, l in np.argwhere(old != new):
+        pair = (old[a, b, l], new[a, b, l])
+        if l == 0 and "-->" not in pair and (a > b or "<--" in pair):
+            continue
+        rows.append({"edge": f"{var_names[a]} -> {var_names[b]}", "lag": int(l),
+                     "before": pair[0] or "none", "after": pair[1] or "none",
+                     "in true graph": bool(gt[a, b, l])})
+    return pd.DataFrame(rows)
 
+
+kn_tiers = CausalKnowledge().tiers([["X0"], ["X1", "X2", "X3", "X4"], ["X5"]])
+print(kn_tiers)
+res_tiers, g_tiers, mk_g_tiers, m_tiers = run_ex2(kn_tiers)
+print(f"Baseline: F1={m['F1']:.3f}, SHD={m['SHD']}")
+print(f"Tiers:    F1={m_tiers['F1']:.3f}, SHD={m_tiers['SHD']}")
+print("edges into X0 from other variables:", int(g_tiers[1:, 0].sum()))
+print("X0 self-lags kept at lags:", np.flatnonzero(g_tiers[0, 0]).tolist())
+
+# the same constraints, written out with forbid_edge
+explicit = CausalKnowledge()
+order = [["X0"], ["X1", "X2", "X3", "X4"], ["X5"]]
+for k, early in enumerate(order):
+    for late in order[k + 1:]:
+        for a in late:
+            for b in early:
+                explicit.forbid_edge(a, b)
+print("same graph as explicit forbid_edge:",
+      np.array_equal(run_ex2(explicit)[0].cg_tig, res_tiers.cg_tig))
+print("same graph as exogenous('X0') + sink('X5'):",
+      np.array_equal(run_ex2(CausalKnowledge().exogenous("X0").sink("X5"))[0].cg_tig,
+                     res_tiers.cg_tig))
+print("\nChanged edges vs baseline:")
+print(changed_edges(mk_g, mk_g_tiers).to_string(index=False))
+
+# %% [markdown]
+# The one change: the lag-0 adjacency X2 o-o X5 is now X2 → X5, because the tiers
+# forbid X5 → X2. The direction is right; the true edge is at lag 1, so it counts as a
+# false positive.
+
+# %% [markdown]
+# ---
+# ## Part 5. Ancestor constraints (advanced)
+#
+# An exact-edge constraint controls one direct edge. An ancestor constraint controls
+# whether any directed path exists:
+#
+# ```python
+# CausalKnowledge().require_ancestor("A", "D")
+# CausalKnowledge().forbid_ancestor("A", "D")
+# ```
+#
+# These constraints name neither a lag nor a path, so they can change several edges.
+# Only CDNOTS and CDNOTS+ accept them (see the support table). Use an exact-edge
+# constraint when the direct edge or its lag is known.
+#
+# ### Example 8: require an ancestor
+#
+# The baseline misses the true X2 → X5 edge at lag 1. `require_ancestor("X2", "X5")`
+# requires a directed path from X2 to X5, without saying at which lag or whether it is
+# direct.
+
+# %%
+kn_anc = CausalKnowledge().require_ancestor("X2", "X5")
+print(kn_anc)
+res_anc, g_anc, mk_g_anc, m_anc = run_ex2(kn_anc)
+print("Required ancestor:", scores(m_anc))
+print("check_knowledge:", res_anc.check_knowledge(kn_anc).summary().splitlines()[1].strip())
+
+# %%
+fig, axes = plt.subplots(1, 2, figsize=(9.5, 4.5))
+panel(axes[0], mk_g, "Baseline", m, pos=baseline_pos)
+panel(axes[1], mk_g_anc, "Required ancestor", m_anc, pos=baseline_pos)
+add_legend(fig, bottom=0.08)
+plt.show()
+
+print("True X2 -> X5 lags:", np.flatnonzero(gt[2, 5]).tolist())
+print(changed_edges(mk_g, mk_g_anc).to_string(index=False))
+
+# %% [markdown]
+# The constraint is met by a new X2 → X5 edge at lag 2, while the true lag-1 edge is
+# still missed. The baseline's lag-0 adjacency X2 o-o X5 is now X5 → X2: with
+# X2(t-2) → X5(t) added, and X2(t-2) and X2(t) not adjacent, Meek's rule 1 orients
+# X5(t) → X2(t). Both changes are false positives here.
+#
+# When the lag is known, `require_edge("X2", "X5", lags=1)` (Example 2) is more
+# specific.
+
+# %% [markdown]
+# ### Example 9: forbid an ancestor
+#
+# `forbid_ancestor(A, D)` forbids every directed path from A to D, not only the direct
+# edge. We apply it to the two cross-variable false positives of the baseline. The
+# self-lag false positive X5(t-2) → X5(t) cannot be written as an ancestor relation
+# between two variables, so it is left out.
+
+# %%
+forb_pairs = sorted({(var_names[c], var_names[e]) for c, e, l in fps if c != e})
+kn_forb_anc = CausalKnowledge()
+for cause, effect in forb_pairs:
+    kn_forb_anc.forbid_ancestor(cause, effect)
+print(kn_forb_anc)
+res_forb, g_forb, mk_g_forb, m_forb = run_ex2(kn_forb_anc)
+print("Forbidden ancestors:", scores(m_forb))
+print("True cross-variable edges:",
+      edge_list((gt == 1) & ~np.eye(d, dtype=bool)[:, :, None]))
+print(changed_edges(mk_g, mk_g_forb).to_string(index=False))
+
+# %% [markdown]
+# Both claims are false in the true graph: X0 reaches X4 through X3, and X3 reaches
+# X5 through X4. The run removes the two forbidden direct edges and also the true
+# edges X3(t-1) → X4 and X4(t-2) → X5. Use `forbid_edge` when only the direct edge is
+# impossible (Example 1).
+
+# %% [markdown]
+# ---
+# ## Part 6. CEDAR
+#
+# CEDAR takes the same `CausalKnowledge` through `knowledge=`: exact edges and `"any"`
+# lag ranges (Part 3), but not ancestor constraints. As in Part 1, the runs use `alpha_cond1=0.05`
+# and `alpha_cond2=0.05` (the defaults are 0.01) so the baseline has mistakes to correct.
+#
+# ### Example 10: CEDAR with forbidden and required edges
+#
+# We forbid the cross-variable false positive of the CEDAR baseline and require its
+# two missed edges. The self-lag false positives are left unchanged.
+
+# %%
+res_cedar = run_cedar(df=df, ci_test=_ci(), max_lag=max_lag,
+                      alpha_cond1=0.05, alpha_cond2=0.05)
+g_cedar = res_cedar.cg_tig[:d, :d, :]
+mk_g_cedar = res_cedar.to_marks()[:d, :d, :]
+m_cedar = evaluate_graph(g_cedar, gt)
 fps_c = np.argwhere((g_cedar == 1) & (gt == 0))
 fns_c = np.argwhere((g_cedar == 0) & (gt == 1))
-print(f"\nFalse positives ({len(fps_c)}):")
+print("CEDAR baseline:", scores(m_cedar))
+print("False positives:", edge_list((g_cedar == 1) & (gt == 0)))
+print("False negatives:", edge_list((g_cedar == 0) & (gt == 1)))
+
+# %%
+kn_cedar = CausalKnowledge()
 for c, e, l in fps_c:
-    print(f"  {var_names[c]} -> {var_names[e]} at lag {l}")
-print(f"\nFalse negatives ({len(fns_c)}):")
+    if c != e:  # CEDAR models self-lags itself and refuses a forbidden self-lag
+        kn_cedar.forbid_edge(var_names[c], var_names[e], lags=int(l))
 for c, e, l in fns_c:
-    print(f"  {var_names[c]} -> {var_names[e]} at lag {l}")
+    kn_cedar.require_edge(var_names[c], var_names[e], lags=int(l))
+print(kn_cedar)
 
-# %%
-# --- CEDAR with forbidden + required edges (Option A: native 3-tuple API) ---
-cedar_forbidden = [(var_names[c], var_names[e], int(l)) for c, e, l in fps_c]
-cedar_required  = [(var_names[c], var_names[e], int(l)) for c, e, l in fns_c]
-print("Forbidding:", cedar_forbidden)
-print("Requiring:", cedar_required)
-
-ci_cedar2 = ParCorrGPU(np.zeros((2, 2)), device="cpu")
-res_cedar2 = run_cedar(
-    df=df, ci_test=ci_cedar2, max_lag=max_lag,
-    alpha_cond1=0.05, alpha_cond2=0.05,
-    forbidden=cedar_forbidden,
-    required=cedar_required,
-)
+res_cedar2 = run_cedar(df=df, ci_test=_ci(), max_lag=max_lag,
+                       alpha_cond1=0.05, alpha_cond2=0.05, knowledge=kn_cedar)
 g_cedar2 = res_cedar2.cg_tig[:d, :d, :]
+mk_g_cedar2 = res_cedar2.to_marks()[:d, :d, :]
 m_cedar2 = evaluate_graph(g_cedar2, gt)
-print(f"\nCEDAR with BK (native API): F1={m_cedar2['F1']:.3f}, "
-      f"Precision={m_cedar2['Precision']:.3f}, TPR={m_cedar2['TPR']:.3f}, SHD={m_cedar2['SHD']}")
-print(f"Improvement: F1 {m_cedar['F1']:.3f} -> {m_cedar2['F1']:.3f}")
-
-# --- CEDAR with knowledge= (Option B: AncestralKnowledge API) ---
-ak_cedar = res_cedar.make_knowledge(
-    forbidden_edges=[(v[0], v[1], v[2], 0) for v in cedar_forbidden],
-    required_edges=[(v[0], v[1], v[2], 0) for v in cedar_required],
-)
-print("\nAncestralKnowledge:", ak_cedar)
-
-ci_cedar3 = ParCorrGPU(np.zeros((2, 2)), device="cpu")
-res_cedar3 = run_cedar(
-    df=df, ci_test=ci_cedar3, max_lag=max_lag,
-    alpha_cond1=0.05, alpha_cond2=0.05,
-    knowledge=ak_cedar,
-)
-g_cedar3 = res_cedar3.cg_tig[:d, :d, :]
-m_cedar3 = evaluate_graph(g_cedar3, gt)
-print(f"CEDAR with knowledge= API: F1={m_cedar3['F1']:.3f}, "
-      f"Precision={m_cedar3['Precision']:.3f}, TPR={m_cedar3['TPR']:.3f}, SHD={m_cedar3['SHD']}")
-print(f"Both APIs give the same graph: {np.array_equal(g_cedar2, g_cedar3)}")
+print("CEDAR with knowledge:", scores(m_cedar2))
 
 # %%
-fig, axes = plt.subplots(1, 2, figsize=(10, 5))
-_, _, pos_cedar = compare_graphs(
-    gt, g_cedar, var_names=var_names, fig_ax=(fig, axes[0]),
-    title=f"CEDAR Baseline (F1={m_cedar['F1']:.3f})",
-    node_layout="sfdp", node_label_size=11, node_size=0.2,
-    arrow_linewidth=3, legend_loc=None, return_pos=True,
-)
-compare_graphs(
-    gt, g_cedar2, var_names=var_names, fig_ax=(fig, axes[1]),
-    title=f"CEDAR with BK (F1={m_cedar2['F1']:.3f})",
-    node_pos=pos_cedar, node_label_size=11, node_size=0.2,
-    arrow_linewidth=3, show_legend=False,
-)
+# CEDAR does not enforce ancestor constraints, so it refuses them before running
+try:
+    run_cedar(df, _ci(), max_lag, knowledge=CausalKnowledge().require_ancestor("X2", "X5"))
+except NotImplementedError as err:
+    print("NotImplementedError:", err)
 
-fig.legend(handles=[
-    mpatches.Patch(color="green",  label="True Positive"),
-    mpatches.Patch(color="orange", label="False Positive"),
-    mlines.Line2D([], [], color="red", linestyle="dashed", linewidth=2, label="False Negative"),
-], loc="lower center", ncol=3, fontsize=10, bbox_to_anchor=(0.5, -0.04))
-plt.suptitle("CEDAR: before vs. after background knowledge", fontsize=12, y=1.01)
-plt.tight_layout()
-plt.subplots_adjust(bottom=0.12)
+# %%
+fig, axes = plt.subplots(1, 2, figsize=(9.5, 4.5))
+cedar_pos = panel(axes[0], mk_g_cedar, "CEDAR baseline", m_cedar)
+panel(axes[1], mk_g_cedar2, "CEDAR with knowledge", m_cedar2, pos=cedar_pos)
+add_legend(fig, bottom=0.08)
 plt.show()
 
 # %% [markdown]
-# ## Summary
+# #### Auditing a result where lag 0 was not searched
 #
-# Background knowledge lets you inject domain expertise at two levels:
+# This CEDAR run did not search lag 0. The claims of Example 4, checked against the
+# CEDAR baseline:
+
+# %%
+check_cedar = res_cedar.check_knowledge(claims)
+print(check_cedar.summary())
+
+# %% [markdown]
+# `forbid_edge("X5", "X2", lags=0)` is not_evaluated: CEDAR never looked at lag 0, so
+# the empty cell says nothing about the claim. `exogenous("X0")` covers every lag, so
+# it is unresolved: no edge into X0 at the searched lags 1–3, unknown at lag 0.
+# `check.ok` is False.
+
+# %% [markdown]
+# ---
+# ## Part 7. GRACE and REAP
 #
-# ### Part 1 — Edge constraints (classic API, skeleton phase)
+# GRACE (`run_grace`) and REAP (`run_reap`) accept edge constraints at fixed lags.
+# These runs search lagged edges only.
+#
+# ### Example 11: forbid and require with GRACE and REAP
+#
+# We use a shorter ex2 series (T=200, seed 4), where each method has one false
+# positive and one false negative. As in Part 1, we forbid the false
+# positive, require the missed edge, then audit.
+
+# %%
+import logging
+from causalts.grace import run_grace, run_reap
+
+logging.getLogger("lightning_fabric.utilities.seed").setLevel(logging.WARNING)
+
+data_g = load_dataset("ex2", seed=4, T=200)
+df_g, gt_g = data_g["df"], data_g["ground_truth"]
+
+# T=200 is below the T range of the default penalty's calibration, so each fit
+# warns about it; ignore only that message, for this section (removed after it)
+XCORR = "lambda_rule='xcorr' was calibrated"
+warnings.filterwarnings("ignore", message=XCORR)
+
+GR_ALGS = {
+    "GRACE": lambda k: run_grace(df_g, max_lag, include_C=False, knowledge=k,
+                                device="cpu", model_seed=0, verbose=False),
+    "REAP": lambda k: run_reap(df_g, max_lag, include_C=False, knowledge=k,
+                              verbose=False),
+}
+
+
+def edges(mask):
+    return [(var_names[c], var_names[e], int(l)) for c, e, l in np.argwhere(mask)]
+
+
+gr_base = {}
+for alg, run in GR_ALGS.items():
+    g_est = (np.asarray(run(None).cg_tig)[:d, :d] != 0).astype(int)
+    gr_base[alg] = g_est
+    print(f"{alg}: F1={evaluate_graph(g_est, gt_g)['F1']:.3f}",
+          "| FP:", edges((g_est == 1) & (gt_g == 0)),
+          "| FN:", edges((g_est == 0) & (gt_g == 1)))
+
+# %%
+for alg, run in GR_ALGS.items():
+    g_est = gr_base[alg]
+    kn_g = CausalKnowledge()
+    for c, e, l in edges((g_est == 1) & (gt_g == 0)):
+        kn_g.forbid_edge(c, e, lags=l)
+    for c, e, l in edges((g_est == 0) & (gt_g == 1)):
+        kn_g.require_edge(c, e, lags=l)
+    res_g = run(kn_g)
+    g_kn = (np.asarray(res_g.cg_tig)[:d, :d] != 0).astype(int)
+    print(f"{alg} with knowledge: F1={evaluate_graph(g_kn, gt_g)['F1']:.3f}",
+          "| cells that changed:", edges(g_kn != g_est))
+    print(res_g.check_knowledge(kn_g).summary(), "\n")
+
+# %% [markdown]
+# In each run the forbidden edge is gone, the required edge is present and no other
+# cell changed; the audit reports both constraints satisfied. Because the knowledge
+# comes from the ground truth, both runs reach F1 1.000.
+#
+# GRACE and REAP refuse a required lag-0 edge in a run that finds lagged edges only,
+# and an `"any"` lag range:
+
+# %%
+refused = {
+    "lag-0 require": CausalKnowledge().require_edge("X0", "X1", lags=0),
+    "lag range": CausalKnowledge().require_edge("X0", "X1", lags=range(1, 4)),
+}
+for alg, run in GR_ALGS.items():
+    for label, kn_bad in refused.items():
+        try:
+            run(kn_bad)
+        except (ValueError, NotImplementedError) as err:
+            print(f"{alg}, {label}: {type(err).__name__}: {err}")
+
+# end of the GRACE / REAP section: drop the filter added above
+warnings.filters[:] = [f for f in warnings.filters
+                       if not (f[1] is not None and f[1].pattern == XCORR)]
+
+# %% [markdown]
+# ---
+# ## Part 8. When lag-0 knowledge removes an adjacency
+#
+# A lag-0 forbid rules out one direction. If the reverse direction would close a
+# directed cycle with required edges, CDNOTS+ removes the adjacency, records it in
+# `result.knowledge_dropped` and warns.
+#
+# ### Example 12: a dropped lag-0 adjacency
+#
+# The generated data have same-time effects `A → B`, `B → D` and `A → D`. The
+# knowledge requires `A → B` and `B → D` and forbids `A → D`; `D → A` would close the
+# cycle `A → B → D → A`.
+
+# %%
+rng = np.random.default_rng(0)
+T0 = 800
+a = rng.standard_normal(T0)
+b = 0.8 * a + rng.standard_normal(T0)
+dd = 0.6 * a + 0.7 * b + rng.standard_normal(T0)
+df0 = pd.DataFrame({"A": a, "B": b, "D": dd})
+
+kn0 = (
+    CausalKnowledge()
+    .require_edge("A", "B", lags=0)
+    .require_edge("B", "D", lags=0)
+    .forbid_edge("A", "D", lags=0)
+)
+
+
+def lag0_marks(res):
+    return pd.DataFrame(res.to_marks()[:, :, 0], index=df0.columns, columns=df0.columns)
+
+
+res0_plain = run_cdnots_plus(df0, _ci(), num_lags=1, include_C=False,
+                             show_progress=False, verbose=False)
+print("Lag-0 marks without knowledge (row = cause):")
+print(lag0_marks(res0_plain))
+
+# %%
+# record the expected warning and print it
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    res0 = run_cdnots_plus(df0, _ci(), num_lags=1, include_C=False,
+                           show_progress=False, verbose=False, knowledge=kn0)
+for w in caught:
+    print(f"{w.category.__name__}: {w.message}\n")
+print("Lag-0 marks with knowledge:")
+print(lag0_marks(res0))
+print("\nknowledge_dropped:", res0.knowledge_dropped)
+print(res0.check_knowledge(kn0).summary())
+
+# %% [markdown]
+# Without knowledge, all three lag-0 pairs are o-o. With knowledge, the result has
+# `A → B` and `B → D`, and the A–D adjacency is removed. The audit reports all three
+# constraints satisfied, because the final graph obeys them.
+#
+# `knowledge_dropped` adds what the audit cannot show: the data kept an adjacency, but
+# the knowledge left no allowed orientation for it. Here the forbid is the wrong part:
+# D has a direct `0.6 * A` term.
+
+# %% [markdown]
+# ---
+# ## Takeaways
+#
+# Create one `CausalKnowledge` object and pass it as `knowledge=`:
 #
 # ```python
-# bk = result.make_background_knowledge(
-#     forbidden=[(cause, effect, cause_lag, effect_lag), ...],
-#     required=[(cause, effect, cause_lag, effect_lag), ...],
+# kn = (
+#     CausalKnowledge()
+#     .forbid_edge("X0", "X4", lags=1)
+#     .require_edge("X2", "X5", lags=1)
+#     .require_edge("X0", "X1", lags=[1, 2, 3])  # inside num_lags
 # )
-# run_cdnots_plus(df, indep_test, ..., background_knowledge=bk)
+# result = run_cdnots_plus(df, indep_test, num_lags=max_lag, knowledge=kn)
 # ```
 #
-# Enforced during **skeleton discovery**: forbidden edges are removed before CI
-# testing; required edges skip CI testing and are always kept. A lag-0 forbid is
-# one-sided: the reverse direction stays allowed and a kept adjacency is oriented
-# away from the forbidden direction, so forbid both directions to remove it.
+# Use:
 #
-# ### Part 2 — Path constraints (`AncestralKnowledge`, post-orientation)
+# - an exact lag when the direct edge and its lag are known;
+# - an `"any"` lag range when the edge is known but its lag is not;
+# - an ancestor constraint when only the existence of a directed path is known;
+# - `tiers`, `exogenous` and `sink` for groups of forbidden edges.
+#
+# Inspect:
 #
 # ```python
-# from causalts import AncestralKnowledge
-#
-# ak = AncestralKnowledge()
-# ak.add_forbidden_edge("X0", "X4", cause_lag=1)   # removes X0(t-1)→X4 from skeleton
-# ak.add_required_edge("X2", "X5", cause_lag=1)    # keeps X2(t-1)→X5 in skeleton always
-# ak.add_required_ancestor("X2", "X5")              # ensures directed X2→…→X5 path exists
-# ak.add_forbidden_ancestor("X4", "X0")             # removes all directed X4→…→X0 paths
-#
-# run_cdnots_plus(df, indep_test, ..., knowledge=ak)
+# result.check_knowledge(kn)
+# result.knowledge_unsupported
+# result.knowledge_dropped
 # ```
 #
-# | Constraint | When enforced | What it does |
-# |---|---|---|
-# | `add_forbidden_edge` | Skeleton (pre-CI) | Removes the specific direct edge before CI testing (lag 0: one-sided, see above) |
-# | `add_required_edge` | Skeleton (pre-CI) | Keeps the specific direct edge regardless of CI result |
-# | `add_required_ancestor(A, D)` | Post-orientation | Orients skeleton path / bridges via neighbor / force-adds at AR-residualized best lag |
-# | `add_forbidden_ancestor(A, D)` | Post-orientation + Meek | Removes direct + lag-shifted A→D edges; last-hop Y→D for multi-hop paths; blocks Meek re-creation |
+# The support table at the top shows which constraint kinds each algorithm accepts.
 #
-# **`forbidden_edge` vs `forbidden_ancestor`:**
-# - `forbidden_edge` — forbid only the specific direct A(t-k)→D edge. Other paths are unaffected.
-# - `forbidden_ancestor` — forbid any path from A to D. Will also remove true-positive intermediary edges (e.g. X→D in A→X→D) if they form part of a forbidden path.
-#
-# **CEDAR note:** only edge constraints are enforced in CEDAR. Path constraints (`required_ancestor`, `forbidden_ancestor`) are ignored when passed via `knowledge=` to `run_cedar`.
+# The examples above build their knowledge from the ground truth, so that each one
+# shows what a single API call does. In real use, knowledge comes from what you know
+# about the domain, not from comparing a result with the true graph.

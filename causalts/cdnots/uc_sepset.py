@@ -26,6 +26,7 @@ from causalts.cdnots.meek import (
     _find_unshielded_triples_fast,
     lag_copy_allowed,
 )
+from causalts.cdnots.skeleton_discovery import LazySepset
 from causalts.ci_tests.abstain import last_outcome
 
 
@@ -464,32 +465,61 @@ def uc_sepset(
         from itertools import combinations as _combs
         from itertools import islice as _islice
         from itertools import zip_longest as _zip_longest
+        from math import comb as _comb
 
         sep = cg.sepset[x, z] if cg.sepset is not None else None
-        sep_nodes = {int(v) for entry in (sep or ()) for v in entry}
+        # A lazy entry (skeleton_early_stop) is read as far as it is known; it is
+        # completed only if a cap binds, as without one the subsets, and so
+        # the vote, do not depend on the order.
+        lazy = [e for e in (sep or ()) if isinstance(e, LazySepset)]
+        sep_nodes = {
+            int(v)
+            for entry in (sep or ())
+            for v in (entry.known() if isinstance(entry, LazySepset) else entry)
+        }
 
         def _order(nbrs):
             return sorted(nbrs, key=lambda p: (p not in sep_nodes, p))
 
-        adj_x = _order(p for p in cg_new.neighbors(x) if p != z)
-        adj_z = _order(p for p in cg_new.neighbors(z) if p != x)
-        top = max(len(adj_x), len(adj_z))
+        nbrs_x = [p for p in cg_new.neighbors(x) if p != z]
+        nbrs_z = [p for p in cg_new.neighbors(z) if p != x]
+        top = max(len(nbrs_x), len(nbrs_z))
         if max_subset_size is not None:
             top = min(top, max_subset_size)
-        seen, out = set(), []
-        for card in range(top + 1):
-            sides = [
-                _islice(_combs(adj, card), max_subsets_per_size)
-                for adj in (adj_x, adj_z)
-            ]
-            for pair in _zip_longest(*sides):
-                for S in pair:
-                    if S is None or S in seen:
-                        continue
-                    seen.add(S)
-                    out.append(list(S))
-                    if len(out) >= max_combinations:
-                        return out
+
+        def _subsets():
+            adj_x, adj_z = _order(nbrs_x), _order(nbrs_z)
+            seen, out = set(), []
+            for card in range(top + 1):
+                sides = [
+                    _islice(_combs(adj, card), max_subsets_per_size)
+                    for adj in (adj_x, adj_z)
+                ]
+                for pair in _zip_longest(*sides):
+                    for S in pair:
+                        if S is None or S in seen:
+                            continue
+                        seen.add(S)
+                        out.append(list(S))
+                        if len(out) >= max_combinations:
+                            return out
+            return out
+
+        out = _subsets()
+        if lazy and (
+            len(out) >= max_combinations
+            or (
+                max_subsets_per_size is not None
+                and any(
+                    _comb(len(nbrs), card) > max_subsets_per_size
+                    for nbrs in (nbrs_x, nbrs_z)
+                    for card in range(top + 1)
+                )
+            )
+        ):
+            for entry in lazy:
+                sep_nodes.update(int(v) for v in entry)
+            out = _subsets()
         return out
 
     def _band(n_y, n):

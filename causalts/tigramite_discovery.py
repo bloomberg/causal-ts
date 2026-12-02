@@ -22,6 +22,7 @@ from .utils.helpers import normalize_nullable_numeric
 
 if TYPE_CHECKING:
     from .tigramite_result import TigramiteResult
+from ._warnings import external_stacklevel
 
 
 def tigramite_available() -> bool:
@@ -911,6 +912,201 @@ def tigramite_graph_to_binary(
 _tigramite_graph_to_binary = tigramite_graph_to_binary
 
 
+# ---------------------------------------------------------------------------
+# Lag-range knowledge (CausalKnowledge.forbid_edge / require_edge) for PCMCI(+)
+# ---------------------------------------------------------------------------
+
+
+def _reject_knowledge(kwargs, method):
+    """Raise for ``knowledge=`` constraints a method cannot enforce."""
+    from .knowledge_support import SUPPORTS, check_supported
+
+    if method in SUPPORTS:
+        check_supported(kwargs.pop("knowledge", None), method)
+        return
+    if kwargs.get("knowledge") is not None:
+        raise NotImplementedError(
+            f"knowledge= is not supported by {method}; use run_pcmci or "
+            "run_pcmciplus (or CDNOTS, Cedar, LGES)."
+        )
+    kwargs.pop("knowledge", None)
+
+
+def _knowledge_link_assumptions(
+    knowledge, var_names, tau_min, tau_max, plus, kwargs, fdr_method
+):
+    """``knowledge`` -> (tigramite ``link_assumptions``, required cells, groups,
+    :class:`~causalts.cdnots.ancestral.ConstraintPlan`).
+
+    Forbidden lags are left out of ``link_assumptions`` (never tested);
+    required lags are ``'-->'`` (kept without a test). At lag 0 PCMCI+ can
+    forbid one direction (``'<?-'``); PCMCI leaves lag-0 links unoriented, so
+    it drops a lag-0 link only when both directions are forbidden, raises for
+    a one-direction lag-0 forbid or a lag-0 require, and leaves lag 0 out of
+    ``quantifier="any"`` ranges.
+    """
+    from .cdnots.ancestral import _SHORTHANDS
+    from .knowledge_support import check_supported
+
+    check_supported(knowledge, "PCMCI+" if plus else "PCMCI")
+    if kwargs.get("link_assumptions") is not None:
+        raise ValueError(
+            "pass edge constraints either as knowledge= or as link_assumptions, "
+            "not both"
+        )
+    d = len(var_names)
+    plan = knowledge.compile(
+        var_names, range(tau_min, tau_max + 1), legacy_edges=True, any_lag0=plus
+    )
+    forbidden, required = set(plan.forbidden), set(plan.required)
+    groups = plan.any_lags
+    if not plus and tau_min == 0:
+        if any(lag == 0 for _, _, lag in required):
+            raise ValueError(
+                "PCMCI does not orient lag-0 links, so it cannot require one; "
+                "use run_pcmciplus or a lag >= 1"
+            )
+        # quantifier="any" ranges never contain lag 0 here (any_lag0=False above)
+        one_way = sorted(
+            (i, j) for i, j, lag in forbidden if lag == 0 and (j, i, 0) not in forbidden
+        )
+        if one_way:
+            pairs = [(var_names[i], var_names[j]) for i, j in one_way]
+            hint = (
+                " exogenous(), sink() and tiers() also forbid lag 0 one way: use "
+                "run_pcmciplus, or run with tau_min=1, which keeps only their "
+                "lagged part (tiers(..., contemporaneous_only=True) would then "
+                "constrain nothing)."
+                if any(
+                    src.method in _SHORTHANDS
+                    for i, j in one_way
+                    for src in plan.sources_of("forbidden", (i, j, 0))
+                )
+                else ""
+            )
+            raise ValueError(
+                "PCMCI does not orient lag-0 links, so it cannot forbid one "
+                f"direction at lag 0: {pairs}. To keep that forbid, forbid both "
+                "directions or use run_pcmciplus. If lag 0 only came in through "
+                "forbid_edge(..., lags=None), pass lags=range(1, tau_max + 1) "
+                "(or run with tau_min=1)." + hint
+            )
+    if groups and fdr_method != "none" and not plus:
+        raise ValueError(
+            "PCMCI's require_edge(..., quantifier='any') rescue re-runs the MCI tests of a "
+            "rescued target only, which cannot be combined with fdr_method; use "
+            "fdr_method='none', or run_pcmciplus (which re-runs the whole search)"
+        )
+    la = {j: {} for j in range(d)}
+    for j in range(d):
+        for i in range(d):
+            for tau in range(tau_min, tau_max + 1):
+                if i == j and tau == 0:
+                    continue
+                la[j][(i, -tau)] = "o?o" if tau == 0 else "-?>"
+    for i, j, tau in forbidden:
+        if tau > 0:
+            la[j].pop((i, -tau), None)
+        elif (j, i, 0) in forbidden:
+            la[j].pop((i, 0), None)
+            la[i].pop((j, 0), None)
+        elif plus:  # j -> i stays possible
+            la[j][(i, 0)] = "<?-"
+            la[i][(j, 0)] = "-?>"
+    for i, j, tau in required:
+        if tau > 0:
+            la[j][(i, -tau)] = "-->"
+        else:  # PCMCI+ only (PCMCI raised above)
+            la[j][(i, 0)] = "-->"
+            la[i][(j, 0)] = "<--"
+    return la, required, groups, plan
+
+
+def _check_pcmci_output(G_hat, plan, method):
+    """Final invariant: no forbidden cell and every required cell in
+    ``G_hat`` (any-lag groups are checked by the rescue loop, which also
+    accepts a found but unoriented lag-0 link)."""
+    from .cdnots.ancestral import check_plan_output
+
+    check_plan_output(
+        G_hat, plan.forbidden, plan.required, [], list(plan.var_names), method
+    )
+
+
+def _check_fixed_lag0_acyclic(la, var_names, method):
+    """Final invariant: the lag-0 links ``la`` fixes as ``'-->'`` (required
+    and rescued) are acyclic."""
+    from .cdnots.ancestral import check_lag0_acyclic
+
+    arcs = {
+        (i, j)
+        for j, links in la.items()
+        for (i, tau), v in links.items()
+        if tau == 0 and v == "-->"
+    }
+    check_lag0_acyclic(arcs, var_names, method)
+
+
+def _group_found(graph_raw, G_hat, i, j, lags):
+    """Whether ``i -> j`` is in the result at some lag of the group."""
+    for lag in lags:
+        if lag > 0 and G_hat[i, j, lag]:
+            return True
+        if lag == 0 and str(graph_raw[i, j, 0]) == "-->":
+            return True
+    return False
+
+
+def _rescue_record(var_names, i, j, lags, lag, p):
+    rec = {
+        "cause": var_names[i],
+        "effect": var_names[j],
+        "lags": tuple(lags),
+        "kept_lags": [lag],
+        "max_pvalue": {lag: float(p)},
+    }
+    warnings.warn(
+        f"Required edge {rec['cause']} -> {rec['effect']} (quantifier='any', "
+        f"lags={list(lags)}) was not found at any lag; kept at lag {lag} "
+        f"(p-value {float(p):.3g}).",
+        UserWarning,
+        stacklevel=external_stacklevel(),
+    )
+    return rec
+
+
+def _lag0_fixed_path(la, src, dst):
+    """Whether ``la`` fixes a lag-0 directed path ``src -> ... -> dst``."""
+    seen, stack = {src}, [src]
+    while stack:
+        u = stack.pop()
+        if u == dst:
+            return True
+        for v in la:
+            if v not in seen and la[v].get((u, 0)) == "-->":
+                seen.add(v)
+                stack.append(v)
+    return False
+
+
+def _pick_rescues(groups, rescued, graph_raw, G_hat, p_matrix):
+    """``{(i, j): lag}`` for groups the result misses: their smallest-p lag
+    (a lag with a finite p-value before any NaN one)."""
+    out = {}
+    for (i, j), lags in groups.items():
+        if (i, j) in rescued or _group_found(graph_raw, G_hat, i, j, lags):
+            continue
+        out[(i, j)] = min(lags, key=lambda lg: _p_rank(p_matrix[i, j, lg], lg))
+    return out
+
+
+def _p_rank(p, lag):
+    """Sort key for a rescue: finite p-values first (a NaN never beats a
+    number), then the smaller p, then the smaller lag."""
+    p = float(p)
+    return (not np.isfinite(p), p if np.isfinite(p) else 0.0, lag)
+
+
 def run_pcmciplus(
     df: pd.DataFrame,
     tau_max: int,
@@ -927,6 +1123,7 @@ def run_pcmciplus(
     return_result: bool = False,
     impute: str | None = None,
     impute_kwargs: dict | None = None,
+    knowledge=None,
     **kwargs,
 ) -> tuple[np.ndarray, dict] | TigramiteResult:
     """Run PCMCI+ and return a binary causal graph.
@@ -1008,6 +1205,17 @@ def run_pcmciplus(
         values are in
         ``info["impute_info"]["mi"]``. For ``impute="var_em"``: ``p``,
         ``max_iter``, ``tol``, ``verbose``. Unknown keys raise ``ValueError``.
+    knowledge : CausalKnowledge or None
+        Edge constraints, translated into tigramite ``link_assumptions``
+        (so they cannot be combined with ``link_assumptions``). Forbidden lags are not tested; required lags
+        are kept without a test. Under ``require_edge(..., quantifier="any")``, if no
+        lag in the range is found, the lag with the smallest p-value is
+        kept: PCMCI+ is re-run with that link fixed
+        (``'-->'``), so every target's tests see it and can change; a wrong
+        prior adds a noise regressor to them. Such groups are listed in
+        ``info["knowledge_unsupported"]`` (and warned). The re-run uses the
+        given ``fdr_method``. Ancestor constraints raise. The compiled
+        constraints are ``info["knowledge_plan"]``.
     **kwargs : dict
         Extra kwargs passed to pcmci.run_pcmciplus().
 
@@ -1048,27 +1256,100 @@ def run_pcmciplus(
 
     pcmci = PCMCI(dataframe=tig_df, cond_ind_test=cit, verbosity=verbosity)
 
-    result = pcmci.run_pcmciplus(
-        tau_min=tau_min,
-        tau_max=tau_max,
-        pc_alpha=pc_alpha,
-        contemp_collider_rule=contemp_collider_rule,
-        conflict_resolution=conflict_resolution,
-        fdr_method=fdr_method,
-        link_assumptions=link_assumptions,
-        **kwargs,
-    )
+    groups = None
+    # The user's own link_assumptions bound the search domain; knowledge is
+    # translated into them below but is not part of that domain.
+    search_la = link_assumptions
+    if knowledge is not None:
+        la, _, groups, plan = _knowledge_link_assumptions(
+            knowledge,
+            list(tig_df.var_names),
+            tau_min,
+            tau_max,
+            True,
+            dict(kwargs, link_assumptions=link_assumptions),
+            fdr_method,
+        )
+        link_assumptions = la
 
+    def _run():
+        return pcmci.run_pcmciplus(
+            tau_min=tau_min,
+            tau_max=tau_max,
+            pc_alpha=pc_alpha,
+            contemp_collider_rule=contemp_collider_rule,
+            conflict_resolution=conflict_resolution,
+            fdr_method=fdr_method,
+            link_assumptions=link_assumptions,
+            **kwargs,
+        )
+
+    result = _run()
     G_hat = _tigramite_graph_to_binary(result["graph"])
+
+    violations = []
+    if groups:
+        # "require any" rescue: fix the smallest-p lag of each missed group
+        # as '-->' and re-run, until every group is found.
+        rescued, first_p = {}, {}
+        while True:
+            new = _pick_rescues(
+                groups, rescued, result["graph"], G_hat, result["p_matrix"]
+            )
+            if not new:
+                break
+            for (i, j), lag in list(new.items()):
+                if lag == 0 and _lag0_fixed_path(la, j, i):
+                    # fixing i -> j at lag 0 would close a lag-0 cycle
+                    rest = [lg for lg in groups[(i, j)] if lg > 0]
+                    if not rest:
+                        raise ValueError(
+                            f"require_edge({tig_df.var_names[i]!r}, "
+                            f"{tig_df.var_names[j]!r}, quantifier='any'): its only "
+                            "lag, 0, would close a cycle of lag-0 links"
+                        )
+                    lag = min(
+                        rest, key=lambda lg: _p_rank(result["p_matrix"][i, j, lg], lg)
+                    )
+                    new[(i, j)] = lag
+                p = result["p_matrix"][i, j, lag]
+                first_p[(i, j, lag)] = p
+                if lag == 0 and str(result["graph"][i, j, 0]) in ("o-o", "x-x"):
+                    pass  # found but unoriented: the prior only orients it
+                else:
+                    violations.append(
+                        _rescue_record(tig_df.var_names, i, j, groups[(i, j)], lag, p)
+                    )
+                if lag > 0:
+                    la[j][(i, -lag)] = "-->"
+                else:
+                    la[j][(i, 0)] = "-->"
+                    la[i][(j, 0)] = "<--"
+            rescued.update(new)
+            result = _run()
+            G_hat = _tigramite_graph_to_binary(result["graph"])
+        # A fixed link reports p = 0; show the evidence it had instead.
+        for (i, j, lag), p in first_p.items():
+            result["p_matrix"][i, j, lag] = p
+            if lag == 0:
+                result["p_matrix"][j, i, 0] = p
 
     info = {
         "method": "pcmciplus",
+        "tau_min": tau_min,
+        "search_link_assumptions": search_la,
         "p_matrix": result["p_matrix"],
         "val_matrix": result["val_matrix"],
         "graph_raw": result["graph"],
         "conf_matrix": result.get("conf_matrix"),
         "ambiguous_triples": result.get("ambiguous_triples", []),
     }
+    if knowledge is not None:
+        _check_fixed_lag0_acyclic(la, list(tig_df.var_names), info["method"])
+        _check_pcmci_output(G_hat, plan, info["method"])
+        info["link_assumptions"] = la
+        info["knowledge_unsupported"] = violations
+        info["knowledge_plan"] = plan
     info["impute_info"], info["untested_queries"] = _tig_impute_info(
         pcmci.cond_ind_test, impute
     )
@@ -1099,6 +1380,7 @@ def run_pcmci(
     return_result: bool = False,
     impute: str | None = None,
     impute_kwargs: dict | None = None,
+    knowledge=None,
     **kwargs,
 ) -> tuple[np.ndarray, dict] | TigramiteResult:
     """Run PCMCI and return a binary causal graph.
@@ -1177,6 +1459,23 @@ def run_pcmci(
         values are in
         ``info["impute_info"]["mi"]``. For ``impute="var_em"``: ``p``,
         ``max_iter``, ``tol``, ``verbose``. Unknown keys raise ``ValueError``.
+    knowledge : CausalKnowledge or None
+        Edge constraints, translated into tigramite ``link_assumptions``
+        (so they cannot be combined with ``link_assumptions``). Forbidden lags are not tested; required lags
+        are kept without a test. Under ``require_edge(..., quantifier="any")``, if no
+        lag in the range is found, the lag with the smallest p-value is
+        kept: it joins the target's parents and the
+        MCI tests of that target's lagged links are re-run (other targets are
+        unchanged), so those tests now condition on it; a wrong prior adds a
+        noise regressor to them. Such groups are listed in
+        ``info["knowledge_unsupported"]`` (and warned); the compiled
+        constraints are ``info["knowledge_plan"]``. ``quantifier="any"`` needs ``fdr_method="none"``. Lag-0
+        links are unoriented in PCMCI: a lag-0 link can only be forbidden in
+        both directions (a one-direction lag-0 forbid raises, including the
+        lag 0 of ``forbid_edge(..., lags=None)``: pass
+        ``lags=range(1, tau_max + 1)`` or use :func:`run_pcmciplus`), cannot be
+        required, and is left out of ``"any"`` ranges with ``lags=None`` (an
+        explicit lag 0 in a range raises). Ancestor constraints raise.
     **kwargs : dict
         Extra kwargs passed to pcmci.run_pcmci().
 
@@ -1212,6 +1511,22 @@ def run_pcmci(
 
     pcmci = PCMCI(dataframe=tig_df, cond_ind_test=cit, verbosity=verbosity)
 
+    groups = None
+    # The user's own link_assumptions bound the search domain; knowledge is
+    # translated into them below but is not part of that domain.
+    search_la = link_assumptions
+    if knowledge is not None:
+        la, _, groups, plan = _knowledge_link_assumptions(
+            knowledge,
+            list(tig_df.var_names),
+            tau_min,
+            tau_max,
+            False,
+            dict(kwargs, link_assumptions=link_assumptions),
+            fdr_method,
+        )
+        link_assumptions = la
+
     result = pcmci.run_pcmci(
         tau_min=tau_min,
         tau_max=tau_max,
@@ -1226,14 +1541,83 @@ def run_pcmci(
         result["graph"], p_matrix=result["p_matrix"], alpha_level=alpha_level
     )
 
+    violations = []
+    if groups:
+        # "require any" rescue: the smallest-p lag of a missed group joins the
+        # target's parents, and the MCI tests of that target's lagged links
+        # are re-run; other targets keep their results.
+        rescued = {}
+        parents = {k: list(v) for k, v in pcmci.all_parents.items()}
+        graph = result["graph"]
+        while True:
+            new = _pick_rescues(groups, rescued, graph, G_hat, result["p_matrix"])
+            if not new:
+                break
+            targets = set()
+            for (i, j), lag in new.items():
+                p = result["p_matrix"][i, j, lag]
+                violations.append(
+                    _rescue_record(tig_df.var_names, i, j, groups[(i, j)], lag, p)
+                )
+                # first, so a max_conds_py cap never cuts it from the
+                # conditioning sets of the target's other tests
+                if (i, -lag) in parents[j]:
+                    parents[j].remove((i, -lag))
+                parents[j].insert(0, (i, -lag))
+                targets.add(j)
+            rescued.update(new)
+            la_t = {
+                k: (
+                    {lk: t for lk, t in la[k].items() if lk[1] != 0}
+                    if k in targets
+                    else {}
+                )
+                for k in la
+            }
+            rerun = pcmci.run_mci(
+                link_assumptions=la_t,
+                tau_min=max(tau_min, 1),
+                tau_max=tau_max,
+                parents=parents,
+                max_conds_py=kwargs.get("max_conds_py"),
+                max_conds_px=kwargs.get("max_conds_px"),
+                alpha_level=alpha_level,
+                fdr_method="none",
+            )
+            for j in targets:
+                for key in ("p_matrix", "val_matrix", "conf_matrix"):
+                    if result.get(key) is not None and rerun.get(key) is not None:
+                        result[key][:, j, 1:] = rerun[key][:, j, 1:]
+                for i in range(len(la)):
+                    for tau in range(max(tau_min, 1), tau_max + 1):
+                        hit = (i, -tau) in la[j] and (
+                            result["p_matrix"][i, j, tau] <= alpha_level
+                        )
+                        graph[i, j, tau] = "-->" if hit else ""
+            G_hat = _tigramite_graph_to_binary(
+                graph, p_matrix=result["p_matrix"], alpha_level=alpha_level
+            )
+        for (i, j), lag in rescued.items():
+            graph[i, j, lag] = "-->"
+            G_hat[i, j, lag] = 1
+            la[j][(i, -lag)] = "-->"  # info["link_assumptions"] shows it, as PCMCI+
+
     info = {
         "method": "pcmci",
+        "tau_min": tau_min,
+        "search_link_assumptions": search_la,
         "p_matrix": result["p_matrix"],
         "val_matrix": result["val_matrix"],
         "graph_raw": result["graph"],
         "conf_matrix": result.get("conf_matrix"),
         "alpha_level": alpha_level,
     }
+    if knowledge is not None:
+        _check_fixed_lag0_acyclic(la, list(tig_df.var_names), info["method"])
+        _check_pcmci_output(G_hat, plan, info["method"])
+        info["link_assumptions"] = la
+        info["knowledge_unsupported"] = violations
+        info["knowledge_plan"] = plan
     info["impute_info"], info["untested_queries"] = _tig_impute_info(
         pcmci.cond_ind_test, impute
     )
@@ -1309,6 +1693,7 @@ def run_lpcmci(
           graph_raw, edge_types.
     """
     _require_tigramite("LPCMCI")
+    _reject_knowledge(kwargs, "LPCMCI")
     from tigramite.lpcmci import LPCMCI
 
     ci_kwargs = ci_kwargs or {}
@@ -1334,6 +1719,8 @@ def run_lpcmci(
 
     info = {
         "method": "lpcmci",
+        "tau_min": tau_min,
+        "search_link_assumptions": kwargs.get("link_assumptions"),
         "p_matrix": result["p_matrix"],
         "val_matrix": result["val_matrix"],
         "graph_raw": result["graph"],
@@ -1558,7 +1945,8 @@ def run_tigramite(
         Passed to the tigramite method (e.g., pc_alpha, fdr_method,
         contemp_collider_rule). For ``"pcmciplus"`` and ``"pcmci"`` this
         includes ``impute`` / ``impute_kwargs`` (see :func:`run_pcmci`); other
-        methods reject them.
+        methods reject them. ``knowledge`` is supported for ``"pcmci"``
+        and ``"pcmciplus"`` (see :func:`run_pcmci`) and raises for the others.
 
     Returns
     -------
@@ -1621,6 +2009,7 @@ def run_tigramite(
             **kwargs,
         )
 
+    _reject_knowledge(kwargs, f"tigramite method {method!r}")
     ci_kwargs = ci_kwargs or {}
     cit = _make_tigramite_ci_test(ci_test, **ci_kwargs)
     tig_df = _to_tigramite_df(df)

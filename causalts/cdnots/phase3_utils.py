@@ -19,7 +19,7 @@ from .._warnings import external_stacklevel
 from ..ci_tests.abstain import last_outcome
 from ..ci_tests.kci_gpu import apply_H, rbf_kernel_gpu
 from ..utils.helpers import normalize_nullable_numeric
-from .ancestral import count_c_cols
+from .ancestral import count_c_cols, strict_lag_window
 from .meek import completes_forbidden_path, meek, reaches
 from .result import CdnotsResult
 from .skeleton_discovery import (
@@ -27,6 +27,7 @@ from .skeleton_discovery import (
     initialize_graph,
     lag_verification_pass,
     mci_skeleton,
+    release_sepsets,
     skeleton_cnst,
     skeleton_discovery,
     skeleton_discovery_pervar,
@@ -1195,24 +1196,160 @@ def _resolve_discrete(df, indep_test, discrete_cols):
 
 
 def _resolve_knowledge(
-    knowledge, background_knowledge, var_names, num_lags, include_C, num_c_cols
+    knowledge,
+    background_knowledge,
+    var_names,
+    num_lags,
+    include_C,
+    num_c_cols,
+    lags=None,
+    algorithm="CDNOTS",
 ):
-    """AncestralKnowledge -> (BackgroundKnowledge, forbidden-ancestor pairs).
+    """CausalKnowledge -> (BackgroundKnowledge, forbidden-ancestor pairs,
+    "require any" groups, :class:`~.ancestral.ConstraintPlan`).
 
-    An explicit ``background_knowledge`` wins over ``knowledge``'s edge
-    constraints; the pairs are None when there are no forbidden ancestors.
+    Edge constraints in ``knowledge`` together with an explicit
+    ``background_knowledge`` raise; the pairs are None when there are no forbidden ancestors.
+    The groups are an :class:`~.lag_groups.AnyLagGroups`, or None; the plan
+    is None without knowledge.
     """
     forb_ancestor_pairs = None
+    any_groups = None
+    plan = None
     if knowledge is not None:
+        from ..knowledge_support import check_supported
+
+        check_supported(knowledge, algorithm)
+        from .ancestral import KIND_ANCESTOR
+
+        # any edge kind, from the same source records as check_supported
+        if background_knowledge is not None and knowledge.kinds() - {KIND_ANCESTOR}:
+            raise ValueError(
+                "knowledge has edge constraints and background_knowledge is also "
+                "given; pass the edge constraints through one of them only "
+                "(ancestor-only knowledge can be combined with background_knowledge)."
+            )
+        lags = list(range(num_lags + 1)) if lags is None else list(lags)
+        # Every edge constraint (legacy ones included) is validated and
+        # compiled once: unknown or duplicate names, a required edge out of
+        # the window or backwards in time, required-and-forbidden, lag-0
+        # cycles. Legacy edge lags are window slots.
+        plan = knowledge.compile(var_names, lags, legacy_edges=True, legacy_window=lags)
         if background_knowledge is None:
-            background_knowledge = knowledge.to_background_knowledge(
-                var_names, num_lags, include_C, num_c_cols=num_c_cols
+            background_knowledge = plan_background_knowledge(
+                plan, num_lags, include_C, num_c_cols, window=lags
+            )
+        if plan.any_groups:
+            from .lag_groups import AnyLagGroups
+
+            slot = {lag: s for s, lag in enumerate(lags)}
+            groups = {
+                pair: tuple(slot[lg] for lg in group) for pair, group in plan.any_groups
+            }
+            n_per_lag = len(var_names) + count_c_cols(include_C, num_c_cols)
+            required0 = sorted({(c, e) for c, e, lg in plan.required if lg == 0})
+            any_groups = AnyLagGroups(
+                groups, n_per_lag, var_names, lags, required0=required0
             )
         if knowledge._forbidden_ancestors:
             forb_ancestor_pairs = knowledge.resolve_forbidden_ancestor_pairs(
                 var_names, num_lags, include_C, num_c_cols=num_c_cols
             )
-    return background_knowledge, forb_ancestor_pairs
+    return background_knowledge, forb_ancestor_pairs, any_groups, plan
+
+
+def _report_knowledge_dropped(result):
+    """``result.knowledge_dropped`` from the graph's record (see
+    ``skeleton_discovery._remove_knowledge_class``), named, and warned."""
+    names = list(result.var_names)
+    d = len(names)
+
+    def name(i):
+        return names[i] if i < d else f"C{i - d}"
+
+    raw = getattr(result.graph, "knowledge_dropped", None) or []
+    result.knowledge_dropped = [(name(x), name(y), 0, why) for x, y, why in raw]
+    if result.knowledge_dropped:
+        listed = "; ".join(
+            f"{c} - {e} ({why})" for c, e, _, why in result.knowledge_dropped
+        )
+        warnings.warn(
+            "the knowledge removed lag-0 adjacencies the data kept (one "
+            f"direction forbidden, the other not allowed): {listed}. See "
+            "result.knowledge_dropped.",
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
+
+
+def _check_cdnots_output(result):
+    """Final invariant on the result for the knowledge plan: forbidden cells
+    absent (an undirected lag-0 pair counts as present: it permits both
+    directions), required cells and a lag of every any-group present and
+    directed, the required lag-0 edges acyclic.
+
+    ``cg_tig``'s lag axis is the window slots, ``[0] + lag_list`` in the
+    order given (``plan.lags`` is sorted), so the plan's cells are mapped to
+    slots first. CDNOTS+ drops undirected lag-0 pairs from
+    ``cg_tig``; the lag-0 marks put them back as set both ways."""
+    plan = getattr(result, "knowledge_plan", None)
+    if plan is None:
+        return
+    from .ancestral import check_plan_output
+
+    lag_list = getattr(result, "lag_list", None)
+    window = [0] + list(lag_list) if lag_list is not None else list(plan.lags)
+    slot = {lag: s for s, lag in enumerate(window)}
+    g = np.array(result.cg_tig, dtype=int, copy=True)
+    marks = result.to_marks() if hasattr(result, "to_marks") else None
+    if marks is not None and marks.shape == g.shape:
+        both = (marks[:, :, 0] == "o-o") | (marks[:, :, 0] == "x-x")
+        g[:, :, 0][both | both.T] = 1
+
+    def cells(cs):
+        return {(c, e, slot[lg]) for c, e, lg in cs}
+
+    check_plan_output(
+        g,
+        cells(plan.forbidden),
+        cells(plan.required),
+        [(pair, tuple(slot[lg] for lg in lags)) for pair, lags in plan.any_groups],
+        list(plan.var_names),
+        "CDNOTS",
+        cpdag_lag0=True,
+        # AnyLagGroups.pin checks the kept copies; other lag-0 copies of a
+        # group are oriented by the data
+        group_arcs=False,
+        lag_labels=window,
+    )
+
+
+def plan_background_knowledge(plan, num_lags, include_C, num_c_cols=None, window=None):
+    """A :class:`~.ancestral.ConstraintPlan`'s cells as a causal-learn
+    BackgroundKnowledge over the CDNOTS window. ``window`` is the lag of each
+    window slot (``[0] + lag_list``; default ``plan.lags``). An
+    ``add_required_edge`` copy away from lag 0 stays required too, as it was
+    given."""
+    names = list(plan.var_names)
+    window = plan.lags if window is None else window
+    slot = {lag: s for s, lag in enumerate(window)}
+
+    def tuples(cells):
+        return [(names[c], names[e], slot[lg], 0) for c, e, lg in sorted(cells)]
+
+    required = tuples(plan.required) + [
+        (names[c], names[e], c_slot, e_slot)
+        for c, e, c_slot, e_slot in plan.legacy_required_slots
+        if min(c_slot, e_slot) > 0
+    ]
+    return make_background_knowledge(
+        var_names=names,
+        num_lags=num_lags,
+        include_C=include_C,
+        num_c_cols=num_c_cols,
+        forbidden=tuples(plan.forbidden) or None,
+        required=required or None,
+    )
 
 
 def make_background_knowledge(
@@ -1347,6 +1484,7 @@ def _cdnots_discovery_impl(
     orient_margin=0.0,
     collider_search="full",
     majority_gamma=0.5,
+    skeleton_early_stop=False,
     _skeleton_only=False,
 ):
     """Discover a CDNOTS causal graph.
@@ -1384,6 +1522,12 @@ def _cdnots_discovery_impl(
         non-collider in at least ``1 - majority_gamma``; shares in between
         leave the triple ambiguous. ``0.5`` is the plain majority rule.
         Ignored when ``contemp_collider_rule`` is None.
+    skeleton_early_stop : bool, default False
+        Opt-in skeleton speed-up; requires ``stable=True`` (ignored
+        otherwise). It can change the skeleton under
+        ``max_combinations``, and leaves ``pvalue_matrix`` and
+        ``graph.sepset`` incomplete. See
+        :func:`~causalts.cdnots.skeleton_discovery.skeleton_discovery`.
     _skeleton_only : bool, default False
         Private. Stop after the skeleton and the time ordering of lagged edges:
         no collider, Meek or C-node orientation. The binary graph's lagged slices
@@ -1395,6 +1539,9 @@ def _cdnots_discovery_impl(
     """
     validate_priority(priority)
     validate_majority_gamma(majority_gamma)
+    if lag_list is not None:
+        # each lag labels one graph slot: a repeat or a 0 would alias slots
+        lag_list = strict_lag_window(lag_list, "lag_list")
     if _skeleton_only and knowledge is not None and knowledge.has_path_constraints:
         raise ValueError(
             "_skeleton_only cannot honour path-level knowledge (required or "
@@ -1511,13 +1658,19 @@ def _cdnots_discovery_impl(
         )
 
     # Needs the number of C columns, so it comes after C is built.
-    background_knowledge, _forb_ancestor_pairs = _resolve_knowledge(
+    (
+        background_knowledge,
+        _forb_ancestor_pairs,
+        _any_groups,
+        _knowledge_plan,
+    ) = _resolve_knowledge(
         knowledge,
         background_knowledge,
         _var_names_orig,
         num_lags,
         include_C,
         num_c_cols,
+        lags=lags,
     )
 
     data_lagged = pd.concat([df.shift(i) for i in lags], axis=1)
@@ -1571,6 +1724,8 @@ def _cdnots_discovery_impl(
         max_combinations=max_combinations,
         num_lags=num_lags,
         background_knowledge=background_knowledge,
+        skeleton_early_stop=skeleton_early_stop,
+        any_groups=_any_groups,
     )
     if return_pvals:
         cg_skel, pvals = skel_result
@@ -1584,6 +1739,12 @@ def _cdnots_discovery_impl(
         cg_skel = skel_result
         pvals = None
         pvalue_matrix = None
+    _knowledge_unsupported = []
+    if _any_groups:
+        # The kept copy of each "require any" group is required from here on.
+        background_knowledge, _knowledge_unsupported = _any_groups.pin(
+            cg_skel, background_knowledge
+        )
 
     _lv_stats = None
     if lag_verify:
@@ -1608,6 +1769,7 @@ def _cdnots_discovery_impl(
         forbidden_ancestor_pairs=_forb_ancestor_pairs,
     )
     if _skeleton_only:
+        release_sepsets(cg_skel_cnst)
         cg_tig = cdnots_to_tigramite_graph(
             cg_skel_cnst,
             num_lags=num_lags,
@@ -1635,6 +1797,8 @@ def _cdnots_discovery_impl(
             undirected_policy="bidirected",
         )
         _attach_impute_info(result, indep_test, impute, _mi_kw, _mi_frames)
+        result.knowledge_unsupported = _knowledge_unsupported
+        result.knowledge_plan = _knowledge_plan
         return (result, cg_tig, pvals) if return_pvals else (result, cg_tig)
     # The majority rule searches the window neighbours of both endpoints,
     # lagged ones included, as PC on the window does. Restricting it to
@@ -1656,6 +1820,9 @@ def _cdnots_discovery_impl(
         majority_gamma=majority_gamma,
         parentless=_c_nodes(cg_skel_cnst, num_lags, include_C, num_c_cols),
     )
+    # Nothing reads the separating sets after the collider step: let go of
+    # the CI test the lazy ones (skeleton_early_stop) hold, and store plain tuples.
+    release_sepsets(cg_skel_cnst, cg_sepset)
     cg_meek = meek(
         cg_sepset,
         background_knowledge=background_knowledge,
@@ -1730,6 +1897,10 @@ def _cdnots_discovery_impl(
         undirected_policy="bidirected",
     )
     result.ancestral_violations = _anc_violations
+    result.knowledge_unsupported = _knowledge_unsupported
+    result.knowledge_plan = _knowledge_plan
+    _check_cdnots_output(result)
+    _report_knowledge_dropped(result)
     _report_ancestral_violations(_anc_violations)
     _attach_impute_info(result, indep_test, impute, _mi_kw, _mi_frames)
 
@@ -1801,6 +1972,7 @@ def run_cdnots(
     orient_margin=0.0,
     collider_search="full",
     majority_gamma=0.5,
+    skeleton_early_stop=False,
 ):
     """CDNOTS causal discovery — returns a single :class:`CdnotsResult` object.
 
@@ -1816,7 +1988,8 @@ def run_cdnots(
     num_lags : int
         Maximum lag for time-embedding.
     lag_list : list of int or None
-        Explicit lag list (overrides num_lags).
+        Explicit lag list (overrides num_lags): distinct integers >= 1, in
+        any order (the order of the graph's lag slots).
     include_C : bool
         Include the time-index nonstationarity node C.
     alpha : float
@@ -1870,6 +2043,20 @@ def run_cdnots(
         ``StratifiedCIT``.
     background_knowledge : BackgroundKnowledge or None
         Domain constraints (forbidden/required edges).
+    knowledge : CausalKnowledge or None
+        Edge and path constraints. Lag ranges from
+        :meth:`~causalts.cdnots.ancestral.CausalKnowledge.forbid_edge` /
+        :meth:`~causalts.cdnots.ancestral.CausalKnowledge.require_edge` are
+        enforced in the skeleton: forbidden lags are never tested,
+        ``quantifier="all"`` lags are required, and under ``quantifier="any"`` a removal
+        that would delete every lag copy of the pair is vetoed for the copy
+        with the smallest max p-value; the strongest surviving copy is then
+        protected through the later steps. Groups kept only by the veto are
+        listed in ``result.knowledge_unsupported``. A kept copy stays an
+        adjacency, so it enters the conditioning sets of the effect's other
+        tests (and its neighbours'): those tests can change, and a wrong prior
+        adds a noise node to them. Lag-range constraints cannot be combined
+        with ``background_knowledge`` (raises).
     lag_verify : bool
         Run multi-lag redundancy pass after skeleton.
     alpha_lv : float or None
@@ -1890,6 +2077,20 @@ def run_cdnots(
         0.5, the plain majority rule). A collider needs the middle node in at
         most this share of the separating sets, a non-collider in at least
         ``1 - majority_gamma``; shares in between leave the triple ambiguous.
+    skeleton_early_stop : bool
+        Opt-in speed-up of the skeleton search (default False); requires
+        ``stable=True`` and is ignored otherwise. Faster: it
+        stops testing a pair at a depth once it is found independent, and
+        tests a pair's remaining separating sets only if a collider rule
+        reads them. With ``max_combinations=None`` and a deterministic test
+        the skeleton and the orientation are unchanged; ``pvalue_matrix``
+        and ``graph.sepset`` are not (skipped tests leave gaps). **It can change the
+        skeleton when the** ``max_combinations`` **cap is active**: it then
+        freezes the neighbour ranking at the start of each depth (canonical
+        PC-stable, Colombo & Maathuis 2014).
+        In a benchmark at cap 20, about 4-6% of skeletons differed with GCM
+        and SplitKCI, at equivalent accuracy; batched ParCorr is unchanged.
+        See :func:`~causalts.cdnots.skeleton_discovery.skeleton_discovery`.
 
     Returns
     -------
@@ -1933,6 +2134,7 @@ def run_cdnots(
         orient_margin=orient_margin,
         collider_search=collider_search,
         majority_gamma=majority_gamma,
+        skeleton_early_stop=skeleton_early_stop,
     )
     return disc_out[0]
 
@@ -1986,7 +2188,8 @@ def _run_cdnots_plus_impl(
     num_lags : int
         Maximum lag for time-embedding.
     lag_list : list of int or None
-        Explicit lag list (overrides num_lags).
+        Explicit lag list (overrides num_lags): distinct integers >= 1, in
+        any order (the order of the graph's lag slots).
     include_C : bool
         Include the time-index nonstationarity node C.
     alpha : float
@@ -2060,6 +2263,20 @@ def _run_cdnots_plus_impl(
         ``StratifiedCIT``.
     background_knowledge : BackgroundKnowledge or None
         Domain constraints (forbidden/required edges).
+    knowledge : CausalKnowledge or None
+        Edge and path constraints. Lag ranges from
+        :meth:`~causalts.cdnots.ancestral.CausalKnowledge.forbid_edge` /
+        :meth:`~causalts.cdnots.ancestral.CausalKnowledge.require_edge` are
+        enforced in the skeleton: forbidden lags are never tested,
+        ``quantifier="all"`` lags are required, and under ``quantifier="any"`` a removal
+        that would delete every lag copy of the pair is vetoed for the copy
+        with the smallest max p-value; the strongest surviving copy is then
+        protected through the later steps. Groups kept only by the veto are
+        listed in ``result.knowledge_unsupported``. A kept copy stays an
+        adjacency, so it enters the conditioning sets of the effect's other
+        tests (and its neighbours'): those tests can change, and a wrong prior
+        adds a noise node to them. Lag-range constraints cannot be combined
+        with ``background_knowledge`` (raises).
     lag_verify : bool
         Run multi-lag redundancy pass after skeleton.
     alpha_lv : float or None
@@ -2166,6 +2383,9 @@ def _run_cdnots_plus_impl(
     df = normalize_nullable_numeric(df)
     validate_priority(priority)
     validate_majority_gamma(majority_gamma)
+    if lag_list is not None:
+        # each lag labels one graph slot: a repeat or a 0 would alias slots
+        lag_list = strict_lag_window(lag_list, "lag_list")
     if lag0_orient not in (None, "lingam"):
         raise ValueError(f"lag0_orient must be None or 'lingam', got {lag0_orient!r}")
     for _name, _a in (
@@ -2301,13 +2521,20 @@ def _run_cdnots_plus_impl(
         )
 
     # Needs the number of C columns, so it comes after C is built.
-    background_knowledge, _forb_ancestor_pairs = _resolve_knowledge(
+    (
+        background_knowledge,
+        _forb_ancestor_pairs,
+        _any_groups,
+        _knowledge_plan,
+    ) = _resolve_knowledge(
         knowledge,
         background_knowledge,
         _var_names_orig,
         num_lags,
         include_C,
         num_c_cols,
+        lags=lags,
+        algorithm="CDNOTS+",
     )
 
     data_lagged = pd.concat([df.shift(i) for i in lags], axis=1)
@@ -2410,6 +2637,7 @@ def _run_cdnots_plus_impl(
             include_C=include_C,
             num_c_cols=num_c_cols,
             rank_hook=None if _abstainer is None else _strengths.hook,
+            any_groups=_any_groups,
         )
         return res if return_pvals else (res, [])
 
@@ -2476,6 +2704,7 @@ def _run_cdnots_plus_impl(
             background_knowledge=background_knowledge,
             legacy_mci_conds=legacy_mci_conds,
             lags=ext_lags,
+            any_groups=_any_groups,
         )
     finally:
         indep_test.data = data
@@ -2493,6 +2722,12 @@ def _run_cdnots_plus_impl(
     pvals = pvals_phase1 + pvals_phase2
     num_inst_vars = data.shape[1] // (num_lags + 1)
     pvalue_matrix = build_pvalue_matrix(pvals, num_inst_vars, num_lags)
+    _knowledge_unsupported = []
+    if _any_groups:
+        # The kept copy of each "require any" group is required from here on.
+        background_knowledge, _knowledge_unsupported = _any_groups.pin(
+            cg_skel_mci, background_knowledge
+        )
 
     # --- Lag verification pass (optional) ---
     _lv_stats = None
@@ -2565,6 +2800,8 @@ def _run_cdnots_plus_impl(
         background_knowledge=background_knowledge,
         forbidden_ancestor_pairs=_forb_ancestor_pairs,
         knowledge=knowledge,
+        knowledge_unsupported=_knowledge_unsupported,
+        knowledge_plan=_knowledge_plan,
         verbose=verbose,
         orient_margin=orient_margin,
         lag0_orient=lag0_orient,
@@ -3051,10 +3288,12 @@ class CdnotsPlusPrefix:
     refined_orient_margin: object = None
     refined_lag0_orient: object = None
     discovery_pvalue_matrix: object = None
+    knowledge_plan: object = None
     impute_info: object = None
     untested_queries: list = None
     reduced_queries: list = None
     ci_audit: list = None
+    knowledge_unsupported: list = None
 
 
 _UNSET = object()
@@ -3208,6 +3447,12 @@ def finish_cdnots_plus(state, orient_margin=None, lag0_orient=_UNSET, _report=Tr
     result.lag0_orientations = lag0_decisions
     result.lag_refinements = state.lag_refinements
     result.ancestral_violations = anc_violations
+    result.knowledge_unsupported = list(
+        getattr(state, "knowledge_unsupported", None) or []
+    )
+    result.knowledge_plan = getattr(state, "knowledge_plan", None)
+    _check_cdnots_output(result)
+    _report_knowledge_dropped(result)
     _reconcile_lag_refinements(result, state.discovery_pvalue_matrix, num_lags)
     if _report:
         _report_ancestral_violations(anc_violations)
@@ -3270,14 +3515,14 @@ def _report_ancestral_violations(violations):
     stacklevel = external_stacklevel()
     if ignored:
         warnings.warn(
-            "AncestralKnowledge constraint(s) name unknown variables and were "
+            "CausalKnowledge constraint(s) name unknown variables and were "
             "ignored: " + "; ".join(f"{k}({a}, {d})" for k, a, d in ignored),
             UserWarning,
             stacklevel=stacklevel,
         )
     if unmet:
         warnings.warn(
-            "AncestralKnowledge constraint(s) not satisfied by the result: "
+            "CausalKnowledge constraint(s) not satisfied by the result: "
             + "; ".join(unmet)
             + ". See result.ancestral_violations.",
             UserWarning,

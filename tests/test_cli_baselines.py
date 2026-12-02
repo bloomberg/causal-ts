@@ -590,3 +590,9 @@ def test_baseline_names_in_sync():
     assert in_registry == set(BASELINE_ALGORITHMS)
     assert set(cli._BASELINE_ALGORITHMS) == set(BASELINE_ALGORITHMS)
     assert set(BASELINE_ALGORITHMS) <= set(cli._BUILTIN_ALGORITHMS)
+
+
+@pytest.mark.parametrize("lags", ["1,1", "0,1"])
+def test_cli_rejects_a_lag_list_that_aliases_slots(tmp_path, ex2_csv, lags):
+    res = _discover(tmp_path, ex2_csv, "-a", "cdnots", "--lag-list", lags)
+    assert res.exit_code == 2 and "--lag-list" in res.output

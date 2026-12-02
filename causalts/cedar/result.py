@@ -43,7 +43,25 @@ class CedarResult(CausalResult):
         Total CI tests performed.
     pruned : bool
         Whether pruning was applied.
+    required_any : list of tuple
+        ``(cause_idx, effect_idx, lags)`` for each ``require_edge(..., quantifier="any")``
+        group with more than one admissible lag.
+    knowledge_unsupported : list of dict
+        ``quantifier="any"`` groups kept without a significant lag (also warned).
+    knowledge_plan : ConstraintPlan or None
+        The compiled ``knowledge=`` constraints the run enforced
+        (:meth:`CausalKnowledge.compile`); None without ``knowledge=``.
     """
+
+    knowledge_plan = None  # also for results pickled before the field
+
+    @property
+    def internal_var_names(self) -> tuple:
+        """The generated C nodes (:attr:`c_node_names`) among
+        :attr:`var_names`; ``knowledge=`` and :meth:`check_knowledge` do not
+        cover them."""
+        c_names = getattr(self, "c_node_names", None) or []
+        return tuple(v for v in self.var_names if v in c_names)
 
     def __init__(
         self,
@@ -67,6 +85,8 @@ class CedarResult(CausalResult):
         c_node_names: list | None = None,
         ar_violations: dict | None = None,
         ar_order: dict | None = None,
+        required_any: list | None = None,
+        knowledge_unsupported: list | None = None,
     ):
         self.cg_tig = graph
         self.val_matrix = val_matrix
@@ -87,6 +107,8 @@ class CedarResult(CausalResult):
         self.c_node_names = list(c_node_names or [])
         self.ar_violations = ar_violations or {}
         self.ar_order = ar_order or {}
+        self.required_any = list(required_any or [])
+        self.knowledge_unsupported = list(knowledge_unsupported or [])
         self._df = df
         self._scm_cache = {}
 
@@ -207,22 +229,23 @@ class CedarResult(CausalResult):
         required_ancestors=None,
         forbidden_ancestors=None,
     ):
-        """Build an :class:`~causalts.cdnots.ancestral.AncestralKnowledge` object.
+        """Build an :class:`~causalts.cdnots.ancestral.CausalKnowledge` object.
 
         Edge constraints are in Cedar's native 3-tuple or 4-tuple format.
-        Path constraints are (ancestor, descendant) name pairs.
+        Path constraints are (ancestor, descendant) name pairs; they are for
+        CDNOTS / CDNOTS+, and ``run_cedar`` raises if the knowledge has any.
 
         Returns
         -------
-        AncestralKnowledge
+        CausalKnowledge
         """
-        from ..cdnots.ancestral import AncestralKnowledge
+        from ..cdnots.ancestral import CausalKnowledge
 
-        ak = AncestralKnowledge()
+        ak = CausalKnowledge()
         for e in forbidden_edges or []:
-            ak.add_forbidden_edge(*e[:3], effect_lag=e[3] if len(e) > 3 else 0)
+            ak._add_legacy_edge(False, *e[:3], effect_lag=e[3] if len(e) > 3 else 0)
         for e in required_edges or []:
-            ak.add_required_edge(*e[:3], effect_lag=e[3] if len(e) > 3 else 0)
+            ak._add_legacy_edge(True, *e[:3], effect_lag=e[3] if len(e) > 3 else 0)
         for a, d in required_ancestors or []:
             ak.add_required_ancestor(a, d)
         for a, d in forbidden_ancestors or []:
@@ -233,21 +256,28 @@ class CedarResult(CausalResult):
         """Normalize edge constraints for reuse with run_cedar.
 
         Accepts 3-tuples ``(cause, effect, lag)`` or 4-tuples
-        ``(cause, effect, cause_lag, effect_lag)`` — the 4th element is dropped
-        so users can pass the same edge lists built for CDNOTS.
+        ``(cause, effect, cause_lag, effect_lag)``, read as the relative lag
+        ``cause_lag - effect_lag``, so users can pass the same edge lists built
+        for CDNOTS.
 
         Returns a :class:`types.SimpleNamespace` with ``.forbidden`` and
-        ``.required`` attributes (lists of 3-tuples) ready for::
+        ``.required`` attributes (lists of 3-tuples). ``run_cedar``'s
+        ``forbidden=`` / ``required=`` are deprecated; prefer
+        :meth:`make_knowledge` and ``knowledge=``::
 
-            bk = result.make_background_knowledge(forbidden=fps, required=fns)
-            run_cedar(..., forbidden=bk.forbidden, required=bk.required)
+            kn = result.make_knowledge(forbidden_edges=fps, required_edges=fns)
+            run_cedar(..., knowledge=kn)
         """
         from types import SimpleNamespace
 
-        def _norm(edges):
-            return [tuple(e[:3]) for e in (edges or [])]
+        from .discovery import _relative_edge
 
-        return SimpleNamespace(forbidden=_norm(forbidden), required=_norm(required))
+        def _norm(edges, req):
+            return [_relative_edge(e, required=req) for e in (edges or [])]
+
+        return SimpleNamespace(
+            forbidden=_norm(forbidden, False), required=_norm(required, True)
+        )
 
     # backward-compat alias
     plot_lag_dependancy = plot_lag_importance

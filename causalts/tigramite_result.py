@@ -112,6 +112,46 @@ def unresolved_marks(marks, names, present=None) -> list[dict]:
     return out
 
 
+def _search_domain(shape, info):
+    """Cells a tigramite run could consider: ``tau_min..tau_max``, narrowed to
+    the user's own ``link_assumptions`` (not knowledge). ``None`` when the run
+    did not record ``tau_min`` (older results)."""
+    tau_min = info.get("tau_min")
+    if tau_min is None:
+        return None
+    d, _, n_lags = shape
+    mask = np.zeros(shape, dtype=bool)
+    mask[:, :, int(tau_min) :] = True
+    mask[np.arange(d), np.arange(d), 0] = False  # a lag-0 self-loop is no link
+    la = info.get("search_link_assumptions")
+    if la is not None:
+        allowed = np.zeros(shape, dtype=bool)
+        for j, links in la.items():
+            for (i, tau), m in links.items():
+                lag = -int(tau)
+                if lag == 0 and str(m).strip().startswith("<"):
+                    continue  # i <-- j: the user ruled out i -> j at lag 0
+                if 0 <= lag < n_lags:
+                    allowed[i, j, lag] = True
+        mask &= allowed
+    return mask
+
+
+def _untestable(shape, info):
+    """Links whose deciding query abstained (``info["untested_links"]``), both
+    directions at lag 0; ``None`` when there are none."""
+    links = info.get("untested_links") or []
+    if not links:
+        return None
+    mask = np.zeros(shape, dtype=bool)
+    for i, j, tau in links:
+        if 0 <= int(tau) < shape[2]:
+            mask[i, j, int(tau)] = True
+            if int(tau) == 0:
+                mask[j, i, 0] = True
+    return mask
+
+
 class TigramiteResult(CausalResult):
     """Result of a tigramite run (PCMCI, PCMCI+, LPCMCI).
 
@@ -138,6 +178,9 @@ class TigramiteResult(CausalResult):
         :meth:`pds_filter`; ``info["graph_raw"]`` stays the unfiltered output.
     info : dict
         The wrapper's info dict.
+    knowledge_plan : ConstraintPlan or None
+        The compiled ``knowledge=`` constraints PCMCI / PCMCI+ enforced
+        (``info["knowledge_plan"]``); None without ``knowledge=``.
     bridge_policy : str
         ``"refuse"``: the DoWhy bridge (``estimate_effect``, ``fit_scm``, ...)
         raises while the marks hold unresolved links (``o-o``, ``x-x``,
@@ -162,6 +205,8 @@ class TigramiteResult(CausalResult):
         self.method = self.info.get("method")
         self.p_matrix = self.info.get("p_matrix")
         self.val_matrix = self.info.get("val_matrix")
+        # The compiled knowledge= constraints PCMCI(+) enforced, or None.
+        self.knowledge_plan = self.info.get("knowledge_plan")
         # to_marks / to_binary / plot read the marks from here; graph_raw is
         # an alias, so filters (tetrad_filter, ...) update both.
         marks = self.info.get("graph_raw")
@@ -173,6 +218,10 @@ class TigramiteResult(CausalResult):
         # cg_tig renders o-> as directed and drops lag-0 o-o / x-x and <->:
         # the DoWhy bridge must not read it as a DAG.
         self.bridge_policy = "refuse"
+        self.searched_mask = _search_domain(self.cg_tig.shape, self.info)
+        self.untestable_mask = _untestable(self.cg_tig.shape, self.info)
+        tau_min = self.info.get("tau_min")
+        self.searches_lag0 = None if tau_min is None else int(tau_min) == 0
         self._scm_cache = {}
 
     @property
@@ -491,8 +540,9 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
         Significance level: ``alpha_level`` for PCMCI, ``pc_alpha`` for
         PCMCI+ and LPCMCI. ``None`` keeps the wrapper's default.
     **kw
-        Passed to the wrapper (``tau_min``, ``fdr_method``, ``impute`` /
-        ``impute_kwargs`` for PCMCI and PCMCI+, ...). ``device`` is used only
+        Passed to the wrapper (``tau_min``, ``fdr_method``, ``knowledge``,
+        ``impute`` / ``impute_kwargs`` for PCMCI and PCMCI+, ...). ``device`` is
+        used only
         to build a causal-ts CI test. ``impute="var_em"`` fills missing values
         before the run and the result holds the filled data; PCMCI and PCMCI+
         also take ``"pairwise_complete"`` and ``"mi"``, which keep the gaps.

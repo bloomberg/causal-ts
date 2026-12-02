@@ -590,13 +590,13 @@ def test_run_cdnots_passes_its_skeleton_budget_to_the_vote(monkeypatch):
 
 def test_required_ancestor_knowledge_may_orient_a_conflict_edge():
     from causalts.cdnots.ancestral import (
-        AncestralKnowledge,
+        CausalKnowledge,
         apply_ancestral_constraints,
     )
 
     cg = _graph([(0, 1)], n_nodes=2, num_lags=0)
     cg.conflict_edges = {(0, 1), (1, 0)}
-    knowledge = AncestralKnowledge().add_required_ancestor("A", "B")
+    knowledge = CausalKnowledge().add_required_ancestor("A", "B")
     out, _ = apply_ancestral_constraints(
         meek(cg, num_lags=0), knowledge, ["A", "B"], num_lags=0, include_C=False
     )

@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
 
-from causalts.cdnots.ancestral import AncestralKnowledge
+from causalts.cdnots.ancestral import CausalKnowledge
 from causalts.cdnots.phase3_utils import (
     cdnots_discovery,
     make_background_knowledge,
@@ -254,7 +254,7 @@ def test_mci_drops_a_pruned_c_parent_from_the_base_set():
 
 def test_ancestor_pairs_count_every_c_column():
     # A, B + 2 C columns per slice: A(t-1) is node 4.
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("A", "B")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("A", "B")
     knowledge.add_required_ancestor("A", "B")
     for resolve in (
         knowledge.resolve_forbidden_ancestor_pairs,
@@ -280,9 +280,7 @@ def test_required_edge_lands_on_the_right_node_with_two_c_columns(fn):
     df = pd.DataFrame(
         np.random.default_rng(7).standard_normal((400, 2)), columns=["A", "B"]
     )
-    knowledge = AncestralKnowledge().add_required_edge(
-        "A", "B", cause_lag=1, effect_lag=0
-    )
+    knowledge = CausalKnowledge().add_required_edge("A", "B", cause_lag=1, effect_lag=0)
     res = fn(
         df,
         ParCorrGPU(np.zeros((2, 2)), device="cpu"),

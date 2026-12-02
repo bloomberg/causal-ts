@@ -434,7 +434,7 @@ def test_contiguous_lag_list_is_accepted():
         (dict(veto_alpha=1.5), "veto_alpha"),
         (dict(alpha_mci=-1), "alpha_mci"),
         (dict(addback_alpha=1e-4, lag_list=[1, 3]), "contiguous"),
-        (dict(addback_alpha=1e-4, lag_list=[]), "contiguous"),
+        (dict(addback_alpha=1e-4, lag_list=[]), "must not be empty"),
         (dict(addback_alpha=1e-4, max_conds_py=1), "max_conds"),
         (dict(addback_alpha=1e-4, orient_margin=float("nan")), "orient_margin"),
         (dict(addback_alpha=1e-4, num_lags=0), "num_lags"),
