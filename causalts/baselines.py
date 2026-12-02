@@ -11,7 +11,6 @@ import numpy as np
 import pandas as pd
 
 from .result import CausalResult
-from .utils.helpers import normalize_nullable_numeric
 
 
 def varlingam_discovery(df, max_lag=1, threshold=0.05):
@@ -530,6 +529,8 @@ def run_baseline(algorithm, df, max_lag=1, **kwargs):
             f"varlingam fits a VAR and needs at least one lag (max_lag >= 1), "
             f"got {max_lag}"
         )
+    from .utils.helpers import normalize_nullable_numeric
+
     if not isinstance(df, pd.DataFrame):
         df = pd.DataFrame(np.asarray(df))
     df = normalize_nullable_numeric(df)
