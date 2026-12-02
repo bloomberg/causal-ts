@@ -125,6 +125,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* A negative `max_lag` / `num_lags` now raises a clear `ValueError` in `run_cdnots`,
+  `run_cdnots_plus`, LGES/TGES/GES and `inspect_df`, and `--max-lag` rejects it in
+  `discover`, `inspect` and `generate`, instead of a pandas concatenate error or silent
+  acceptance (#225, #227).
 * Inside PCMCI, `CITestAdapter` gives `GCM`, `PCM` and `WGCM` the query's lag depth
   for their cross-fitting embargo, and `cut_off="2xtau_max"` selects the same samples
   as tigramite. P-values of these tests inside PCMCI change slightly.

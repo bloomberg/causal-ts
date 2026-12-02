@@ -343,6 +343,7 @@ def ges_discovery(
     if engine not in ("fast", "causal-learn"):
         raise ValueError(f"engine must be 'fast' or 'causal-learn', got {engine!r}")
 
+    _check_max_lag(max_lag)
     embedded, d = _lag_embed(df, max_lag)
 
     from .lges import temporal_forbidden
@@ -417,7 +418,7 @@ def ges_discovery(
 
 
 # Re-export LGES for convenience
-from .lges import lges_discovery, tges_discovery  # noqa: E402, F401
+from .lges import _check_max_lag, lges_discovery, tges_discovery  # noqa: E402, F401
 
 # ---------------------------------------------------------------------------
 # Result objects and named runners (CLI ``discover --algorithm`` / discover_df)
