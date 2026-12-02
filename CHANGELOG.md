@@ -172,6 +172,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   of a statsmodels `ValueError`. A column with no observed values now raises a
   `ValueError` naming it, instead of being returned all-NaN with a "singular matrix"
   warning (#219).
+
+* `graph_to_networkx`'s final cycle error now depends on `cycle_resolution`:
+  `"drop"` and `"first"` only resolve opposing lag-0 pairs, so when a longer
+  directed lag-0 cycle survives one of them the error asks the caller to orient
+  or remove a lag-0 edge instead of recommending the policy already in use.
+  `fit_scm`'s docstring records that it builds the graph with `"drop"` and may
+  still raise on such a cycle (#226).
 * `discover --json` listed the C node as `C<index>` (which could clash with a real
   column) and counted its links in `diagnostics`. C-node edges now take the result's
   `c_node_names` (made unique against the columns) and carry `"c_node": true`, and
