@@ -181,8 +181,12 @@ def _hbe_pvalue(stat, Ka, Kb):
 def _wild_bootstrap_pvalue(stat, K, L, n_samples=500, chunk_size=500, seed=None):
     n = K.shape[0]
     device = K.device
+    KL = K * L
+    dtype = KL.dtype if KL.is_floating_point() else torch.float32
+    if KL.dtype != dtype:
+        KL = KL.to(dtype)
     # Signs from a CPU generator, then moved: one seed, same draws everywhere.
-    gen = torch.Generator()
+    gen = torch.Generator(device="cpu")
     if seed is None:
         gen.seed()
     else:
@@ -196,13 +200,13 @@ def _wild_bootstrap_pvalue(stat, K, L, n_samples=500, chunk_size=500, seed=None)
         Q = (
             2
             * torch.randint(0, 2, (batch, n), generator=gen, device="cpu")
+            .to(dtype=dtype)
             .to(device)
-            .float()
             - 1
         )
-        QQ = Q.unsqueeze(2) * Q.unsqueeze(1)
-        KQ = QQ * K.unsqueeze(0)
-        boot_stats = torch.einsum("bij,ij->b", KQ, L) / (n**2)
+        # Contract Q with KL first so working memory stays O(n^2 + batch * n)
+        # instead of materializing (batch, n, n) intermediates.
+        boot_stats = ((Q @ KL) * Q).sum(dim=1) / (n**2)
         pval_count += (boot_stats > stat).sum().item()
         total += batch
 
