@@ -72,13 +72,213 @@ appended last) where `cg_tig[cause, effect, lag]` marks
 .. autofunction:: causalts.cdnots.phase3_utils.run_cdnots_plus
 ```
 
-## C basis & background knowledge
+## Background knowledge
+
+Pass a `CausalKnowledge` as `knowledge=`. It is the one documented way to give
+constraints, and each algorithm that accepts it either enforces every edge constraint
+or raises (ancestor constraints: see below). It holds three kinds of constraint:
+
+- **A direct link at given lags**: `forbid_edge(cause, effect, lags=...)` and
+  `require_edge(cause, effect, lags=...)`. `forbid_edge("a", "b", lags=1)` rules out
+  `a(t-1) → b(t)`; `lags=None` means every searched lag.
+- **A link at some lag in a range**: `require_edge(cause, effect, lags=range(1, 4))`.
+  With `quantifier="any"` (the default) the algorithm keeps one lag of the range,
+  chosen by its tests or score; with `quantifier="all"` it keeps every lag, which is
+  the same as requiring each lag.
+- **An ancestor** (a directed path of any length): `require_ancestor(a, d)` and
+  `forbid_ancestor(a, d)`.
+
+`exogenous`, `sink` and `tiers` are shorthands that compile to `forbid_edge` calls
+(see below). `add_forbidden_edge` / `add_required_edge` are deprecated and will be removed in
+0.31. The [background knowledge notebook](../examples/background_knowledge) shows
+every kind, the audit and the GRACE / REAP support.
+
+A forbidden lag-0 direction is ruled out in the returned graph, not left as an
+unoriented pair that still allows it: CDNOTS / CDNOTS+ orient the pair the allowed
+way, or remove the adjacency when that direction would close a directed cycle or
+complete a forbidden-ancestor path. Removed adjacencies are listed in
+`result.knowledge_dropped`, with a warning.
+
+```python
+from causalts import CausalKnowledge
+
+kn = (
+    CausalKnowledge()
+    .require_edge("rain", "river", lags=range(1, 4))  # at some lag in 1-3
+    .forbid_edge("river", "rain")                      # at no lag
+)
+result = run_cdnots_plus(df, ci_test, num_lags=4, knowledge=kn)
+result.knowledge_unsupported  # required lags kept without support in the data
+result.knowledge_dropped      # lag-0 adjacencies the knowledge removed
+result.knowledge_plan         # the compiled constraints the run enforced
+```
+
+| Constraint | Cedar | CDNOTS / CDNOTS+ | PCMCI / PCMCI+ | LGES / TGES / GES | GRACE / REAP | LPCMCI / RPCMCI |
+|---|---|---|---|---|---|---|
+| `forbid_edge`, `require_edge` at fixed lags | yes | yes | yes | yes | yes | no |
+| `require_edge(..., quantifier="any")` over a range | yes | yes | yes | yes | no | no |
+| `add_forbidden_edge`, `add_required_edge` (deprecated) | yes | yes | yes | yes | yes | no |
+| `require_ancestor`, `forbid_ancestor` | no | yes | no | no | no | no |
+
+Each algorithm checks the constraint kinds against this table before running and
+raises `NotImplementedError` for any it does not enforce (the table is generated from
+`causalts.knowledge_support.SUPPORTS`). A `quantifier="all"` range counts as fixed
+lags, and `exogenous` / `sink` / `tiers` as `forbid_edge`. LGES enforces edge
+knowledge in its fast engine.
+GRACE and REAP enforce fixed-lag edge knowledge at every stage: forbidden edges are
+never candidates (their gates stay closed and the grow rounds skip them), and required
+edges join the candidates and are never pruned (their gates are pinned open, and no
+cutoff, backward elimination or effect floor removes them). A required lag-0 edge needs
+a run that models lag 0 (`include_instantaneous=True` for GRACE,
+`contemporaneous=True` for REAP). GRACE-SS (`run_stability_selection`) does not take
+`knowledge=`.
+Edge constraints are always enforced; CDNOTS enforces ancestor constraints where it
+can and lists any it cannot meet in `result.ancestral_violations`, with a warning.
+Some combinations a supported kind cannot express raise `ValueError` before the run:
+a required edge outside the searched lags or backwards in time, a fixed required lag
+outside a `quantifier="any"` range of the same pair, required lag-0 edges that form a
+directed cycle, duplicate column names, a one-direction lag-0 forbid in
+PCMCI (which leaves lag-0 links unoriented; `forbid_edge(..., lags=None)` includes lag
+0, so pass `lags=range(1, tau_max + 1)` or use PCMCI+), and in Cedar with `target_var`
+a `quantifier="any"` range whose effect is not the target.
+
+Each run compiles the knowledge once, for its variables and searched lags, with
+`CausalKnowledge.compile`: the resulting `ConstraintPlan` (frozen) holds the forbidden
+and required `(cause, effect, lag)` cells, the `quantifier="any"` groups, the ancestor
+pairs and, for each cell, the calls that produced it. It is stored as
+`result.knowledge_plan` (`info["knowledge_plan"]` for the tuple-returning PCMCI(+) and
+LGES / TGES / GES) as a record of the constraints the run was given. Lags passed to
+`compile`, `forbid_edge` and `require_edge` must be integers >= 0 (NumPy integers
+included); a bool, a float (even `1.0`), a string, a negative lag or an empty lag
+domain raises. To check knowledge before a run, call `kn.compile(var_names, lags)`:
+`CausalKnowledge.validate()` checks only the legacy `add_*_edge` and ancestor
+constraints.
+
+`exogenous`, `sink` and `tiers` are shorthand for `forbid_edge` calls (constraint kind
+`lag_edge`), expanded once the variable names are known (an unknown name raises
+then), so they are accepted exactly where `forbid_edge` is. Self-lags
+(autoregression) always stay allowed. Their lag-0 part forbids one direction only, and
+plain PCMCI does not orient lag-0 links, so with `tau_min=0` PCMCI raises for them, as
+for a one-way lag-0 `forbid_edge`. Use PCMCI+ to enforce them, or run PCMCI with
+`tau_min=1`, which keeps only their lagged part (so
+`tiers(..., contemporaneous_only=True)` then constrains nothing).
+
+- `exogenous("x", ...)`: no edge into each variable from any other one, at any lag.
+- `sink("y", ...)`: no edge out of each variable into any other one.
+- `tiers([["a"], ["b", "c"], ["d"]])`: no edge from a later tier into an earlier one,
+  at any lag (`contemporaneous_only=True`: lag 0 only). Edges within a tier are free;
+  a variable in two tiers raises. Repeated `tiers()` calls build one order, chained
+  across calls (`[[a], [b]]` then `[[b], [c]]` also forbids `c → a`); a call that
+  contradicts it (a reversed pair, or a cycle) raises.
+
+In the `ConstraintPlan`, a cell from a shorthand names its call (e.g.
+`tiers([['a'], ['b']])`); a cell implied by chained `tiers()` calls names every call
+on the chain.
+
+```python
+kn = CausalKnowledge().exogenous("weather").tiers([["supply"], ["price", "demand"]])
+```
+
+Lower-level arguments remain for raw backend formats: `background_knowledge=`
+(a causal-learn `BackgroundKnowledge` over CDNOTS window nodes) and
+`link_assumptions=` (tigramite's format, for PCMCI / PCMCI+). Passing
+`background_knowledge=` with edge constraints in `knowledge=` raises (ancestor-only
+knowledge can be combined with it); `link_assumptions=` cannot be combined with
+`knowledge=`. Deprecated, to be removed in 0.31: Cedar's `forbidden=` / `required=` lists and
+`add_forbidden_edge` / `add_required_edge` (use `forbid_edge` / `require_edge` with
+`lags=cause_lag - effect_lag`; the deprecation warning names the exact call; with a
+gapped `lag_list` in CDNOTS the old lags were window slots, so pass the real lag). `AncestralKnowledge` is the earlier name of
+`CausalKnowledge`.
+
+### Checking a result against knowledge
+
+`result.check_knowledge(kn)` audits any finished result (CDNOTS(+), Cedar, PCMCI
+family, LGES, GRACE, LUCID, ...) against every constraint kind, whether or not the
+algorithm enforced it. It changes nothing. Each constraint lands in one of four
+lists: `satisfied` (the graph agrees with it), `violated` (the graph contradicts
+it), `unresolved` (the graph cannot decide it, e.g. the link is an unoriented `o-o`
+or the CI test could not be run there) or `not_evaluated` (none of its cells was
+searched). `check.ok` means every constraint is satisfied; `check.no_violations`
+only that none is violated. The rules in detail follow.
+
+`check_knowledge(kn)` compiles the
+knowledge you pass fresh, once, with `CausalKnowledge.compile`, against the result's
+observed names and its reconstructed search window. It does not read
+`result.knowledge_plan`, which stays the exact record of what the run received, so
+the audit reproduces the run's constraints only when you pass the same knowledge.
+Being compiled the way the algorithms compile it, it raises where they do
+(unknown or duplicate names, a lag both required and forbidden, a required lag-0
+cycle, ...), and each call is reported under its plan label. It is compiled over the
+result's lags plus every lag you name, so these errors are raised even outside the
+result's window, while a `lags=None` call still means every lag of the result's
+window (`compile(..., default_lags=...)`); cells outside the window are then
+`not_evaluated`. Nodes the algorithm generated itself (Cedar's time-index C nodes,
+`C_lin` etc., listed in `result.internal_var_names`) are left out of the names the
+knowledge is compiled over, as the run left them out: no constraint expands onto
+them, and one that names them raises (Cedar rejects it too, and refuses an observed
+column named like one of its C nodes). Their edges still count as paths for ancestor constraints; their unsearched cells do not (nothing causes a C node, and its lag-0 row stands for every lag). Each
+constraint lands in
+`satisfied`, `violated`, `unresolved` or
+`not_evaluated`, with the offending lags. The graph is read from `to_marks()`: `-->`
+is an edge, an empty cell or an arrowhead at the cause is none, and an unoriented or
+conflicting link (`o-o`, `x-x`, `o->`) leaves a constraint that turns on it
+unresolved, whether it requires or forbids the edge.
+
+An empty cell counts as absent only if the algorithm searched it. Results record
+their search domain per cell in `result.searched_mask` (Cedar: `target_var`,
+`include_lag0`, C rows at lag 0; PCMCI(+): `tau_min` and your own
+`link_assumptions`). Without a mask, an empty cell counts as searched only when
+the result class sets `searches_full_window = True` (CDNOTS(+)); otherwise it is
+not searched. Knowledge never narrows the domain: a cell that `knowledge=` (or
+CDNOTS's raw `background_knowledge`, which is what `knowledge=` compiles to)
+forbids counts as searched. Only the engine's own search settings, such as
+tigramite's `link_assumptions`, narrow it. A cell whose CI query could not be run (too few complete rows, a
+numerical failure; `result.untestable_mask`, from Cedar's and CDNOTS's
+`untested_queries` and PCMCI(+)'s `untested_links`; for GRACE / REAP, a forbidden cell
+whose test would have been undefined, e.g. a constant cause, and the contemporaneous
+step's untestable lag-0 pairs) is `unresolved`, "untestable",
+never satisfied or violated, whatever its mark: an edge kept there stands only
+because the test abstained, so a forbidden one is unresolved, not violated. Gate on
+`check.ok`, not `check.no_violations`, to catch it. A constraint is
+`not_evaluated` when none of its cells was searched, and `unresolved` when only some
+were; reasons say "searched and absent" or "not searched". Constraints are expanded
+as written, so `forbid_edge(a, b)` on a Cedar run without `include_lag0` is
+unresolved at lag 0. A `require_edge(..., quantifier="any")` range also forbids the
+pair at the lags outside it, as the algorithms enforce. Ancestors are directed paths
+in the summary graph (any lags, self-loops ignored); a path through unsearched cells
+leaves them unresolved, so on a run that did not search lag 0 only a definite path
+decides them. Legacy `add_*_edge` constraints use the
+relative lag `cause_lag - effect_lag`; on a gapped CDNOTS `lag_list` it is a window
+slot, as CDNOTS compiles it.
+
+```python
+kn = CausalKnowledge().forbid_edge("river", "rain").require_ancestor("rain", "flow")
+check = run_cedar(df, ci_test, 4, include_lag0=True).check_knowledge(kn)
+check.ok          # True when every constraint is satisfied (verified)
+check.violated    # [ConstraintCheck(constraint="forbid_edge('river', 'rain', lags=None)", lags=(1,), ...)]
+print(check.summary())
+```
+
+## C basis & knowledge API
 
 ```{eval-rst}
 .. autofunction:: causalts.cdnots.phase3_utils.make_c_array
 
-.. autoclass:: causalts.cdnots.ancestral.AncestralKnowledge
+.. autoclass:: causalts.cdnots.ancestral.CausalKnowledge
    :members:
+
+.. autoclass:: causalts.knowledge_check.KnowledgeCheck
+   :members:
+
+.. autoclass:: causalts.knowledge_check.ConstraintCheck
+
+.. autofunction:: causalts.knowledge_check.edge_status
+
+.. autoclass:: causalts.cdnots.ancestral.ConstraintPlan
+   :members:
+
+.. autoclass:: causalts.cdnots.ancestral.ConstraintSource
+   :members: label
 
 .. autofunction:: causalts.cdnots.phase3_utils.make_background_knowledge
 

@@ -91,7 +91,9 @@ class GraceResult(CausalResult):
         nothing was tested or the test was undefined (fewer than 10 residual
         degrees of freedom, a block inside the span of the other regressors, or
         no residual variation left), indistinguishable from each other.
-        Backward elimination is path dependent. Lag-0 entries are 1.0 (the
+        Backward elimination is path dependent. An edge required by
+        ``knowledge=`` is kept whatever its p-value, so it can be above
+        ``shrink_alpha``. Lag-0 entries are 1.0 (the
         shrink does not test lag-0 edges; ``contemporaneous_result`` holds the
         CDNOTS+ graph for them, without per-test p-values).
     edge_strength : np.ndarray or None
@@ -113,7 +115,47 @@ class GraceResult(CausalResult):
         (:func:`~causalts.effects.wrap.wrap_graph`); a symmetric pair is a cycle
         to DoWhy's DAG export, so it then needs an explicit ``cycle_resolution``
         policy.
+    knowledge_plan : ConstraintPlan or None
+        The compiled ``knowledge=`` the run enforced
+        (:meth:`~causalts.cdnots.ancestral.CausalKnowledge.compile`); None
+        without knowledge.
+    searched_mask : np.ndarray or None
+        ``run_cdnots_gated`` (``run_grace`` / ``run_reap``) only, boolean, same
+        shape as ``cg_tig``: the cells the run considered, so an audit can tell
+        "not found" from "not searched". The final candidates (gated, or in the
+        shrink's regressions; grow additions included), the pairs the grow
+        rounds tested, the own lags the ``ar_path`` self-loop test decided, and
+        lag 0 only when it is modelled. It is the search domain before
+        knowledge: a cell that ``knowledge=`` forbids counts as searched when a
+        stage would have considered it but for the knowledge (with GRACE's own
+        CDNOTS skeleton, which searches its whole window, every forbidden cell
+        at a searched lag; with a caller's ``skeleton``, a forbidden cell in it,
+        or one the grow rounds would have tested) and its test would have been
+        defined; where it would not, the cell is in ``untestable_mask``
+        instead. Conservative otherwise: a
+        cell outside the candidates that no test reached, an undefined test or
+        lag 0 when it is not modelled is False. Untestable cells are not part
+        of this mask. None for ``run_stability_selection``.
+    untestable_mask : np.ndarray or None
+        ``run_cdnots_gated`` only, boolean, same shape as ``cg_tig``: cells
+        whose test could not run, which an audit reports as unresolved
+        ("untestable"), never satisfied or violated. A knowledge-forbidden cell
+        whose test would have been undefined had it not been forbidden (the
+        grow test of adding its cause, or the ``ar_path`` self-loop test, with
+        an empty block, no new direction, no residual degrees of freedom or an
+        exact fit; e.g. a constant cause), and under ``contemporaneous`` the
+        lag-0 pairs ``contemporaneous_result`` marks untestable. None when
+        there are none.
+    searches_lag0 : bool or None
+        Whether lag-0 edges were searched (``include_instantaneous=True`` under
+        the gates, ``contemporaneous=True`` under the shrink); None for
+        ``run_stability_selection``.
     """
+
+    knowledge_plan = None  # also for results pickled before the field
+    searched_mask = None  # likewise
+    untestable_mask = None  # likewise
+    searches_lag0 = None  # likewise
 
     def __init__(
         self,
@@ -138,6 +180,10 @@ class GraceResult(CausalResult):
         edge_pvalue: np.ndarray | None = None,
         edge_strength: np.ndarray | None = None,
         contemporaneous_result=None,
+        knowledge_plan=None,
+        searched_mask=None,
+        searches_lag0=None,
+        untestable_mask=None,
     ):
         self.cg_tig = graph
         self.var_names = list(var_names)
@@ -160,6 +206,10 @@ class GraceResult(CausalResult):
         self.edge_pvalue = edge_pvalue
         self.edge_strength = edge_strength
         self.contemporaneous_result = contemporaneous_result
+        self.knowledge_plan = knowledge_plan
+        self.searched_mask = searched_mask
+        self.untestable_mask = untestable_mask
+        self.searches_lag0 = searches_lag0
 
     @property
     def candidate_graph(self):

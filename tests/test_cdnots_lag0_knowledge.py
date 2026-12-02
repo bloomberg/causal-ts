@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 from causalts import run_cdnots
-from causalts.cdnots.ancestral import AncestralKnowledge
+from causalts.cdnots.ancestral import CausalKnowledge
 from causalts.cdnots.phase3_utils import make_background_knowledge, run_cdnots_plus
 from causalts.ci_tests import ParCorrGPU
 
@@ -48,7 +48,7 @@ def test_unconstrained_edge_is_unoriented(df, algo):
 def test_required_lag0_edge_is_oriented(df, algo, via):
     """A required A -> B stayed o-o; CDNOTS+ then dropped it."""
     if via == "knowledge":
-        kw = {"knowledge": AncestralKnowledge().add_required_edge("A", "B", 0, 0)}
+        kw = {"knowledge": CausalKnowledge().add_required_edge("A", "B", 0, 0)}
     else:
         bk = make_background_knowledge(
             ["A", "B", "D"], 1, include_C=False, required=[("A", "B", 0, 0)]
@@ -60,7 +60,7 @@ def test_required_lag0_edge_is_oriented(df, algo, via):
 @pytest.mark.parametrize("algo", RUNNERS)
 def test_lag0_edge_forbidden_both_ways_is_removed(df, algo):
     """CDNOTS+'s MCI skeleton never checked contemporaneous forbids."""
-    k = AncestralKnowledge().add_forbidden_edge("A", "B", 0, 0)
+    k = CausalKnowledge().add_forbidden_edge("A", "B", 0, 0)
     k.add_forbidden_edge("B", "A", 0, 0)
     res = _run(df, algo, knowledge=k)
     assert _ab(res) == ("", 0, 0)
@@ -70,7 +70,7 @@ def test_lag0_edge_forbidden_both_ways_is_removed(df, algo):
 @pytest.mark.parametrize("algo", RUNNERS)
 def test_forbidding_one_lag0_direction_keeps_the_other(df, algo):
     """Forbidding B -> A removed the true A -> B adjacency."""
-    k = AncestralKnowledge().add_forbidden_edge("B", "A", 0, 0)
+    k = CausalKnowledge().add_forbidden_edge("B", "A", 0, 0)
     assert _ab(_run(df, algo, knowledge=k)) == ("-->", 1, 0)
 
 
@@ -83,17 +83,29 @@ def test_forbidden_lagged_edge_still_removes_the_adjacency():
     df = pd.DataFrame(x, columns=["A", "B"])
     ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
     assert run_cdnots(df, ci, num_lags=1, include_C=False).cg_tig[0, 1, 1]
-    k = AncestralKnowledge().add_forbidden_edge("A", "B", 1, 0)
+    k = CausalKnowledge().add_forbidden_edge("A", "B", 1, 0)
     res = run_cdnots(df, ci, num_lags=1, include_C=False, knowledge=k)
     assert not res.cg_tig[0, 1, 1]
 
 
 def test_mci_forbid_prepass_keeps_a_required_shifted_copy(df):
-    """A required copy protects its shift class from the both-ways forbid."""
-    k = AncestralKnowledge().add_forbidden_edge("A", "B", 0, 0)
-    k.add_forbidden_edge("B", "A", 0, 0).add_required_edge("A", "B", 1, 1)
-    res = _run(df, "cdnots+", knowledge=k)
+    """A required copy protects its shift class from the both-ways forbid
+    (raw background knowledge; through knowledge= the same cell is required
+    and forbidden, which raises)."""
+    names = list(df.columns)
+    bk = make_background_knowledge(
+        names,
+        1,
+        include_C=False,
+        forbidden=[("A", "B", 0, 0), ("B", "A", 0, 0)],
+        required=[("A", "B", 1, 1)],
+    )
+    res = _run(df, "cdnots+", background_knowledge=bk)
     assert res.to_binary(undirected="bidirected")[0, 1, 0]
+    k = CausalKnowledge()._add_legacy_edge(False, "A", "B", 0, 0)
+    k._add_legacy_edge(False, "B", "A", 0, 0)._add_legacy_edge(True, "A", "B", 1, 1)
+    with pytest.raises(ValueError, match="required and also forbidden"):
+        _run(df, "cdnots+", knowledge=k)
 
 
 def test_knowledge_orientation_refreshes_ancestry():
@@ -186,7 +198,7 @@ def test_required_edge_bypasses_the_ancestor_veto():
 
 def test_required_edge_stated_at_a_lag_orients_the_lag0_pair(df):
     """required ("A", "B", 1, 1) is the lag-0 relation one slice back."""
-    k = AncestralKnowledge().add_required_edge("A", "B", 1, 1)
+    k = CausalKnowledge().add_required_edge("A", "B", 1, 1)
     for algo in RUNNERS:
         assert _ab(_run(df, algo, knowledge=k)) == ("-->", 1, 0)
     # The named copy stays required as well as its lag-0 anchor.
@@ -200,8 +212,9 @@ def test_required_edge_stated_at_a_lag_orients_the_lag0_pair(df):
 
 
 def test_refused_anchor_orientation_is_not_copied():
-    """If the lag-0 orientation would complete a forbidden path, its copies stay
-    undirected too, so the window stays time-invariant."""
+    """If the allowed lag-0 orientation would complete a forbidden path, the
+    pair cannot be left undirected (that permits the forbidden B -> A): it is
+    removed, with its copies, so the window stays time-invariant."""
     from causalts.cdnots.skeleton_discovery import c_lag_cnst, initialize_graph
 
     cg = initialize_graph(np.zeros((10, 6)), None)
@@ -220,13 +233,14 @@ def test_refused_anchor_orientation_is_not_copied():
         forbidden_ancestor_pairs=[(5, 1)],  # D(t-1) must not reach B(t)
     )
     G = out.G.graph
-    assert G[0, 1] == G[1, 0] == -1  # refused at lag 0
-    assert G[3, 4] == G[4, 3] == -1  # and not copied to lag 1
+    assert G[0, 1] == G[1, 0] == 0  # removed at lag 0
+    assert G[3, 4] == G[4, 3] == 0  # and at lag 1
 
 
 def test_refused_anchor_is_not_re_decided_at_a_deeper_slice():
     """Raw knowledge forbidding B -> A in every slice: the refused lag-0 anchor
-    decides the whole shift class, so lag 1 is not oriented on its own."""
+    decides the whole shift class, so lag 1 is removed with it, not oriented
+    on its own."""
     from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
 
     from causalts.cdnots.skeleton_discovery import c_lag_cnst, initialize_graph
@@ -247,8 +261,8 @@ def test_refused_anchor_is_not_re_decided_at_a_deeper_slice():
         forbidden_ancestor_pairs=[(5, 1)],  # D(t-1) must not reach B(t)
     )
     G = out.G.graph
-    assert G[0, 1] == G[1, 0] == -1  # refused at lag 0
-    assert G[3, 4] == G[4, 3] == -1  # and lag 1 follows its anchor
+    assert G[0, 1] == G[1, 0] == 0  # removed at lag 0
+    assert G[3, 4] == G[4, 3] == 0  # and lag 1 follows its anchor
 
 
 def test_raw_knowledge_on_a_deeper_slice_orients_the_lag0_copy():
@@ -272,12 +286,15 @@ def test_raw_knowledge_on_a_deeper_slice_orients_the_lag0_copy():
 
 def test_forbid_implied_orientation_does_not_close_a_cycle():
     """A kept A - D adjacency with A -> B -> D required and A -> D forbidden:
-    orienting D -> A would close a directed cycle, so it stays undirected."""
+    orienting D -> A would close a directed cycle, and an undirected A - D
+    would still permit the forbidden A -> D, so the adjacency is removed in
+    every slice (time invariance)."""
     from causalts.cdnots.skeleton_discovery import c_lag_cnst, initialize_graph
 
     cg = initialize_graph(np.zeros((10, 6)), None)
     g = np.zeros((6, 6), dtype=int)
-    for x, y in [(0, 1), (1, 2), (0, 2)]:  # A0 - B0, B0 - D0, A0 - D0
+    # A - B, B - D, A - D in both slices
+    for x, y in [(0, 1), (1, 2), (0, 2), (3, 4), (4, 5), (3, 5)]:
         g[x, y] = g[y, x] = -1
     cg.G.graph = g
     bk = make_background_knowledge(
@@ -287,9 +304,33 @@ def test_forbid_implied_orientation_does_not_close_a_cycle():
         forbidden=[("A", "D", 0, 0)],
         required=[("A", "B", 0, 0), ("B", "D", 0, 0)],
     )
-    G = c_lag_cnst(cg, num_lags=1, include_C=False, background_knowledge=bk).G.graph
+    out = c_lag_cnst(cg, num_lags=1, include_C=False, background_knowledge=bk)
+    G = out.G.graph
     assert (G[0, 1], G[1, 0], G[1, 2], G[2, 1]) == (-1, 1, -1, 1)  # A -> B -> D
-    assert G[0, 2] == G[2, 0] == -1  # A - D left for the data
+    assert G[0, 2] == G[2, 0] == G[3, 5] == G[5, 3] == 0  # A - D removed
+    assert {(0, 2), (2, 0), (3, 5), (5, 3)} <= out.knowledge_removed
+
+
+def test_forbid_implied_removal_raises_when_a_copy_is_required():
+    """Removing the class is not allowed when knowledge also requires a copy."""
+    from causalts.cdnots.skeleton_discovery import c_lag_cnst, initialize_graph
+
+    cg = initialize_graph(np.zeros((10, 6)), None)
+    g = np.zeros((6, 6), dtype=int)
+    for x, y in [(0, 1), (1, 2), (0, 2), (3, 5)]:
+        g[x, y] = g[y, x] = -1
+    cg.G.graph = g
+    bk = make_background_knowledge(
+        ["A", "B", "D"],
+        1,
+        include_C=False,
+        required=[("A", "B", 0, 0), ("B", "D", 0, 0)],
+    )
+    # A0 -> D0 forbidden, but D1 -> A1 required: only the lag-1 slice says so
+    bk.add_forbidden_by_node(cg.G.nodes[0], cg.G.nodes[2])
+    bk.add_required_by_node(cg.G.nodes[5], cg.G.nodes[3])
+    with pytest.raises(ValueError, match="no graph satisfies it"):
+        c_lag_cnst(cg, num_lags=1, include_C=False, background_knowledge=bk)
 
 
 def test_required_ancestor_path_avoids_a_one_sided_forbidden_direction():
@@ -307,7 +348,7 @@ def test_required_ancestor_path_avoids_a_one_sided_forbidden_direction():
         g[x, y] = g[y, x] = -1
     cg.G.graph = g
     ak = (
-        AncestralKnowledge()
+        CausalKnowledge()
         .add_forbidden_edge("A", "B", 0, 0)
         .add_required_ancestor("A", "D")
     )
@@ -336,7 +377,7 @@ def test_required_ancestor_path_honours_the_lag0_anchor_on_a_deeper_slice():
         g[x, y], g[y, x] = -1, 1
     cg.G.graph = g
     ak = (
-        AncestralKnowledge()
+        CausalKnowledge()
         .add_forbidden_edge("A", "B", 0, 0)
         .add_required_ancestor("A", "D")
     )

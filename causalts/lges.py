@@ -669,7 +669,8 @@ def _backward_step(
         for y in range(p):
             if A[x, y] == 0:
                 continue
-            if required[x, y] != 0:
+            # An undirected required edge appears as both (x, y) and (y, x).
+            if required[x, y] != 0 or required[y, x] != 0:
                 continue
 
             operators = _score_valid_delete_operators(
@@ -715,6 +716,8 @@ def _turning_step(
             continue
         # The operator creates x -> y, so that is the direction to check.
         if forbidden[x, y] != 0:
+            continue
+        if required[y, x] != 0:  # would reverse a required edge
             continue
 
         operators = _score_valid_turn_operators(
@@ -1075,7 +1078,174 @@ def temporal_forbidden(d, max_lag):
     return forbidden
 
 
-def lges_discovery(df, max_lag=1, mode="lges", lambda_value=None):
+# ---------------------------------------------------------------------------
+# Lag-range knowledge (CausalKnowledge.forbid_edge / require_edge)
+# ---------------------------------------------------------------------------
+
+
+def _var_names(df, d):
+    """The variables' identities for knowledge: the DataFrame's own labels
+    (integers, the pandas default, included), so knowledge names them as
+    the columns do. Messages format them with ``str``/``repr``."""
+    if isinstance(df, pd.DataFrame):
+        return list(df.columns)
+    return [f"X{i}" for i in range(d)]
+
+
+def _knowledge_setup(knowledge, var_names, d, max_lag, score_class, forbidden):
+    """Translate ``knowledge`` into the search's matrices.
+
+    Forbidden lags are forbidden at every shift of the window (the process is
+    stationary); a required lag is an edge into the present block, placed in
+    the starting graph and never deleted or reversed. A ``quantifier="any"`` group
+    starts with the lag whose insertion gains the most score, protected the
+    same way; the other lags of the range stay free.
+
+    Returns ``(forbidden, required, A0, setup)``.
+    """
+    from .knowledge_support import check_supported
+
+    check_supported(knowledge, "LGES / TGES / GES")
+    lc = knowledge.compile(var_names, range(max_lag + 1), legacy_edges=True)
+    n = d * (max_lag + 1)
+    forbidden = np.array(forbidden, dtype=float, copy=True)
+    required = np.zeros((n, n))
+    A0 = np.zeros((n, n))
+    for ci, ei, lag in lc.forbidden:
+        for s in range(max_lag - lag + 1):
+            forbidden[(lag + s) * d + ci, s * d + ei] = 1
+
+    def add(ci, ei, lag):
+        A0[lag * d + ci, ei] = 1
+        required[lag * d + ci, ei] = 1
+        if lag == 0:  # a required c -> e rules out e -> c, at every shift
+            for s in range(max_lag + 1):
+                forbidden[s * d + ei, s * d + ci] = 1
+
+    for cell in sorted(lc.required):
+        add(*cell)
+
+    def reaches(src, dst):  # directed lag-0 path src -> ... -> dst in A0
+        seen, stack = {src}, [src]
+        while stack:
+            u = stack.pop()
+            if u == dst:
+                return True
+            for v in np.flatnonzero(A0[u, :d]).tolist():
+                if v not in seen:
+                    seen.add(v)
+                    stack.append(v)
+        return False
+
+    for ci, ei, lag in sorted(lc.required):
+        if lag == 0 and reaches(ei, ci):
+            raise ValueError(
+                f"the required lag-0 edges form a cycle through {var_names[ci]} "
+                f"-> {var_names[ei]}; lag-0 edges must be acyclic"
+            )
+    kept = {}
+    for (ci, ei), lags in lc.any_groups:
+        # lag 0 would close a lag-0 cycle when e already reaches c at lag 0
+        cand = [lg for lg in lags if lg > 0 or not reaches(ei, ci)]
+        if not cand:
+            raise ValueError(
+                f"require_edge({var_names[ci]!r}, {var_names[ei]!r}, quantifier='any'): "
+                "its only lag, 0, would close a cycle of lag-0 edges"
+            )
+        pa_e = set(np.flatnonzero(A0[:, ei]).tolist())
+        base = score_class.local_score(ei, pa_e)
+        gain = {
+            lag: score_class.local_score(ei, pa_e | {lag * d + ci}) - base
+            for lag in cand
+        }
+        best = max(cand, key=lambda lg: (gain[lg], -lg))
+        add(ci, ei, best)
+        kept[(ci, ei)] = (best, lags)
+    A0 = pdag_to_cpdag(A0, forbidden)
+    return forbidden, required, A0, (lc, kept)
+
+
+def _knowledge_finish(G_hat, cpdag, forbidden, score_class, var_names, d, setup):
+    """Make ``G_hat`` honour the knowledge and report weak "any" lags.
+
+    An undirected CPDAG edge renders in both directions at lag 0, so the
+    direction knowledge rules out is cleared. A kept ``quantifier="any"`` lag the
+    score would rather delete (the final graph with it scores no better than
+    without it) is a violation, warned and returned.
+    """
+    import warnings
+
+    from ._warnings import external_stacklevel
+
+    lc, kept = setup
+    for ci, ei, lag in lc.forbidden:
+        G_hat[ci, ei, lag] = 0
+    for ci, ei, lag in lc.required:
+        G_hat[ci, ei, lag] = 1
+        if lag == 0:
+            G_hat[ei, ci, 0] = 0
+    try:
+        dag = pdag_to_dag(cpdag, forbidden)
+    except ValueError:
+        dag = None
+    violations = []
+    for (ci, ei), (lag, lags) in kept.items():
+        G_hat[ci, ei, lag] = 1
+        if lag == 0:
+            G_hat[ei, ci, 0] = 0
+        u = lag * d + ci
+        if dag is not None:
+            pa = set(np.flatnonzero(dag[:, ei]).tolist()) | {u}
+        else:  # no consistent extension: parents and undirected neighbours
+            pa = set(np.flatnonzero(cpdag[:, ei]).tolist()) | {u}
+        delta = score_class.local_score(ei, pa) - score_class.local_score(ei, pa - {u})
+        if delta > 0:
+            continue
+        rec = {
+            "cause": var_names[ci],
+            "effect": var_names[ei],
+            "lags": tuple(lags),
+            "kept_lags": [lag],
+            "score_gain": {lag: float(delta)},
+        }
+        violations.append(rec)
+        warnings.warn(
+            f"Required edge {rec['cause']} -> {rec['effect']} (quantifier='any', "
+            f"lags={list(lags)}) does not improve the score at any lag; kept at "
+            f"lag {lag} (score gain {delta:.3g}).",
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
+    from .cdnots.ancestral import check_plan_output
+
+    # Final invariant: forbidden cells absent, required and kept lags present,
+    # the required and kept lag-0 edges acyclic.
+    check_plan_output(
+        G_hat,
+        lc.forbidden,
+        lc.required,
+        [(pair, (lag,)) for pair, (lag, _lags) in kept.items()],
+        var_names,
+        "LGES",
+    )
+    return violations
+
+
+def _search(score_class, forbidden, knowledge, var_names, d, max_lag, **fit_kw):
+    """``fit`` with optional knowledge; returns ``(cpdag, metrics, forbidden, setup)``."""
+    if knowledge is None:
+        cpdag, metrics = fit(score_class, forbidden=forbidden, **fit_kw)
+        return cpdag, metrics, forbidden, None
+    forbidden, required, A0, setup = _knowledge_setup(
+        knowledge, var_names, d, max_lag, score_class, forbidden
+    )
+    cpdag, metrics = fit(
+        score_class, A0=A0, required=required, forbidden=forbidden, **fit_kw
+    )
+    return cpdag, metrics, forbidden, setup
+
+
+def lges_discovery(df, max_lag=1, mode="lges", lambda_value=None, knowledge=None):
     """Run LGES on lag-embedded time series data.
 
     Parameters
@@ -1090,13 +1260,27 @@ def lges_discovery(df, max_lag=1, mode="lges", lambda_value=None):
         ``"ges"`` (vanilla GES).
     lambda_value : float or None
         BIC penalty. If *None*, uses ``0.5 * log(n)``.
+    knowledge : CausalKnowledge or None
+        Edge constraints over lags
+        (:meth:`~causalts.cdnots.ancestral.CausalKnowledge.forbid_edge`,
+        :meth:`~causalts.cdnots.ancestral.CausalKnowledge.require_edge`, and the
+        lag-specific ``add_forbidden_edge`` / ``add_required_edge``).
+        Forbidden lags are forbidden at every shift of the window. Required
+        lags start in the graph and are never deleted or reversed. Under
+        ``quantifier="any"`` the lag with the best score gain is inserted first and
+        protected, so it is a parent when the effect's other parents are
+        scored; if the final graph scores no better with it,
+        ``info["knowledge_unsupported"]`` lists it (with ``score_gain``) and a
+        warning is raised. Ancestor constraints raise.
 
     Returns
     -------
     G_hat : ndarray, shape ``(d, d, max_lag+1)``
         Estimated graph in ``[cause, effect, lag]`` format.
     info : dict
-        ``method``, ``mode``, ``score``, ``cpdag``, ``metrics``.
+        ``method``, ``mode``, ``score``, ``cpdag``, ``metrics`` (and
+        ``knowledge_unsupported`` and ``knowledge_plan``, the compiled
+        constraints, when ``knowledge`` is given).
     """
     data = df.values if isinstance(df, pd.DataFrame) else np.asarray(df)
     T_orig, d = data.shape
@@ -1124,8 +1308,16 @@ def lges_discovery(df, max_lag=1, mode="lges", lambda_value=None):
         raise ValueError(f"Unknown mode: {mode!r}. Use 'lges', 'lges-safe', or 'ges'.")
 
     # Run LGES with temporal constraints
-    cpdag, metrics = fit(
-        score_class, score_based=score_based, prune=prune, forbidden=forbidden
+    names = _var_names(df, d)
+    cpdag, metrics, forbidden, setup = _search(
+        score_class,
+        forbidden,
+        knowledge,
+        names,
+        d,
+        max_lag,
+        score_based=score_based,
+        prune=prune,
     )
 
     # Extract (d, d, max_lag+1) graph from CPDAG over embedded variables
@@ -1157,11 +1349,16 @@ def lges_discovery(df, max_lag=1, mode="lges", lambda_value=None):
         "cpdag": cpdag,
         "metrics": metrics,
     }
+    if setup is not None:
+        info["knowledge_unsupported"] = _knowledge_finish(
+            G_hat, cpdag, forbidden, score_class, names, d, setup
+        )
+        info["knowledge_plan"] = setup[0]
 
     return G_hat, info
 
 
-def tges_discovery(df, max_lag=1, mode="lges", lambda_value=None):
+def tges_discovery(df, max_lag=1, mode="lges", lambda_value=None, knowledge=None):
     """Run TGES on lag-embedded time series data.
 
     Temporal GES (Larsen et al. 2025) extends GES/LGES with tiered background
@@ -1182,6 +1379,8 @@ def tges_discovery(df, max_lag=1, mode="lges", lambda_value=None):
         ``"ges"`` (vanilla GES).
     lambda_value : float or None
         BIC penalty. If *None*, uses ``0.5 * log(n)``.
+    knowledge : CausalKnowledge or None
+        Edge constraints over lags; see :func:`lges_discovery`.
 
     Returns
     -------
@@ -1222,8 +1421,16 @@ def tges_discovery(df, max_lag=1, mode="lges", lambda_value=None):
     else:
         raise ValueError(f"Unknown mode: {mode!r}. Use 'lges', 'lges-safe', or 'ges'.")
 
-    cpdag, metrics = fit(
-        score_class, score_based=score_based, prune=prune, forbidden=forbidden
+    names = _var_names(df, d)
+    cpdag, metrics, forbidden, setup = _search(
+        score_class,
+        forbidden,
+        knowledge,
+        names,
+        d,
+        max_lag,
+        score_based=score_based,
+        prune=prune,
     )
 
     # Orient remaining undirected edges using tier membership
@@ -1252,5 +1459,10 @@ def tges_discovery(df, max_lag=1, mode="lges", lambda_value=None):
         "tiered_cpdag": tiered_cpdag,
         "metrics": metrics,
     }
+    if setup is not None:
+        info["knowledge_unsupported"] = _knowledge_finish(
+            G_hat, cpdag, forbidden, score_class, names, d, setup
+        )
+        info["knowledge_plan"] = setup[0]
 
     return G_hat, info

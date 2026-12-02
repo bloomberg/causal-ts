@@ -1143,6 +1143,13 @@ def discover(
     device = ctx.obj["device"]
     var_name_list = _parse_comma_list(var_names)
     lag_list_parsed = _parse_comma_list(lag_list, int)
+    if lag_list_parsed is not None:
+        from .cdnots.ancestral import strict_lag_window
+
+        try:  # distinct lags >= 1: each labels one graph slot
+            strict_lag_window(lag_list_parsed, "--lag-list")
+        except (TypeError, ValueError) as err:
+            raise click.BadParameter(str(err), param_hint="--lag-list") from None
 
     _log(ctx, f"Reading data from {data}")
     # Checked before the output directory exists, so a bad file leaves nothing.

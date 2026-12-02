@@ -280,6 +280,16 @@ def _added(tests, pvals, effects, q, effect_floor, d, L):
     return added
 
 
+def _grow_result(tests, pvals, effects, q, effect_floor, d, L, return_tested):
+    added = _added(tests, pvals, effects, q, effect_floor, d, L)
+    if not return_tested:
+        return added, len(tests)
+    tested = np.zeros((d, d, L + 1), dtype=bool)
+    for c, e, lag in tests:
+        tested[c, e, lag] = True
+    return added, len(tests), tested
+
+
 def grow_candidates(
     X: np.ndarray,
     est: np.ndarray,
@@ -292,6 +302,8 @@ def grow_candidates(
     interactions: bool = False,
     nuisance_basis: Optional[str] = None,
     effect_floor: float = 0.0,
+    return_tested: bool = False,
+    probe: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, int]:
     """Test every lagged pair outside ``skeleton`` against the current model.
 
@@ -351,6 +363,16 @@ def grow_candidates(
         Boolean (d, d, max_lag+1) of edges to add (lags >= 1 only).
     n_tests : int
         Number of pairs tested.
+    tested : numpy.ndarray
+        With ``return_tested``: boolean (d, d, max_lag+1), the pairs tested
+        (defined tests only).
+    probe_defined : numpy.ndarray
+        Only when ``probe`` is given (a boolean (d, d, max_lag+1) array of
+        cells, lag 0 allowed): whether each probe cell's test would be defined
+        against the current model (a non-empty block adding a direction, with
+        residual degrees of freedom and no exact fit). Probe cells are not
+        tested: they enter no BH family and change nothing else, so a caller
+        can ask about cells it left out (e.g. knowledge-forbidden ones).
     """
     if basis not in ("rff", "spline"):
         raise ValueError(f"basis must be 'rff' or 'spline', got {basis!r}")
@@ -373,6 +395,9 @@ def grow_candidates(
     }
 
     nfeats = _nuisance_features(Z, feats, nuisance_basis, basis)
+    if probe is not None:
+        probe = np.asarray(probe, dtype=bool)
+        defined = np.zeros((d, d, L + 1), dtype=bool)
 
     tests, pvals, effects = [], [], []
     for e in range(d):
@@ -408,7 +433,26 @@ def grow_candidates(
             tests.append((c, e, lag))
             pvals.append(f_dist.sf(stat, df1, df2))
             effects.append(_adjusted_r2(rss0, rss1, df1, df2))
-    return _added(tests, pvals, effects, q, effect_floor, d, L), len(tests)
+        if probe is not None:
+            for c, lag in zip(*np.nonzero(probe[:, e, :])):
+                phi = feats.get((c, lag))
+                if phi is None:  # lag 0
+                    phi = feature_block(Z[:, c, lag], basis)
+                defined[c, e, lag] = _test_defined(phi, Q, r, n)
+    out = _grow_result(tests, pvals, effects, q, effect_floor, d, L, return_tested)
+    return out if probe is None else (*out, defined)
+
+
+def _test_defined(phi, Q, r, n) -> bool:
+    """Whether the nested F-test of adding ``phi`` to the nuisance ``Q`` (with
+    residual ``r``) is defined, as :func:`grow_candidates` decides it."""
+    if phi.shape[1] == 0:
+        return False
+    df1 = _block_df(phi, Q)
+    phi = phi - Q @ (Q.T @ phi)
+    coef, *_ = np.linalg.lstsq(phi, r, rcond=None)
+    rss1 = np.sum((r - phi @ coef) ** 2)
+    return bool(df1 > 0 and n - Q.shape[1] - df1 > 0 and rss1 > 0)
 
 
 def grow_variance_candidates(
@@ -423,6 +467,7 @@ def grow_variance_candidates(
     nuisance_basis: Optional[str] = "spline",
     exog: Optional[np.ndarray] = None,
     effect_floor: float = 0.0,
+    return_tested: bool = False,
 ) -> Tuple[np.ndarray, int]:
     """Propose lagged edges that act on a target's noise scale rather than its mean.
 
@@ -473,6 +518,9 @@ def grow_variance_candidates(
         Boolean (d, d, max_lag+1) of edges to add (lags >= 1 only).
     n_tests : int
         Number of pairs tested.
+    tested : numpy.ndarray
+        With ``return_tested``: boolean (d, d, max_lag+1), the pairs tested
+        (defined tests only).
     """
     _check_nuisance(nuisance_basis)
     if transform == "rank":
@@ -517,7 +565,7 @@ def grow_variance_candidates(
             tests.append((c, e, lag))
             pvals.append(f_dist.sf(stat, df1, df2))
             effects.append(_adjusted_r2(rss0, rss1, df1, df2))
-    return _added(tests, pvals, effects, q, effect_floor, d, L), len(tests)
+    return _grow_result(tests, pvals, effects, q, effect_floor, d, L, return_tested)
 
 
 def self_loop_test(
@@ -530,6 +578,8 @@ def self_loop_test(
     exog: Optional[np.ndarray] = None,
     return_pvalues: bool = False,
     test_basis: str = "union",
+    exclude: Optional[np.ndarray] = None,
+    return_defined: bool = False,
 ):
     """Decide self-loops with a per-lag partial F-test (used by ``ar_path``).
 
@@ -585,12 +635,22 @@ def self_loop_test(
         it kept about half the true self-loops, the union about three quarters,
         with about as many false self-loops, and the union was at least as
         powerful on nonlinear own-lag effects (sine, kink, absolute value).
+    exclude : numpy.ndarray or None
+        Boolean (d, d, max_lag+1): own lags ``exclude[e, e, lag]`` (forbidden
+        self-loops) are neither tested nor conditioned on; their p-value stays
+        NaN without counting as undefined.
+    return_defined : bool
+        Also return a boolean (d, d, max_lag+1) array: on the diagonal, whether
+        each own lag's test is defined (its p-value is not NaN), and for an
+        ``exclude`` own lag whether its test would be defined given the tested
+        own lags. The excluded lag's test does not change the other outputs.
 
     Returns
     -------
-    numpy.ndarray or (numpy.ndarray, numpy.ndarray)
+    numpy.ndarray or tuple
         Boolean (d, d, max_lag+1) array with entries only on the diagonal; with
-        ``return_pvalues``, also the float array of p-values in the same layout.
+        ``return_pvalues``, also the float array of p-values in the same layout;
+        with ``return_defined``, last, the defined mask.
     """
     _check_nuisance(nuisance_basis)
     if test_basis not in ("union", "rff"):
@@ -622,6 +682,7 @@ def self_loop_test(
     ex = [c[:, None] for c in _exog_columns(exog, T, L)]
     out = np.zeros((d, d, L + 1), dtype=bool)
     pv = np.full((d, d, L + 1), np.nan)
+    defined = np.zeros((d, d, L + 1), dtype=bool)
     for e in range(d):
         y = Z[:, e, 0]
         base = (
@@ -652,6 +713,10 @@ def self_loop_test(
                     tested[lag] = [spline_basis(z)]
                 else:  # the own lag alone and its spline, each at alpha / 2
                     tested[lag] = [z[:, None], spline_basis(z, n_knots=4)]
+        excluded = {}
+        if exclude is not None:
+            excluded = {lag: b for lag, b in tested.items() if exclude[e, e, lag]}
+            tested = {lag: b for lag, b in tested.items() if not exclude[e, e, lag]}
         own_n = {
             lag: (
                 _rff_basis(Z[:, e, lag])
@@ -660,14 +725,13 @@ def self_loop_test(
             )
             for lag in tested
         }
-        for lag in tested:
-            # Tested own lag, the other own lags as nuisance.
-            others = [own_n[k] for k in tested if k != lag]
+
+        def lag_pvalues(blocks, others):
             red = np.column_stack(base + others)
             rr = y - red @ np.linalg.lstsq(red, y, rcond=None)[0]
             rk_r = np.linalg.matrix_rank(red)
             ps, last_df1 = [], 0
-            for block in tested[lag]:  # nested blocks: the spline contains the lag
+            for block in blocks:  # nested blocks: the spline contains the lag
                 full = np.column_stack(base + [block] + others)
                 rf = y - full @ np.linalg.lstsq(full, y, rcond=None)[0]
                 rk_f = np.linalg.matrix_rank(full)
@@ -682,13 +746,25 @@ def self_loop_test(
                 ps.append(
                     float(f_dist.sf(((rss_r - rss_f) / df1) / (rss_f / df2), df1, df2))
                 )
+            return ps
+
+        for lag in tested:
+            # Tested own lag, the other own lags as nuisance.
+            ps = lag_pvalues(tested[lag], [own_n[k] for k in tested if k != lag])
             if not ps:
                 continue
             # Bonferroni over the distinct tests actually run
             p = min(1.0, len(ps) * min(ps))
             pv[e, e, lag] = p
             out[e, e, lag] = p < alpha
-    n_undefined = int(sum(np.isnan(pv[e, e, 1:]).sum() for e in range(d)))
+        if return_defined:  # an excluded lag's test, the tested own lags as nuisance
+            for lag in excluded:
+                ps = lag_pvalues(excluded[lag], [own_n[k] for k in tested])
+                defined[e, e, lag] = bool(ps)
+    skip = np.zeros((d, d, L + 1), bool) if exclude is None else np.asarray(exclude)
+    n_undefined = int(
+        sum((np.isnan(pv[e, e, 1:]) & ~skip[e, e, 1:]).sum() for e in range(d))
+    )
     if n_undefined:
         warnings.warn(
             f"self_loop_test: {n_undefined} of {d * L} self-loop tests are undefined "
@@ -698,7 +774,11 @@ def self_loop_test(
             UserWarning,
             stacklevel=2,
         )
-    return (out, pv) if return_pvalues else out
+    ret = (out, pv) if return_pvalues else (out,)
+    if return_defined:
+        defined |= ~np.isnan(pv)
+        ret = (*ret, defined)
+    return ret if len(ret) > 1 else out
 
 
 def _block_effect(resp, Q, phi):
@@ -727,6 +807,7 @@ def prune_effect_floor(
     basis: str = "rff",
     nuisance_basis: Optional[str] = "spline",
     relative: float = 0.0,
+    protect: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Drop lagged cross edges whose unique effect on their target is below a floor.
 
@@ -768,6 +849,10 @@ def prune_effect_floor(
         In [0, 1): a target's threshold is also at least this fraction of its strongest
         cross edge's effect, so it scales with the target's signal (a target with one
         cross parent only meets ``effect_floor``).
+    protect : numpy.ndarray or None
+        Boolean (d, d, max_lag+1): edges that are never removed (required edges).
+        They stay in the conditioning set and count towards ``relative``'s
+        strongest effect.
 
     Returns
     -------
@@ -819,12 +904,22 @@ def prune_effect_floor(
         lag0 = _lag0_parent_blocks(Z, est, e, nuisance_basis, basis)
         tau = None
         while True:
-            scored = {p: effect(e, keep, p, lag0) for p in keep if p[0] != e}
+            # Protected edges are scored only when they set ``relative``'s top.
+            score_all = protect is None or (tau is None and relative > 0)
+            scored = {
+                p: effect(e, keep, p, lag0)
+                for p in keep
+                if p[0] != e and (score_all or not protect[p[0], e, p[1]])
+            }
             scored = {p: v for p, v in scored.items() if v is not None}
             if not scored:
                 break
             if tau is None:
                 tau = max(effect_floor, relative * max(scored.values()))
+            if protect is not None:
+                scored = {p: v for p, v in scored.items() if not protect[p[0], e, p[1]]}
+                if not scored:
+                    break
             worst = min(scored, key=lambda p: (scored[p], p))
             if scored[worst] >= tau:
                 break

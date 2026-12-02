@@ -77,8 +77,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `read_dataframe(path, index_col=...)` does the same in Python (#130).
 * `read_dataframe` and the CLI read compressed CSV (`.csv.gz`, `.csv.bz2`, `.csv.zip`,
   `.csv.xz`, `.csv.zst`) and tab-separated `.tsv` files (#128).
+* `CausalKnowledge` (the new name of `AncestralKnowledge`, which still works), passed as
+  `knowledge=`, is the one way to give background knowledge to CEDAR, CDNOTS / CDNOTS+,
+  `run_pcmci` / `run_pcmciplus`, `lges_discovery` / `tges_discovery` / `ges_discovery`,
+  GRACE and REAP. `forbid_edge(cause, effect, lags=None)` and
+  `require_edge(cause, effect, lags=None, quantifier="any")` take a lag, a range or every
+  searched lag; `quantifier="any"` keeps at least one lag of the range and lists a kept
+  lag without support in the data in `result.knowledge_unsupported` (with a warning).
+  `exogenous(...)`, `sink(...)` and `tiers(...)` are shorthand for `forbid_edge` calls.
+* `causalts.knowledge_support.SUPPORTS` lists the constraint kinds each algorithm
+  enforces; an algorithm raises `NotImplementedError` for any other kind instead of
+  ignoring it. `CausalKnowledge.compile(var_names, lags)` returns the `ConstraintPlan`
+  a run enforces, stored as `result.knowledge_plan` (`info["knowledge_plan"]` for the
+  tuple-returning wrappers).
+* `result.check_knowledge(kn)` audits any result against a `CausalKnowledge` and lists
+  each constraint as satisfied, violated, unresolved or not evaluated. Nothing is
+  enforced.
+* `run_cdnots(skeleton_early_stop=True)`: an opt-in, faster stable skeleton search that
+  skips tests that cannot change the skeleton and runs separating-set tests only when
+  orientation needs them. Off by default.
+* The background knowledge notebook (`examples/background_knowledge.ipynb`) covers the
+  full `CausalKnowledge` API.
 
 ### Changed
+
+* CEDAR's `forbidden=` / `required=` lists and `CausalKnowledge.add_forbidden_edge` /
+  `add_required_edge` are deprecated (removal planned for 0.31); use `knowledge=` with
+  `forbid_edge` / `require_edge`. The warning names the replacement call.
 
 * With missing values, an untestable CI query is no longer read as independence:
   CDNOTS, CDNOTS+ and PCMCI keep the adjacency, Cedar skips the decision, and the

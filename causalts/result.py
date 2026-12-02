@@ -37,6 +37,38 @@ class CausalResult:
     cg_tig: np.ndarray
     var_names: list[str]
 
+    #: Which cells the algorithm's search domain held, before knowledge: a
+    #: boolean array like :attr:`cg_tig`, ``searched_mask[cause, effect, lag]``
+    #: true when its own settings (lag window, ``tau_min``, ``target_var``,
+    #: raw ``link_assumptions``, C-node rows) let it consider that cell. A cell
+    #: a test screened out counts as searched. ``None``: every cell of the
+    #: window when :attr:`searches_full_window` is true, and nothing
+    #: otherwise. Read by :meth:`check_knowledge`.
+    searched_mask = None
+
+    #: Whether the algorithm searched every cell of its lag window (CDNOTS /
+    #: CDNOTS+). Without a :attr:`searched_mask`, :meth:`check_knowledge` reads
+    #: an empty cell as absent only when this is true, and as not searched
+    #: otherwise.
+    searches_full_window = False
+
+    #: Cells whose CI query could not be run (too few complete rows, a
+    #: numerical failure): a boolean array like :attr:`cg_tig`, or ``None``.
+    #: :meth:`check_knowledge` reports constraints on them as unresolved.
+    untestable_mask = None
+
+    #: Whether the run searched lag-0 links between variables (Cedar:
+    #: ``include_lag0``; tigramite: ``tau_min == 0``). ``None``: not recorded,
+    #: and :meth:`check_knowledge` infers it from :attr:`searched_mask`.
+    searches_lag0 = None
+
+    #: Names in :attr:`var_names` that the algorithm generated rather than
+    #: read from the data (Cedar's time-index C nodes, e.g. ``C_lin``). The
+    #: run compiled ``knowledge=`` over the other names, so
+    #: :meth:`check_knowledge` does too: no constraint expands onto these
+    #: nodes, and a constraint naming one raises. Empty for most algorithms.
+    internal_var_names = ()
+
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         # Ensure every concrete subclass has _scm_cache as an instance dict,
@@ -166,6 +198,60 @@ class CausalResult:
         marks[:, :, 0][sym] = "o-o"
         marks[:, :, 0][rev] = "<--"
         return marks
+
+    def check_knowledge(self, knowledge):
+        """Audit the discovered graph against a :class:`CausalKnowledge`.
+
+        Checks every constraint kind (``forbid_edge``, ``require_edge``,
+        ``add_forbidden_edge`` / ``add_required_edge``, ``require_ancestor``,
+        ``forbid_ancestor``) on any result, whether or not the algorithm
+        enforced it. Nothing is changed or enforced. ``knowledge`` is compiled
+        fresh against the result's observed names and its reconstructed search
+        window; ``knowledge_plan``, the exact record of what the run
+        received, is not read.
+
+        The graph is read from :meth:`to_marks`: ``-->`` is an edge, an empty
+        cell or an arrowhead at the cause is no edge, and an unoriented or
+        conflicting link (``o-o``, ``x-x``, ``o->``, ...) leaves a constraint
+        that turns on it ``unresolved``, whether it requires or forbids the
+        edge. A constraint none of whose lags was searched is
+        ``not_evaluated``. A cell in :attr:`untestable_mask` (its CI query
+        could not run) is ``unresolved`` whatever its mark, even a kept
+        ``-->`` on a forbidden edge; gate on ``.ok`` to catch it. Ancestors are directed paths in the summary graph
+        (any lags, self-loops ignored). See :mod:`causalts.knowledge_check`.
+
+        Returns
+        -------
+        KnowledgeCheck
+            Lists ``satisfied``, ``violated``, ``unresolved`` and
+            ``not_evaluated`` of :class:`~causalts.knowledge_check.ConstraintCheck`
+            (the constraint as written, the offending lags, a reason), ``.ok``
+            (every constraint satisfied) and ``.no_violations``.
+
+        Raises
+        ------
+        ValueError
+            If a constraint names a variable not in the result's names or
+            one of its :attr:`internal_var_names` (Cedar's C nodes, which
+            the knowledge never covers), the names are not unique, or the knowledge is malformed the way the
+            algorithms reject it (a required edge backwards in time or at a
+            lag-0 self-loop, a lag both required and forbidden, two
+            ``quantifier="any"`` ranges for one pair, a required lag-0 cycle).
+            A ``quantifier="any"`` range naming lag 0 also raises on a result
+            whose lag 0 cannot satisfy it (PCMCI, a run with ``tau_min >= 1``,
+            Cedar without ``include_lag0``), as those algorithms reject it. Also
+            if ``result.lag_list`` or ``result.searched_mask`` does not match
+            the marks, or ``result.lag_list`` repeats a lag or holds one < 1.
+
+        Examples
+        --------
+        >>> kn = CausalKnowledge().forbid_edge("X1", "X0", lags=[1])  # doctest: +SKIP
+        >>> result.check_knowledge(kn).violated                      # doctest: +SKIP
+        [ConstraintCheck(constraint="forbid_edge('X1', 'X0', lags=[1])", ...)]
+        """
+        from .knowledge_check import check_knowledge
+
+        return check_knowledge(self, knowledge)
 
     # ------------------------------------------------------------------
     # DoWhy bridge

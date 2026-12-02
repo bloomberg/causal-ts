@@ -103,6 +103,8 @@ Extends the PC algorithm to time series by embedding lagged variables and adding
 
 The result is a CPDAG: contemporaneous edges that none of these rules can orient stay undirected (`o-o`) or conflicting (`x-x`); `result.to_marks()` shows them and `result.cg_tig` stores them as symmetric entries. `run_cdnots` defaults to `stable=True` (order-independent skeleton); the CLI's `--stable` flag is off by default. Other orientation options (`orient_margin`, `collider_search`, `majority_gamma`, the ambiguity band of the majority collider rule) are described in the `run_cdnots` docstring.
 
+The skeleton tests at most `max_combinations` conditioning sets per pair and depth (default 20), drawn from the neighbours ranked by test-statistic strength. `run_cdnots(skeleton_early_stop=True)` is an opt-in speed-up of the stable skeleton (off by default): it skips tests that cannot change the result and records separating sets lazily, about 1.9× faster with `gcm` and 3.4× with `splitkci`, and neutral with batched `parcorr`. With `max_combinations=None` the skeleton and orientation are identical; the p-value matrix and the stored separating sets are not, because skipped tests leave gaps. Under the cap it freezes the neighbour ranking at the start of each depth (canonical PC-stable), so a capped skeleton can differ from `skeleton_early_stop=False` (about 4–6% of fits with `gcm` / `splitkci` in our benchmark, at equivalent accuracy).
+
 ::::{tab-set}
 
 :::{tab-item} CDNOTS
@@ -227,7 +229,7 @@ result.plot()
 
 **Contemporaneous effects:** Pass `include_lag0=True` to test for same-time (lag-0) dependencies. Off by default.
 
-**Background knowledge:** Pass `forbidden=[("X0","X1",1)]` and `required=[("X2","X3",2)]` to constrain the discovered graph.
+**Background knowledge:** Pass `knowledge=CausalKnowledge().forbid_edge("X0", "X1", lags=1).require_edge("X2", "X3", lags=range(1, 4))` to forbid an edge or require one at some lag in a range (see [Background knowledge](api/discovery.md#background-knowledge)). The older `forbidden=` / `required=` lists are deprecated.
 
 **Missing values:** Use per-test complete case for scattered gaps (about 10% or less), where it matches MI at a fraction of the cost. Use BVAR multiple imputation (`impute="mi"`) at heavy missingness (30% or more), with long gap blocks or deep lags, when a stationary VAR is a credible imputation model: in the release benchmark (40-60% missing, CDNOTS and PCMCI+, 50 seeds per setting) it beat complete case in 79 of 80 settings, by .02-.12 F1 for CDNOTS where complete case rarely ran out of rows (much of the larger PCMCI+ gain comes from complete case leaving queries untestable). Between 10% and 30% either is reasonable. For nonlinear tests pooled-p-value MI is experimental, and weak-overlap nonlinear MAR and MNAR remain unsupported; complete case is the safer choice there. MI uses Rubin's rules for `ParCorrGPU` (`GCM` / `PCM` experimental) and experimental pooled p-values for the nonlinear tests (`pooling="auto"` picks D2 and warns), assumes MAR, and cost about 14 times complete-case discovery at `m=10` with `ParCorrGPU` on our linear grid (3-26 times with RaFT and 12-65 times with RCoT). The imputer stays linear-Gaussian with a nonlinear test, so nonlinear value-dependent gaps can make the pooled test over-reject. An untestable CI query (too few complete rows) keeps its adjacency rather than reading as independence. `impute="var_em"` pre-fills once and inflates false positives.
 
