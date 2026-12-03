@@ -101,6 +101,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+* SplitKCI wild-bootstrap p-value computation (`_wild_bootstrap_pvalue`, used when
+  `pval_method="bootstrap"` / `"wild_bootstrap"`) now evaluates the quadratic form
+  `((Q @ KL) * Q).sum(dim=1) / n**2` after computing `KL = K * L` once outside the
+  chunk loop, avoiding `(batch, n, n)` intermediate tensors and reducing working
+  memory from `O(batch * n^2)` to `O(n^2 + batch * n)` (#231).
 * `causal-ts --help`, `--version` and shell completion no longer import torch,
   causal-learn or the CDNOTS/CEDAR/Tigramite implementations, cutting CLI startup
   from about 2.8 s to 0.6 s. `causalts` serves its heavy exports through PEP 562
