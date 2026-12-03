@@ -381,6 +381,9 @@ class RCOTGPU(CIT_Base):
 
     rejects_inf = True  # an infinite tested value raises ValueError
 
+    # Passed on to CIT_Base in **kwargs and read back for the cache key.
+    _kwargs_read_by_subclass = frozenset({"rcot_backend"})
+
     def __init__(
         self,
         data=None,

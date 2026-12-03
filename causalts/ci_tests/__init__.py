@@ -46,6 +46,11 @@ def register_ci_test(name):
             def __call__(self, X, Y, condition_set=None):
                 # Return (p_value, test_statistic)
                 ...
+
+    Options go in as named ``__init__`` parameters. Keys the class only reads
+    back from ``kwargs`` after ``super().__init__`` must be listed in a
+    ``_kwargs_read_by_subclass`` frozenset, or constructing the test warns that
+    they are unknown.
     """
 
     def decorator(cls):

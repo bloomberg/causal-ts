@@ -111,6 +111,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `add_required_edge` are deprecated (removal planned for 0.31); use `knowledge=` with
   `forbid_edge` / `require_edge`. The warning names the replacement call.
 
+* CI-test constructors built on `CIT_Base` warn (`UserWarning`) about keyword
+  arguments they ignore, naming each key and suggesting a close valid spelling,
+  e.g. RCOT's `nperm` passed as `nperms`, or `widht_x` to KCI. The arguments still
+  have no effect, so results are unchanged; `device` stays accepted by CPU-only tests.
+  A custom test that reads options back from `**kwargs` after `super().__init__` lists
+  them in a `_kwargs_read_by_subclass` frozenset to avoid the warning (#229).
 * With missing values, an untestable CI query is no longer read as independence:
   CDNOTS, CDNOTS+ and PCMCI keep the adjacency, Cedar skips the decision, and the
   queries are listed in `result.untested_queries` (for PCMCI, the CLI's `summary.json`

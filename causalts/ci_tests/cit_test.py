@@ -2,10 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import csv
+import difflib
 import hashlib
+import inspect
 import operator
 import os
+import sys
 import time
+import warnings
 from collections.abc import Iterable
 from hashlib import sha1
 
@@ -173,6 +177,14 @@ class CIT_Base(object):
     # StratifiedCIT follows its inner test.
     rejects_inf = False
 
+    #: Options a subclass passes on in ``**kwargs`` and reads back itself after
+    #: ``CIT_Base.__init__`` (e.g. KCI's bandwidths), so they are not unknown.
+    _kwargs_read_by_subclass = frozenset()
+
+    #: Options the factory and CLI pass to every test; tests that run only on
+    #: the CPU take ``device`` as an intended no-op.
+    _shared_noop_kwargs = frozenset({"device"})
+
     #: Strict mode: an untestable query raises :class:`CIUntestableError`
     #: instead of returning the legacy ``(1.0, 0.0)``. Set with
     #: :meth:`set_strict_untestable`.
@@ -240,6 +252,64 @@ class CIT_Base(object):
                 int(n_rows),
             )
 
+    @classmethod
+    def _known_kwargs(cls):
+        """Names this test accepts: its constructors' parameters and kwargs reads."""
+        names = set(cls._kwargs_read_by_subclass) | {"min_samples", "order_independent"}
+        for klass in cls.__mro__:
+            init = klass.__dict__.get("__init__")
+            if init is None:
+                continue
+            try:
+                params = inspect.signature(init).parameters.values()
+            except (TypeError, ValueError):
+                continue
+            names.update(
+                p.name
+                for p in params
+                if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
+                and p.name not in ("self", "data")
+            )
+        return names
+
+    def _warn_unknown_kwargs(self, kwargs):
+        """Warn about keyword arguments no constructor in the hierarchy used.
+
+        A warning rather than a TypeError keeps existing calls working; the
+        message names each key and, where one is close, a valid spelling.
+        """
+        ignored = self._kwargs_read_by_subclass | self._shared_noop_kwargs
+        unknown = [k for k in kwargs if k not in ignored]
+        if not unknown:
+            return
+        known = sorted(self._known_kwargs())
+        parts = []
+        for key in unknown:
+            close = difflib.get_close_matches(key, known, n=1)
+            parts.append(
+                f"{key!r} (did you mean {close[0]!r}?)" if close else repr(key)
+            )
+        warnings.warn(
+            f"{type(self).__name__} ignores unknown keyword argument(s) "
+            f"{', '.join(parts)}; they have no effect.",
+            UserWarning,
+            stacklevel=self._caller_stacklevel(),
+        )
+
+    @staticmethod
+    def _caller_stacklevel():
+        """Stack level of the first frame outside the CI-test modules.
+
+        Subclass constructors chain to CIT_Base.__init__ at varying depth,
+        so the level is found by walking out of causalts.ci_tests.
+        """
+        level, frame = 2, sys._getframe(2)  # skip this helper and its caller
+        while frame is not None and frame.f_globals.get("__name__", "").startswith(
+            "causalts.ci_tests"
+        ):
+            level, frame = level + 1, frame.f_back
+        return level
+
     def __init__(
         self,
         data=None,
@@ -276,6 +346,7 @@ class CIT_Base(object):
         # (see _canonical_query / _test_seed). Off by default so p-values stay
         # those of earlier releases.
         self._order_independent = bool(kwargs.pop("order_independent", False))
+        self._warn_unknown_kwargs(kwargs)
 
         self.cache_dir = cache_dir
         self.pvalue_cache = {}
