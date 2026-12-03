@@ -7,6 +7,7 @@ import hashlib
 import inspect
 import operator
 import os
+import sys
 import time
 import warnings
 from collections.abc import Iterable
@@ -292,8 +293,22 @@ class CIT_Base(object):
             f"{type(self).__name__} ignores unknown keyword argument(s) "
             f"{', '.join(parts)}; they have no effect.",
             UserWarning,
-            stacklevel=3,
+            stacklevel=self._caller_stacklevel(),
         )
+
+    @staticmethod
+    def _caller_stacklevel():
+        """Stack level of the first frame outside the CI-test modules.
+
+        Subclass constructors chain to CIT_Base.__init__ at varying depth,
+        so the level is found by walking out of causalts.ci_tests.
+        """
+        level, frame = 2, sys._getframe(2)  # skip this helper and its caller
+        while frame is not None and frame.f_globals.get("__name__", "").startswith(
+            "causalts.ci_tests"
+        ):
+            level, frame = level + 1, frame.f_back
+        return level
 
     def __init__(
         self,

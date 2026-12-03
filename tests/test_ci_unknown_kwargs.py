@@ -151,3 +151,15 @@ def test_unrelated_type_error_still_propagates(data):
             create_ci_test("_unknown_kwargs_broken", data, device="cpu")
     finally:
         _REGISTRY.pop("_unknown_kwargs_broken", None)
+
+
+@pytest.mark.parametrize(
+    ("name", "kwargs"),
+    [("kci", {"device": "cpu", "nperm": 7}), ("pcm", {"regressor": "tree"})],
+)
+def test_warning_points_at_the_caller(data, name, kwargs):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        create_ci_test(name, data, **kwargs)
+    (w,) = [w for w in caught if "unknown keyword" in str(w.message)]
+    assert w.filename == __file__
