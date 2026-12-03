@@ -80,13 +80,19 @@ def entry_points(monkeypatch):
     """Install fake entry points and reset the one-shot load flag."""
 
     def _install(eps):
-        monkeypatch.setattr(
-            "importlib.metadata.entry_points", lambda group=None: list(eps)
-        )
+        algorithms._ENTRY_POINT_REGISTRY.clear()
+
+        def fake_entry_points(group=None):
+            # Other libraries (torch's device backends) also scan entry points;
+            # only answer for the algorithm group.
+            return list(eps) if group == algorithms.ENTRY_POINT_GROUP else []
+
+        monkeypatch.setattr("importlib.metadata.entry_points", fake_entry_points)
         monkeypatch.setattr(algorithms, "_entry_points_loaded", False)
 
     yield _install
     algorithms._entry_points_loaded = False
+    algorithms._ENTRY_POINT_REGISTRY.clear()
     for name in ("stubalgo", "ep_algo", "boom"):
         algorithms._ALGO_REGISTRY.pop(name, None)
 
@@ -114,7 +120,20 @@ def test_entry_point_plugin_is_discovered(entry_points, data):
     )
 
 
-def test_broken_plugin_warns_and_is_skipped(entry_points):
+def test_listing_does_not_load_plugin(entry_points):
+    """A plugin's implementation must not be imported just to list its name."""
+    loaded = []
+
+    def loader():
+        loaded.append(True)
+        return _stub_algorithm
+
+    entry_points([_FakeEntryPoint("ep_algo", loader)])
+    assert "ep_algo" in list_algorithms()
+    assert loaded == []
+
+
+def test_broken_plugin_warns_and_is_skipped(entry_points, data):
     """One bad third-party package must not make causal-ts unusable."""
 
     def explode():
@@ -126,13 +145,17 @@ def test_broken_plugin_warns_and_is_skipped(entry_points):
             _FakeEntryPoint("ep_algo", lambda: _stub_algorithm),
         ]
     )
+    names = list_algorithms()
+    assert "boom" in names  # listing reads names only, so it cannot fail here
+    assert "ep_algo" in names
+    assert all(b in names for b in BUILTINS)
+
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        names = list_algorithms()
+        with pytest.raises(ValueError, match="Unknown algorithm"):
+            run_algorithm("boom", df=data, ci_test=None, max_lag=2)
     assert any("could not load" in str(w.message) for w in caught)
-    assert "boom" not in names
-    assert "ep_algo" in names  # the healthy plugin still loaded
-    assert all(b in names for b in BUILTINS)
+    assert "boom" not in list_algorithms()
 
 
 def test_plugin_cannot_shadow_a_builtin(entry_points):
@@ -182,6 +205,7 @@ def cli_with_plugin(entry_points, monkeypatch):
     yield reloaded.main, "ep_algo"
     algorithms._entry_points_loaded = False
     algorithms._ALGO_REGISTRY.pop("ep_algo", None)
+    algorithms._ENTRY_POINT_REGISTRY.clear()
     importlib.reload(cli_module)  # restore the un-patched choice list
 
 

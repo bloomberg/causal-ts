@@ -7,6 +7,7 @@ import warnings
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from causalts.imputation import (
     _initial_fill,
@@ -96,15 +97,24 @@ def test_var_em_warns_on_too_few_obs():
     assert not result.isna().any().any()
 
 
-def test_var_em_all_nan_column_stays_nan():
-    df, _, _ = _mask_nan(_make_var1_data(T=60, K=3, seed=1), frac=0.1)
-    df["X2"] = np.nan
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        result = var_em_impute(df, p=1, max_iter=5)
-    # Unsupported input: only the part that holds on every backend is pinned.
-    assert result["X2"].isna().all()
-    assert list(result.columns) == list(df.columns)
+@pytest.mark.parametrize("with_constant", [False, True], ids=["alone", "plus_constant"])
+def test_var_em_one_varying_column_falls_back_to_mean(with_constant):
+    df = _make_var1_data(T=60, K=1)
+    df.iloc[[5, 20, 41], 0] = np.nan
+    if with_constant:
+        df["C"] = np.nan
+        df.loc[[3, 30], "C"] = 0.1
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        result = var_em_impute(df)
+    msgs = [x for x in w if "at least two non-constant columns" in str(x.message)]
+    assert len(msgs) == 1
+    assert msgs[0].filename == __file__  # warning points at the caller
+    expected = df.copy()
+    expected["X0"] = df["X0"].fillna(df["X0"].mean())
+    if with_constant:
+        expected["C"] = 0.1
+    pd.testing.assert_frame_equal(result, expected)
 
 
 def test_var_em_impute_docstring_example():
@@ -115,6 +125,57 @@ def test_var_em_impute_docstring_example():
     results = doctest.testmod(_single, verbose=False)
     assert results.attempted > 0
     assert results.failed == 0
+
+
+@pytest.mark.parametrize("T", [60, 6], ids=["var_fit", "too_few_obs"])
+def test_var_em_all_nan_column_raises(T):
+    df = _make_var1_data(T=T, K=3)
+    df.iloc[[1, 3], 0] = np.nan
+    df["X2"] = np.nan
+    with pytest.raises(ValueError, match=r"no observed values.*'X2'"):
+        var_em_impute(df)
+
+
+def test_var_em_fully_observed_constant_column():
+    df = _make_var1_data(T=80, K=3)
+    df.iloc[[5, 20, 41], 0] = np.nan
+    expected = var_em_impute(df)
+    df["C"] = 1.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = var_em_impute(df)
+    assert list(result.columns) == list(df.columns)
+    assert result["C"].eq(1.0).all()
+    pd.testing.assert_frame_equal(result[expected.columns], expected)
+
+
+@pytest.mark.parametrize("observed_rows", [[7], [3, 30, 50]], ids=["one", "three"])
+def test_var_em_constant_column_with_gaps(observed_rows):
+    df = _make_var1_data(T=80, K=3)
+    df.iloc[[5, 20, 41], 0] = np.nan
+    expected = var_em_impute(df)
+    df.insert(1, "C", np.nan)
+    df.loc[observed_rows, "C"] = 0.1
+    result = var_em_impute(df)
+    assert list(result.columns) == list(df.columns)
+    assert result["C"].eq(0.1).all()
+    pd.testing.assert_frame_equal(result[expected.columns], expected)
+
+
+def test_var_em_only_constant_columns_have_gaps():
+    df = pd.DataFrame(
+        {
+            "a": [1.0, np.nan, 1.0, 1.0],
+            "b": [0.5, -1.0, 2.0, 0.0],
+            "c": [np.nan, 0.1, 0.1, np.nan],
+        }
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = var_em_impute(df)
+    expected = df.assign(a=1.0, c=0.1)
+    pd.testing.assert_frame_equal(result, expected)
+    assert df["a"].isna().any()  # input not modified
 
 
 def test_markov_blanket_basic():
