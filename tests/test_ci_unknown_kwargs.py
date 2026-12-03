@@ -115,8 +115,8 @@ def test_cli_factory_builds_every_test_quietly(data, name):
 def test_registered_custom_test_warns_and_keeps_its_options(data):
     @register_ci_test("_unknown_kwargs_custom")
     class CustomCIT(CIT_Base):
-        def __init__(self, data, alpha=0.1, **kwargs):
-            self.alpha = alpha
+        def __init__(self, data, n_draws=100, **kwargs):
+            self.n_draws = n_draws
             super().__init__(data=data, method="custom", **kwargs)
 
         def __call__(self, X, Y, condition_set=None):
@@ -125,16 +125,16 @@ def test_registered_custom_test_warns_and_keeps_its_options(data):
     try:
         test, quiet = _unknown_kwarg_warnings(
             lambda: create_ci_test(
-                "_unknown_kwargs_custom", data, alpha=0.2, device="cpu"
+                "_unknown_kwargs_custom", data, n_draws=50, device="cpu"
             )
         )
         assert quiet == []
-        assert test.alpha == 0.2
+        assert test.n_draws == 50
         _, messages = _unknown_kwarg_warnings(
-            lambda: create_ci_test("_unknown_kwargs_custom", data, alpah=0.2)
+            lambda: create_ci_test("_unknown_kwargs_custom", data, n_draw=50)
         )
         assert len(messages) == 1
-        assert "'alpah' (did you mean 'alpha'?)" in messages[0]
+        assert "'n_draw' (did you mean 'n_draws'?)" in messages[0]
     finally:
         _REGISTRY.pop("_unknown_kwargs_custom", None)
 
