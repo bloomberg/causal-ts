@@ -796,8 +796,8 @@ for name, test in tests.items():
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Discrete column names (auto-detected if None). Pass <code>[]</code> to opt out.</dd>
 # <dt><strong>background_knowledge</strong> : <em>BackgroundKnowledge or None</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Forbidden / required edges (causal-learn <code>BackgroundKnowledge</code>, e.g. from <code>make_background_knowledge</code>).</dd>
-# <dt><strong>knowledge</strong> : <em>AncestralKnowledge or None</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Edge constraints plus ancestral (path) constraints, built with <code>causalts.AncestralKnowledge</code>. An explicit <code>background_knowledge</code> takes precedence for the edge constraints.</dd>
+# <dt><strong>knowledge</strong> : <em>CausalKnowledge or None</em></dt>
+# <dd style="margin-left: 24px; margin-bottom: 8px;">Edge constraints (<code>forbid_edge</code> / <code>require_edge</code>, over lag ranges) plus ancestral (path) constraints, built with <code>causalts.CausalKnowledge</code>. Lag-range constraints cannot be combined with <code>background_knowledge</code>; for plain edge knowledge an explicit <code>background_knowledge</code> takes precedence.</dd>
 # <dt><strong>return_pvals</strong> : <em>bool, default=False</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Store the skeleton p-values, enabling <code>result.pvalue_matrix</code> and <code>result.plot_pvalues()</code>.</dd>
 # <dt><strong>orient_margin</strong> : <em>float, default=0.0</em></dt>
@@ -974,11 +974,11 @@ result_b.plot(var_names=names_b, node_layout="circular", node_size=0.2, show_col
 # <dt><strong>verbose</strong> : <em>bool, default=False</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Enable debug logging (phase progress, accepted/pruned edges).</dd>
 # <dt><strong>forbidden</strong> : <em>list of (cause, effect, lag) tuples, optional</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Edges to forbid. Each entry is <code>(cause_var, effect_var, lag)</code> where <code>lag</code> is an int ≥ 1, or <code>None</code> to forbid the pair at all lags. Forbidden edges are skipped before CI tests.</dd>
+# <dd style="margin-left: 24px; margin-bottom: 8px;"><strong>Deprecated</strong>: use <code>knowledge=CausalKnowledge().forbid_edge(...)</code>. Edges to forbid. Each entry is <code>(cause_var, effect_var, lag)</code> where <code>lag</code> is an int ≥ 1, or <code>None</code> to forbid the pair at all lags. Forbidden edges are skipped before CI tests.</dd>
 # <dt><strong>required</strong> : <em>list of (cause, effect, lag) tuples, optional</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Edges to force into the final graph regardless of CI test outcome. Same format as <code>forbidden</code>. Required edges bypass children filtering and are protected from MCI pruning.</dd>
-# <dt><strong>knowledge</strong> : <em>AncestralKnowledge or None</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Its forbidden and required edges are added to <code>forbidden</code> / <code>required</code>.</dd>
+# <dd style="margin-left: 24px; margin-bottom: 8px;"><strong>Deprecated</strong>: use <code>knowledge=CausalKnowledge().require_edge(...)</code>. Edges to force into the final graph regardless of CI test outcome. Same format as <code>forbidden</code>. Required edges bypass children filtering and are protected from MCI pruning.</dd>
+# <dt><strong>knowledge</strong> : <em>CausalKnowledge or None</em></dt>
+# <dd style="margin-left: 24px; margin-bottom: 8px;">Edge constraints: <code>forbid_edge</code> / <code>require_edge</code> at exact lags or over lag ranges (<code>quantifier="any"</code>: at some lag in the range). Ancestor constraints raise.</dd>
 # <dt><strong>impute</strong> : <em>str or None, default=None</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Missing-value strategy. <code>None</code> / <code>'pairwise_complete'</code> — drop NaN rows per CI test (default). <code>'var_em'</code> — fill NaN via iterative VAR-EM before discovery.</dd>
 # <dt><strong>impute_kwargs</strong> : <em>dict, optional</em></dt>
@@ -1048,6 +1048,8 @@ result_b.plot(var_names=names_b, node_layout="circular", node_size=0.2, show_col
 # - `result.attribute_anomaly(anomaly, target)` — Shapley root cause attribution
 
 # %%
+from causalts import CausalKnowledge
+
 ci_b = PartialCorr(data=df_b.values)
 
 # --- Functional API ---
@@ -1093,8 +1095,11 @@ cedar_bk = run_cedar(
     df=df_b,
     ci_test=PartialCorr(data=df_b.values),
     max_lag=maxlag_b,
-    forbidden=[("Plcg", "Pip2", None)],  # forbid Plcg->Pip2 at any lag
-    required=[("PKC",  "Raf",  1)],       # force PKC(t-1)->Raf into graph
+    knowledge=(
+        CausalKnowledge()
+        .forbid_edge("Plcg", "Pip2")         # forbid Plcg->Pip2 at any lag
+        .require_edge("PKC", "Raf", lags=1)  # force PKC(t-1)->Raf into graph
+    ),
     verbose=False,
 )
 print(f"\nWith BK: {cedar_bk}")

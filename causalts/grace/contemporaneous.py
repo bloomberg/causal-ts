@@ -100,13 +100,18 @@ class _PinnedLagKnowledge(BackgroundKnowledge):
         return (node1.get_name(), node2.get_name()) in self._required
 
 
-def pinned_lag_knowledge(lagged, max_lag, n_c_cols):
+def pinned_lag_knowledge(
+    lagged, max_lag, n_c_cols, lag0_forbidden=(), lag0_required=()
+):
     """Knowledge that fixes every lagged edge to ``lagged`` and leaves lag 0 open.
 
     ``lagged[c, e, lag]`` (lag >= 1) becomes a required ``c(t-lag) -> e(t)``;
     every other cross-time pair of the d variables is forbidden in both
     directions. Shifted copies (``c(t-lag-s) -> e(t-s)``) get the same rule.
-    Pairs involving C columns are left open.
+    Pairs involving C columns are left open. ``lag0_forbidden`` and
+    ``lag0_required`` are ``(c, e)`` pairs of the user's lag-0 knowledge: the
+    directed edge ``c(t) -> e(t)`` is forbidden or required in every time slice
+    (a forbidden direction leaves the reverse open).
     """
     d = lagged.shape[0]
     per_lag = d + n_c_cols
@@ -122,6 +127,10 @@ def pinned_lag_knowledge(lagged, max_lag, n_c_cols):
                     else:
                         forbidden.add((src, dst))
                         forbidden.add((dst, src))
+    for s in range(max_lag + 1):
+        for cells, target in ((lag0_forbidden, forbidden), (lag0_required, required)):
+            for c, e in cells:
+                target.add((f"X{c + s * per_lag}", f"X{e + s * per_lag}"))
     return _PinnedLagKnowledge(forbidden, required)
 
 
@@ -155,8 +164,13 @@ def contemporaneous_edges(
     c_preset,
     discrete_cols,
     show_progress=False,
+    lag0_forbidden=(),
+    lag0_required=(),
 ):
     """Run CDNOTS+ on ``df`` with lagged edges pinned to ``lagged``.
+
+    ``lag0_forbidden`` / ``lag0_required``: ``(c, e)`` pairs of user knowledge
+    for the lag-0 edge ``c(t) -> e(t)`` (see :func:`pinned_lag_knowledge`).
 
     Returns the :class:`~causalts.cdnots.result.CdnotsResult`; its lag-0 slice
     holds the contemporaneous adjacencies and orientations.
@@ -181,7 +195,13 @@ def contemporaneous_edges(
         # Detected here, so run_cdnots_plus does not warn when it wraps a
         # discrete-unaware test in StratifiedCIT.
         discrete_cols = _detect_discrete_cols(df, len(df))
-    bk = pinned_lag_knowledge(np.asarray(lagged, dtype=bool), max_lag, n_c_cols)
+    bk = pinned_lag_knowledge(
+        np.asarray(lagged, dtype=bool),
+        max_lag,
+        n_c_cols,
+        lag0_forbidden=lag0_forbidden,
+        lag0_required=lag0_required,
+    )
     return run_cdnots_plus(
         df,
         ci_test,

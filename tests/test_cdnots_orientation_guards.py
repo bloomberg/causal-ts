@@ -17,7 +17,7 @@ from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
 
 import causalts.cdnots.ancestral as ancestral
 import causalts.cdnots.phase3_utils as P
-from causalts.cdnots.ancestral import AncestralKnowledge, apply_ancestral_constraints
+from causalts.cdnots.ancestral import CausalKnowledge, apply_ancestral_constraints
 from causalts.cdnots.meek import meek, reaches, rebuild_dpath
 from causalts.cdnots.skeleton_discovery import initialize_graph
 from causalts.cdnots.uc_sepset import uc_sepset
@@ -100,7 +100,7 @@ def test_forbidden_ancestor_removal_marks_new_triples_ambiguous():
     # which unshields D -> B - A; no collider test classified it, so B - A
     # must stay undirected rather than be oriented B -> A by R1.
     cg = _graph(3, undirected=[(0, 2)], directed=[(0, 1), (1, 2)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("A", "D")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("A", "D")
     out, _ = apply_ancestral_constraints(cg, knowledge, ["A", "D", "B"], 0)
     assert out.G.get_edge(out.G.nodes[0], out.G.nodes[1]) is None
     assert _undirected(out, 0, 2)
@@ -111,7 +111,7 @@ def test_last_hop_removal_marks_new_triples_ambiguous():
     # A -> Y -> D -> M with M - Y. Forbidding A as an ancestor of D removes the
     # last hop Y -> D (pass 2), which unshields D -> M - Y.
     cg = _graph(4, undirected=[(3, 1)], directed=[(0, 1), (1, 2), (2, 3)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("A", "D")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("A", "D")
     out, _ = apply_ancestral_constraints(cg, knowledge, ["A", "Y", "D", "M"], 0)
     assert out.G.get_edge(out.G.nodes[1], out.G.nodes[2]) is None
     assert (2, 3, 1) in out.ambiguous_triples
@@ -127,7 +127,7 @@ def _require(*pairs):
 def test_forbidden_ancestor_keeps_a_required_last_hop():
     # A -> Y -> D with Y -> D required (via the knowledge object): cut A -> Y.
     cg = _graph(3, directed=[(0, 1), (1, 2)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("A", "D")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("A", "D")
     knowledge.add_required_edge("Y", "D")
     names = ["A", "Y", "D"]
     bk = knowledge.to_background_knowledge(names, 0, False)
@@ -143,7 +143,7 @@ def test_forbidden_ancestor_cut_respects_required_ancestors():
     # A -> B -> C -> D, C -> D required, B must stay an ancestor of C: the only
     # admissible cut is A -> B.
     cg = _graph(4, directed=[(0, 1), (1, 2), (2, 3)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("A", "D")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("A", "D")
     knowledge.add_required_ancestor("B", "C")
     out, violations = apply_ancestral_constraints(
         cg, knowledge, ["A", "B", "C", "D"], 0, background_knowledge=_require((2, 3))
@@ -157,7 +157,7 @@ def test_forbidden_ancestor_cut_removes_the_lag_copies():
     # One lag: A(t) -> Y(t) -> D(t) with Y -> D required, plus the copy
     # A(t-1) -> Y(t-1). Cutting A -> Y also cuts its copy.
     cg = _graph(6, directed=[(0, 1), (1, 2), (3, 4)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("A", "D")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("A", "D")
     out, _ = apply_ancestral_constraints(
         cg, knowledge, ["A", "Y", "D"], 1, background_knowledge=_require((1, 2))
     )
@@ -169,7 +169,7 @@ def test_last_hop_cut_respects_required_ancestors():
     # A -> Y -> D and B -> Y -> D, B must stay an ancestor of D: cutting the
     # last hop Y -> D would break it, so A -> Y goes instead.
     cg = _graph(4, directed=[(0, 2), (1, 2), (2, 3)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("A", "D")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("A", "D")
     knowledge.add_required_ancestor("B", "D")
     out, violations = apply_ancestral_constraints(
         cg, knowledge, ["A", "B", "Y", "D"], 0
@@ -185,7 +185,7 @@ def test_direct_cut_with_copies_respects_required_ancestors():
     # Cutting A -> D with its copies would break B => C, so pass 1 undoes that
     # cut and retries the copies one by one: only the lag-0 edge goes.
     cg = _graph(8, directed=[(0, 3), (4, 7), (5, 4), (7, 2)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("A", "D")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("A", "D")
     knowledge.add_required_ancestor("B", "C")
     out, violations = apply_ancestral_constraints(
         cg, knowledge, ["A", "B", "C", "D"], 1
@@ -199,7 +199,7 @@ def test_last_hop_needed_by_required_ancestor_goes_to_fallback():
     # A -> Y -> D, forbid A => D, require Y => D: pass 2 undoes the cut of the
     # last hop Y -> D, so the fallback cuts A -> Y instead.
     cg = _graph(3, directed=[(0, 1), (1, 2)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("A", "D")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("A", "D")
     knowledge.add_required_ancestor("Y", "D")
     out, violations = apply_ancestral_constraints(cg, knowledge, ["A", "Y", "D"], 0)
     assert out.G.get_edge(out.G.nodes[0], out.G.nodes[1]) is None
@@ -212,7 +212,7 @@ def test_direct_cut_retries_unneeded_copies_one_by_one():
     # A(t-1) -> D(t-1) is on the required path B(t-1) -> A(t-1) -> D(t-1) -> C(t);
     # the other copies of A -> D are still cut.
     cg = _graph(12, directed=[(0, 3), (4, 7), (8, 11), (5, 4), (7, 2)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("A", "D")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("A", "D")
     knowledge.add_required_ancestor("B", "C")
     out, violations = apply_ancestral_constraints(
         cg, knowledge, ["A", "B", "C", "D"], 2
@@ -228,7 +228,7 @@ def test_fallback_cuts_the_edge_alone_when_its_copy_is_needed():
     # required; the copy A(t-1) -> Y(t-1) is on the only path
     # B(t-1) -> A(t-1) -> Y(t-1) -> C(t) that keeps B => C. Cut A(t) -> Y(t) only.
     cg = _graph(10, directed=[(0, 1), (1, 2), (5, 6), (8, 5), (6, 4)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("A", "D")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("A", "D")
     knowledge.add_required_ancestor("B", "C")
     out, violations = apply_ancestral_constraints(
         cg,
@@ -246,7 +246,7 @@ def test_verbose_logs_only_kept_removals(capsys):
     # Same graph as above: the cut with copies is undone, the edge alone stays
     # cut, and only that removal is logged, under the forbidden pair.
     cg = _graph(10, directed=[(0, 1), (1, 2), (5, 6), (8, 5), (6, 4)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("A", "D")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("A", "D")
     knowledge.add_required_ancestor("B", "C")
     apply_ancestral_constraints(
         cg,
@@ -264,7 +264,7 @@ def test_verbose_logs_only_kept_removals(capsys):
 def test_forbidden_ancestor_keeps_a_required_direct_edge():
     # A -> D itself required: kept, and reported as a violation.
     cg = _graph(2, directed=[(0, 1)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("A", "D")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("A", "D")
     out, violations = apply_ancestral_constraints(
         cg, knowledge, ["A", "D"], 0, background_knowledge=_require((0, 1))
     )
@@ -434,7 +434,7 @@ def test_forbidden_ancestor_cut_set_search_resolves_competing_constraints():
     # forbid B => E. Greedy cuts C -> E first and then cannot cut B -> D -> E
     # without breaking A => E; cutting B -> C and B -> D satisfies both.
     cg = _graph(5, directed=[(0, 1), (0, 2), (1, 2), (1, 3), (2, 4), (3, 4)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("B", "E")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("B", "E")
     knowledge.add_required_ancestor("A", "E")
     out, violations = apply_ancestral_constraints(
         cg, knowledge, ["A", "B", "C", "D", "E"], 0
@@ -445,7 +445,7 @@ def test_forbidden_ancestor_cut_set_search_resolves_competing_constraints():
 
 def test_cut_set_search_logs_only_its_own_cuts(capsys):
     cg = _graph(5, directed=[(0, 1), (0, 2), (1, 2), (1, 3), (2, 4), (3, 4)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("B", "E")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("B", "E")
     knowledge.add_required_ancestor("A", "E")
     apply_ancestral_constraints(
         cg, knowledge, ["A", "B", "C", "D", "E"], 0, verbose=True
@@ -472,7 +472,7 @@ def test_cut_set_search_result_undone_by_meek_keeps_greedy(monkeypatch, capsys):
 
     monkeypatch.setattr(M, "meek", meek_readding)
     cg = _graph(5, directed=[(0, 1), (0, 2), (1, 2), (1, 3), (2, 4), (3, 4)])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("B", "E")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("B", "E")
     knowledge.add_required_ancestor("A", "E")
     out, violations = apply_ancestral_constraints(
         cg, knowledge, ["A", "B", "C", "D", "E"], 0, verbose=True
@@ -497,7 +497,7 @@ def test_cut_set_search_falls_back_to_single_edges(monkeypatch, budget):
     lag0 = [(0, 1), (0, 2), (1, 2), (1, 3), (2, 4), (3, 4)]
     directed = lag0 + [(u + 7, v + 7) for u, v in lag0] + [(12, 8), (9, 6)]
     cg = _graph(14, directed=directed)
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("B", "E")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("B", "E")
     knowledge.add_required_ancestor("A", "E")
     knowledge.add_required_ancestor("F", "G")
     out, violations = apply_ancestral_constraints(
@@ -517,7 +517,7 @@ def test_cut_set_search_retries_the_cut_that_hit_the_budget(monkeypatch):
     # than treat it as tried and settle for {B -> C, D -> E}.
     monkeypatch.setattr(ancestral, "_CUT_SEARCH_BUDGET", 4)
     directed = [(0, 1), (0, 2), (1, 2), (1, 3), (2, 4), (3, 4), (8, 9)]
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("B", "E")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("B", "E")
     knowledge.add_required_ancestor("A", "E")
     out, violations = apply_ancestral_constraints(
         _graph(10, directed=directed), knowledge, ["A", "B", "C", "D", "E"], 1
@@ -534,7 +534,7 @@ def test_cut_set_search_cuts_lag_copies():
     # search cuts B -> C and B -> D with their copies, keeping the slices alike.
     lag0 = [(0, 1), (0, 2), (1, 2), (1, 3), (2, 4), (3, 4)]
     cg = _graph(10, directed=lag0 + [(u + 5, v + 5) for u, v in lag0])
-    knowledge = AncestralKnowledge().add_forbidden_ancestor("B", "E")
+    knowledge = CausalKnowledge().add_forbidden_ancestor("B", "E")
     knowledge.add_required_ancestor("A", "E")
     out, violations = apply_ancestral_constraints(
         cg, knowledge, ["A", "B", "C", "D", "E"], 1

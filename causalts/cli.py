@@ -473,7 +473,10 @@ def ci_test_info(test):
 )
 @_index_col_option
 @click.option(
-    "--max-lag", type=int, default=None, help="Override the suggested max lag."
+    "--max-lag",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Override the suggested max lag.",
 )
 def inspect(data, var_names, index_col, max_lag):
     """Inspect a time series (CSV/parquet/feather): data health + recommended config.
@@ -516,7 +519,9 @@ def inspect(data, var_names, index_col, max_lag):
     "--algorithm pcmci/pcmciplus/lpcmci only. With those algorithms parcorr, "
     "cmiknn and gsquared also run tigramite's own test.",
 )
-@click.option("--max-lag", type=int, default=3, help="Maximum time lag.")
+@click.option(
+    "--max-lag", type=click.IntRange(min=0), default=3, help="Maximum time lag."
+)
 @click.option(
     "--alpha",
     type=float,
@@ -1143,6 +1148,13 @@ def discover(
     device = ctx.obj["device"]
     var_name_list = _parse_comma_list(var_names)
     lag_list_parsed = _parse_comma_list(lag_list, int)
+    if lag_list_parsed is not None:
+        from .cdnots.ancestral import strict_lag_window
+
+        try:  # distinct lags >= 1: each labels one graph slot
+            strict_lag_window(lag_list_parsed, "--lag-list")
+        except (TypeError, ValueError) as err:
+            raise click.BadParameter(str(err), param_hint="--lag-list") from None
 
     _log(ctx, f"Reading data from {data}")
     # Checked before the output directory exists, so a bad file leaves nothing.
@@ -2027,7 +2039,7 @@ def discover(
 @click.option(
     "--n-links", type=int, default=None, help="Number of cross-links (auto if omitted)."
 )
-@click.option("--max-lag", type=int, default=3, help="Maximum lag.")
+@click.option("--max-lag", type=click.IntRange(min=0), default=3, help="Maximum lag.")
 @click.option("-T", "--samples", type=int, default=500, help="Time series length.")
 @click.option(
     "--density",

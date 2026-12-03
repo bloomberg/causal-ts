@@ -232,7 +232,9 @@ def _lag_embed(df, max_lag):
     return np.hstack(blocks), d
 
 
-def _ges_fast(embedded, d, max_lag, lambda_value, forbidden):
+def _ges_fast(
+    embedded, d, max_lag, lambda_value, forbidden, knowledge=None, names=None
+):
     """GES via the vendored search in :mod:`causalts.lges`.
 
     Same algorithm as causal-learn's ``ges`` -- forward Insert phase then backward
@@ -248,18 +250,23 @@ def _ges_fast(embedded, d, max_lag, lambda_value, forbidden):
     because ``GaussObsL0Pen`` caches the scatter matrix, so each local score is
     O(1) in the sample size instead of a fresh pass over the data.
     """
-    from .lges import GaussObsL0Pen, fit
+    from .lges import GaussObsL0Pen, _knowledge_finish, _search
 
     n = embedded.shape[0]
     # causal-learn penalises lambda_value * (|pa| + 1) * log(n); GaussObsL0Pen
     # penalises lmbda * (|pa| + 1), so fold the log(n) in to match.
     lmbda = None if lambda_value is None else lambda_value * np.log(n)
-    A, metrics = fit(
-        GaussObsL0Pen(embedded, lmbda=lmbda),
+    score_class = GaussObsL0Pen(embedded, lmbda=lmbda)
+    A, metrics, forbidden, setup = _search(
+        score_class,
+        forbidden,
+        knowledge,
+        names,
+        d,
+        max_lag,
         phases=["forward", "backward"],
         score_based=False,
         prune=False,
-        forbidden=forbidden,
     )
 
     G_hat = np.zeros((d, d, max_lag + 1), dtype=int)
@@ -272,11 +279,22 @@ def _ges_fast(embedded, d, max_lag, lambda_value, forbidden):
                 # directions set means the edge is undirected).
                 if A[lag * d + i, j] != 0:
                     G_hat[i, j, lag] = 1
-    return G_hat, {"method": "ges", "engine": "fast", "cpdag": A, "metrics": metrics}
+    info = {"method": "ges", "engine": "fast", "cpdag": A, "metrics": metrics}
+    if setup is not None:
+        info["knowledge_unsupported"] = _knowledge_finish(
+            G_hat, A, forbidden, score_class, names, d, setup
+        )
+        info["knowledge_plan"] = setup[0]
+    return G_hat, info
 
 
 def ges_discovery(
-    df, max_lag=1, score_func="local_score_BIC", lambda_value=None, engine="fast"
+    df,
+    max_lag=1,
+    score_func="local_score_BIC",
+    lambda_value=None,
+    engine="fast",
+    knowledge=None,
 ):
     """Run GES (Greedy Equivalence Search) on lag-embedded data.
 
@@ -309,6 +327,9 @@ def ges_discovery(
         ``max_lag=0``, where there is no temporal ordering to protect. At
         ``max_lag > 0`` it raises, rather than silently return a graph from an
         unconstrained search that can orient edges backward in time.
+    knowledge : CausalKnowledge or None
+        Edge constraints over lags, as in :func:`~causalts.lges.lges_discovery`.
+        The fast engine only; the causal-learn engine raises.
 
     Returns
     -------
@@ -322,6 +343,7 @@ def ges_discovery(
     if engine not in ("fast", "causal-learn"):
         raise ValueError(f"engine must be 'fast' or 'causal-learn', got {engine!r}")
 
+    _check_max_lag(max_lag)
     embedded, d = _lag_embed(df, max_lag)
 
     from .lges import temporal_forbidden
@@ -329,7 +351,22 @@ def ges_discovery(
     forbidden = temporal_forbidden(d, max_lag)
 
     if engine == "fast" and score_func == "local_score_BIC":
-        return _ges_fast(embedded, d, max_lag, lambda_value, forbidden)
+        from .lges import _var_names
+
+        return _ges_fast(
+            embedded,
+            d,
+            max_lag,
+            lambda_value,
+            forbidden,
+            knowledge=knowledge,
+            names=_var_names(df, d),
+        )
+    if knowledge is not None:
+        raise NotImplementedError(
+            "knowledge= needs engine='fast' with score_func='local_score_BIC'; "
+            "causal-learn's ges() takes no edge constraints"
+        )
 
     if max_lag > 0:
         raise ValueError(
@@ -381,7 +418,7 @@ def ges_discovery(
 
 
 # Re-export LGES for convenience
-from .lges import lges_discovery, tges_discovery  # noqa: E402, F401
+from .lges import _check_max_lag, lges_discovery, tges_discovery  # noqa: E402, F401
 
 # ---------------------------------------------------------------------------
 # Result objects and named runners (CLI ``discover --algorithm`` / discover_df)
@@ -463,7 +500,8 @@ def run_baseline(algorithm, df, max_lag=1, **kwargs):
         Passed to the method: ``mode`` and ``lambda_value`` (LGES, TGES; the
         absolute BIC penalty per parameter), ``lambda_value`` (GES; a multiplier
         on ``log(n)``, as in causal-learn), ``score_func`` and ``engine`` (GES), ``cv_folds``
-        (LASSO-VAR), ``threshold`` (Granger, VARLiNGAM).
+        (LASSO-VAR), ``threshold`` (Granger, VARLiNGAM), ``knowledge`` (LGES,
+        TGES, GES; see :func:`~causalts.lges.lges_discovery`).
 
     Returns
     -------
@@ -520,16 +558,22 @@ def _check_no_ci_test(algorithm, ci_test):
 
 # Runners under the plugin registry's ``fn(df=, ci_test=, max_lag=, **kwargs)``
 # convention (see causalts.algorithms); ``ci_test`` must be None.
-def run_lges(df, ci_test=None, max_lag=1, mode="lges", lambda_value=None):
+def run_lges(
+    df, ci_test=None, max_lag=1, mode="lges", lambda_value=None, knowledge=None
+):
     """:func:`run_baseline` for ``"lges"``."""
     _check_no_ci_test("lges", ci_test)
-    return run_baseline("lges", df, max_lag, mode=mode, lambda_value=lambda_value)
+    kw = {} if knowledge is None else {"knowledge": knowledge}
+    return run_baseline("lges", df, max_lag, mode=mode, lambda_value=lambda_value, **kw)
 
 
-def run_tges(df, ci_test=None, max_lag=1, mode="lges", lambda_value=None):
+def run_tges(
+    df, ci_test=None, max_lag=1, mode="lges", lambda_value=None, knowledge=None
+):
     """:func:`run_baseline` for ``"tges"``."""
     _check_no_ci_test("tges", ci_test)
-    return run_baseline("tges", df, max_lag, mode=mode, lambda_value=lambda_value)
+    kw = {} if knowledge is None else {"knowledge": knowledge}
+    return run_baseline("tges", df, max_lag, mode=mode, lambda_value=lambda_value, **kw)
 
 
 def run_ges(
@@ -539,9 +583,11 @@ def run_ges(
     score_func="local_score_BIC",
     lambda_value=None,
     engine="fast",
+    knowledge=None,
 ):
     """:func:`run_baseline` for ``"ges"``."""
     _check_no_ci_test("ges", ci_test)
+    kw = {} if knowledge is None else {"knowledge": knowledge}
     return run_baseline(
         "ges",
         df,
@@ -549,6 +595,7 @@ def run_ges(
         score_func=score_func,
         lambda_value=lambda_value,
         engine=engine,
+        **kw,
     )
 
 

@@ -11,7 +11,7 @@ import pytest
 
 import causalts.cdnots.phase3_utils as p3
 from causalts import run_cdnots
-from causalts.cdnots.ancestral import AncestralKnowledge, apply_ancestral_constraints
+from causalts.cdnots.ancestral import CausalKnowledge, apply_ancestral_constraints
 from causalts.cdnots.phase3_utils import run_cdnots_plus
 from causalts.ci_tests import ParCorrGPU
 
@@ -50,7 +50,7 @@ def test_refinement_change_undone_by_ancestral_cleanup_is_not_reported(
         return [dict(cause=0, effect=2, lag=1, action="added", p=1e-12, conds=[])]
 
     monkeypatch.setattr(p3, "_lag_refine_step", fake_step)
-    k = AncestralKnowledge().add_forbidden_ancestor("A", "B")
+    k = CausalKnowledge().add_forbidden_ancestor("A", "B")
     plain = run_cdnots_plus(chain, _ci(), num_lags=2, include_C=False, knowledge=k)
     res = run_cdnots_plus(
         chain,
@@ -80,7 +80,7 @@ def test_old_prefix_without_discovery_pvalues_drops_the_stale_refinement_pvalue(
         return [dict(cause=0, effect=2, lag=1, action="added", p=1e-12, conds=[])]
 
     monkeypatch.setattr(p3, "_lag_refine_step", fake_step)
-    k = AncestralKnowledge().add_forbidden_ancestor("A", "B")
+    k = CausalKnowledge().add_forbidden_ancestor("A", "B")
     state = run_cdnots_plus(
         chain,
         _ci(),
@@ -101,7 +101,7 @@ def test_old_prefix_without_discovery_pvalues_drops_the_stale_refinement_pvalue(
 @pytest.mark.parametrize("algo", RUNNERS)
 def test_unresolvable_forbidden_ancestor_is_reported(chain, algo):
     """A violation the cleanup cannot cut was only printed in verbose mode."""
-    k = AncestralKnowledge().add_required_edge("A", "X", 1, 0)
+    k = CausalKnowledge().add_required_edge("A", "X", 1, 0)
     k.add_forbidden_ancestor("A", "X")
     with pytest.warns(UserWarning, match="not satisfied"):
         res = RUNNERS[algo](chain, _ci(), num_lags=1, include_C=False, knowledge=k)
@@ -118,7 +118,7 @@ def test_required_ancestor_undone_later_is_reported():
     # flips A - C, so A no longer reaches B.
     cg = initialize_graph(np.zeros((20, 3)), None)
     cg.G.remove_edge(cg.G.get_edge(cg.G.nodes[0], cg.G.nodes[1]))
-    k = AncestralKnowledge().add_required_ancestor("A", "B")
+    k = CausalKnowledge().add_required_ancestor("A", "B")
     k.add_required_ancestor("C", "A")
     out, violations = apply_ancestral_constraints(cg, k, ["A", "B", "C"], 0)
     assert not reaches(out.G.graph, 0, 1)
@@ -127,7 +127,7 @@ def test_required_ancestor_undone_later_is_reported():
 
 @pytest.mark.parametrize("algo", RUNNERS)
 def test_satisfied_constraints_report_nothing(chain, algo):
-    k = AncestralKnowledge().add_required_ancestor("A", "B")
+    k = CausalKnowledge().add_required_ancestor("A", "B")
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         res = RUNNERS[algo](chain, _ci(), num_lags=2, include_C=False, knowledge=k)
@@ -150,7 +150,7 @@ def test_satisfied_constraints_report_nothing(chain, algo):
 )
 def test_violation_warnings_point_at_the_caller(chain, call):
     """Each entry point reaches the warning at a different depth; all must point here."""
-    k = AncestralKnowledge().add_required_edge("A", "X", 1, 0)
+    k = CausalKnowledge().add_required_edge("A", "X", 1, 0)
     k.add_forbidden_ancestor("A", "X")
     k.add_forbidden_ancestor("A", "Q")
     with warnings.catch_warnings(record=True) as caught:
@@ -167,7 +167,7 @@ def test_violation_warnings_point_at_the_caller(chain, call):
 
 def test_constraint_on_unknown_variable_is_reported(chain):
     """A constraint naming a missing variable was skipped silently."""
-    k = AncestralKnowledge().add_forbidden_ancestor("A", "Q")
+    k = CausalKnowledge().add_forbidden_ancestor("A", "Q")
     with pytest.warns(UserWarning, match="unknown variables"):
         res = run_cdnots(chain, _ci(), num_lags=1, include_C=False, knowledge=k)
     assert res.ancestral_violations["ignored"] == [("forbidden_ancestor", "A", "Q")]
@@ -184,7 +184,7 @@ def test_unknown_variable_warns_once_in_a_refined_cdnots_plus_run(chain, monkeyp
         return [dict(cause=0, effect=2, lag=1, action="added", p=1e-12, conds=[])]
 
     monkeypatch.setattr(p3, "_lag_refine_step", fake_step)
-    k = AncestralKnowledge().add_forbidden_ancestor("A", "Q")
+    k = CausalKnowledge().add_forbidden_ancestor("A", "Q")
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         res = run_cdnots_plus(
