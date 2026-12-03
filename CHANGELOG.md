@@ -132,6 +132,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 * Inside PCMCI, `CITestAdapter` gives `GCM`, `PCM` and `WGCM` the query's lag depth
   for their cross-fitting embargo, and `cut_off="2xtau_max"` selects the same samples
   as tigramite. P-values of these tests inside PCMCI change slightly.
+* `var_em_impute` (also used by `impute="var_em"`, `--impute var_em` and
+  `iterative_causal_impute`) no longer crashes with a statsmodels `ValueError` when a
+  column's observed values are all equal: the column is filled with that value and the
+  VAR is fitted on the other columns. If fewer than two non-constant columns are left
+  (including a single-column frame), it warns and returns the column-mean fill instead
+  of a statsmodels `ValueError`. A column with no observed values now raises a
+  `ValueError` naming it, instead of being returned all-NaN with a "singular matrix"
+  warning (#219).
 * `discover --json` listed the C node as `C<index>` (which could clash with a real
   column) and counted its links in `diagnostics`. C-node edges now take the result's
   `c_node_names` (made unique against the columns) and carry `"c_node": true`, and
