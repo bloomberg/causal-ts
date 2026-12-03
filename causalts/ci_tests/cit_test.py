@@ -27,6 +27,20 @@ def stable_seed(*parts):
     return int.from_bytes(h, "big") % (2**32)
 
 
+def _hash_array(data):
+    """MD5 of an array's shape, dtype and contents, used as the cache key.
+
+    ``str(data)`` is not usable for this: NumPy elides the middle of large
+    arrays with ``...``, so datasets that differ only there would share a key
+    and read each other's cached p-values.
+    """
+    arr = np.ascontiguousarray(data)
+    h = hashlib.md5()
+    h.update(repr((arr.shape, arr.dtype.str)).encode("utf-8"))
+    h.update(arr.tobytes())
+    return h.hexdigest()
+
+
 def _test_columns(X, Y, condition_set):
     """Column indices a CI test (X, Y, condition_set) reads, as Python ints.
 
@@ -259,11 +273,7 @@ class CIT_Base(object):
         self._base_seed = seed
         # hash: if data absent create placeholder
         if data_hash is None:
-            data_hash = (
-                hashlib.md5(str(data).encode("utf-8")).hexdigest()
-                if data is not None
-                else f"nodata-{method}"
-            )
+            data_hash = _hash_array(data) if data is not None else f"nodata-{method}"
         self.data_hash = data_hash
         if data is not None:
             self.sample_size, self.num_features = data.shape
@@ -454,7 +464,7 @@ class CIT_Base(object):
         if data_hash is not None:
             self.data_hash = data_hash
         else:
-            self.data_hash = hashlib.md5(str(data).encode("utf-8")).hexdigest()
+            self.data_hash = _hash_array(data)
         # Invalidate in-memory cache — it was keyed on the old data
         self.pvalue_cache = {}
         self.pvalue_local = {}
