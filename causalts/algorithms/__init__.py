@@ -52,12 +52,21 @@ ENTRY_POINT_GROUP = "causalts.algorithms"
 
 _entry_points_loaded = False
 
+# Entry-point plugins whose names are listed but whose modules have not been
+# imported yet.  Listing --algorithm choices must not import a plugin: a
+# plugin may pull in torch, and --help has to stay cheap.
+_ENTRY_POINT_REGISTRY: dict[str, object] = {}
+
 # Algorithms whose module is expensive to import (GRACE pulls in
-# pytorch-lightning) are registered lazily: name -> (module path, function).
-# ``causalts.grace`` used to self-register at import time; registering here
-# keeps the names listed without paying for the import.  Mirrors the
-# _LAZY_REGISTRY pattern in causalts.ci_tests.
+# pytorch-lightning, CDNOTS and CEDAR pull in torch/causal-learn) are
+# registered lazily: name -> (module path, function).  The implementations
+# self-register when imported; registering here keeps the names listed without
+# paying for the import.  Mirrors the _LAZY_REGISTRY pattern in
+# causalts.ci_tests.
 _LAZY_ALGO_REGISTRY: dict[str, tuple[str, str]] = {
+    "cdnots": ("causalts.cdnots.phase3_utils", "run_cdnots"),
+    "cdnots+": ("causalts.cdnots.phase3_utils", "run_cdnots_plus"),
+    "cedar": ("causalts.cedar.discovery", "run_cedar"),
     "grace": ("causalts.grace.gated_discovery", "run_cdnots_gated"),
     "grace-ss": ("causalts.grace.gated_discovery", "run_stability_selection"),
     "reap": ("causalts.grace.runners", "run_reap"),
@@ -86,16 +95,18 @@ def _resolve_lazy(name: str):
 
 
 def _load_entry_point_algorithms() -> None:
-    """Register algorithms advertised under the :data:`ENTRY_POINT_GROUP`.
+    """Record algorithms advertised under the :data:`ENTRY_POINT_GROUP`.
 
     Lets an installed third-party distribution reach the ``causal-ts`` command,
     which runs in its own process and never imports the caller's modules.  Runs
     once, on first use, so plain ``import causalts`` pays nothing until an
     algorithm is actually looked up.
 
-    A plugin that fails to import is warned about and skipped -- one broken
-    third-party package must not make the CLI unusable.  Plugins never shadow a
-    built-in name.
+    Listing only reads the entry-point names: a plugin's implementation is
+    loaded when it is invoked.  ``--help`` therefore cannot be made expensive
+    by a plugin that imports torch.  A plugin that fails to load is warned
+    about and skipped -- one broken third-party package must not make the CLI
+    unusable.  Plugins never shadow a built-in name.
     """
     global _entry_points_loaded
     if _entry_points_loaded:
@@ -111,16 +122,35 @@ def _load_entry_point_algorithms() -> None:
         return
 
     for ep in eps:
-        if ep.name in _ALGO_REGISTRY or ep.name in _LAZY_ALGO_REGISTRY:
+        if (
+            ep.name in _ALGO_REGISTRY
+            or ep.name in _LAZY_ALGO_REGISTRY
+            or ep.name in _ENTRY_POINT_REGISTRY
+        ):
             warnings.warn(
                 f"algorithm plugin {ep.name!r} clashes with a built-in name and "
                 f"was ignored"
             )
             continue
-        try:
-            _ALGO_REGISTRY[ep.name] = ep.load()
-        except Exception as exc:
-            warnings.warn(f"could not load algorithm plugin {ep.name!r}: {exc}")
+        _ENTRY_POINT_REGISTRY[ep.name] = ep
+
+
+def _resolve_entry_point(name: str):
+    """Import an entry-point plugin and cache it in the registry.
+
+    The entry point is removed first, so a broken plugin is warned about once
+    and then disappears from :func:`list_algorithms`.
+    """
+    ep = _ENTRY_POINT_REGISTRY.pop(name, None)
+    if ep is None:
+        return None
+    try:
+        fn = ep.load()
+    except Exception as exc:
+        warnings.warn(f"could not load algorithm plugin {name!r}: {exc}")
+        return None
+    _ALGO_REGISTRY[name] = fn
+    return fn
 
 
 def register_algorithm(name: str):
@@ -148,11 +178,14 @@ def register_algorithm(name: str):
 def list_algorithms() -> list[str]:
     """Return sorted list of all registered algorithm names.
 
-    Includes installed entry-point plugins.  ``causalts.cli`` calls this at import
-    time to build ``--algorithm``'s choices, so plugins appear there too.
+    Includes installed entry-point plugins.  ``causalts.cli`` calls this at
+    import time to build ``--algorithm``'s choices, so plugins appear there
+    too.  Only names are read here: no plugin or lazy built-in is imported.
     """
     _load_entry_point_algorithms()
-    return sorted(set(_ALGO_REGISTRY) | set(_LAZY_ALGO_REGISTRY))
+    return sorted(
+        set(_ALGO_REGISTRY) | set(_LAZY_ALGO_REGISTRY) | set(_ENTRY_POINT_REGISTRY)
+    )
 
 
 def run_algorithm(name: str, df, ci_test, max_lag, **kwargs):
@@ -180,6 +213,8 @@ def run_algorithm(name: str, df, ci_test, max_lag, **kwargs):
             _resolve_lazy(name)
         else:
             _load_entry_point_algorithms()
+            if name in _ENTRY_POINT_REGISTRY:
+                _resolve_entry_point(name)
     if name not in _ALGO_REGISTRY:
         raise ValueError(f"Unknown algorithm {name!r}. Available: {list_algorithms()}")
     return _ALGO_REGISTRY[name](df=df, ci_test=ci_test, max_lag=max_lag, **kwargs)

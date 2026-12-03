@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Guard the lazy-import surface.
 
-``causalts.cedar.legacy`` (dcor, statsmodels) and ``causalts.grace``
-(pytorch-lightning) are imported on demand to keep ``import causalts`` fast.
-These tests pin both halves of that contract: the heavy modules stay unimported,
-and every public name still resolves through every import form.
+``causalts.cedar.legacy`` (dcor, statsmodels), ``causalts.grace``
+(pytorch-lightning) and the CDNOTS/CEDAR/Tigramite discovery implementations
+(torch, causal-learn) are imported on demand to keep ``import causalts`` and
+the CLI's informational commands fast.  These tests pin both halves of that
+contract: the heavy modules stay unimported, and every public name still
+resolves through every import form.
 
 Laziness assertions must run in a fresh interpreter -- sibling test modules
 import grace/legacy, which would pollute ``sys.modules`` in-process.
@@ -19,9 +21,62 @@ import pytest
 # "statsmodels" (the bare package), not just "statsmodels.api": the aggregator
 # can stay unimported while a submodule import -- e.g. multivariate.cancorr --
 # still drags the core package onto the import path.
-HEAVY = ["dcor", "pytorch_lightning", "statsmodels"]
-LAZY_MODULES = ["causalts.cedar.legacy", "causalts.grace"]
+HEAVY = [
+    "torch",
+    "causallearn",
+    "dcor",
+    "pytorch_lightning",
+    "scipy.stats",
+    "statsmodels",
+]
+LAZY_MODULES = [
+    "causalts.cdnots.phase3_utils",
+    "causalts.cedar.discovery",
+    "causalts.cedar.legacy",
+    "causalts.feature_selection",
+    "causalts.grace",
+    "causalts.inspection",
+    "causalts.tigramite_discovery",
+]
 LAZY_NAMES = ["SYPI", "run_cdnots_gated", "run_stability_selection", "GraceResult"]
+
+# Public names that ``causalts/__init__`` used to import eagerly.
+LAZY_EXPORT_NAMES = [
+    "AncestralKnowledge",
+    "CausalKnowledge",
+    "CdnotsResult",
+    "Cedar",
+    "CedarResult",
+    "cdnots_discovery",
+    "discover_df",
+    "inspect_df",
+    "make_c_array",
+    "recommend_config",
+    "run_cdnots",
+    "run_cdnots_plus",
+    "run_cedar",
+    "run_lpcmci",
+    "run_pcmci",
+    "run_pcmciplus",
+    "run_tigramite",
+    "Feature",
+    "FeatureSelectionResult",
+    "select_features",
+]
+
+# ``causalts.cli`` builds every choice list at import time; none of these may
+# be pulled in for ``--help``, ``--version`` or shell completion.
+CLI_LAZY_MODULES = [
+    "torch",
+    "causallearn",
+    "scipy.stats",
+    "causalts.cdnots.phase3_utils",
+    "causalts.cedar.discovery",
+    "causalts.feature_selection",
+    "causalts.grace",
+    "causalts.inspection",
+    "causalts.tigramite_discovery",
+]
 
 
 def _run(code):
@@ -38,6 +93,58 @@ def test_heavy_module_not_imported_eagerly(mod):
     """A plain ``import causalts`` must not drag in the expensive deps."""
     loaded = _run(f"import sys, causalts; print({mod!r} in sys.modules)")
     assert loaded == "False", f"{mod} was imported eagerly by `import causalts`"
+
+
+@pytest.mark.parametrize("mod", CLI_LAZY_MODULES)
+def test_cli_import_does_not_load_discovery(mod):
+    """Building the CLI choice lists must not import an implementation."""
+    loaded = _run(f"import sys, causalts.cli; print({mod!r} in sys.modules)")
+    assert loaded == "False", f"{mod} was imported by `import causalts.cli`"
+
+
+def test_cli_help_and_version_do_not_load_torch():
+    code = (
+        "import sys; from click.testing import CliRunner; "
+        "from causalts.cli import main; "
+        "r1 = CliRunner().invoke(main, ['--help']); "
+        "r2 = CliRunner().invoke(main, ['--version']); "
+        "print(r1.exit_code, r2.exit_code, 'torch' in sys.modules)"
+    )
+    assert _run(code) == "0 0 False"
+
+
+def test_list_algorithms_does_not_import_implementations():
+    code = (
+        "import sys; from causalts.algorithms import list_algorithms; "
+        "names = list_algorithms(); "
+        "print(all(n in names for n in ('cdnots', 'cdnots+', 'cedar')), "
+        "'torch' in sys.modules, 'causalts.cdnots.phase3_utils' in sys.modules, "
+        "'causalts.cedar.discovery' in sys.modules)"
+    )
+    assert _run(code) == "True False False False"
+
+
+def test_discovery_names_resolve_by_attribute():
+    code = (
+        "import causalts; "
+        + "; ".join(f"assert causalts.{n} is not None" for n in LAZY_EXPORT_NAMES)
+        + "; print('ok')"
+    )
+    assert _run(code) == "ok"
+
+
+def test_discovery_names_resolve_by_from_import():
+    code = "from causalts import " + ", ".join(LAZY_EXPORT_NAMES) + "; print('ok')"
+    assert _run(code) == "ok"
+
+
+def test_discovery_names_exported_by_star_import():
+    code = (
+        "exec('from causalts import *'); "
+        + "; ".join(f"assert {n} is not None" for n in LAZY_EXPORT_NAMES)
+        + "; print('ok')"
+    )
+    assert _run(code) == "ok"
 
 
 @pytest.mark.parametrize("mod", ["dcor", "numba"])
@@ -71,7 +178,20 @@ def test_lazy_name_exported_by_star_import(name):
     assert _run(f"exec('from causalts import *'); print({name}.__name__)")
 
 
-@pytest.mark.parametrize("sub", ["grace", "plotting", "cedar"])
+@pytest.mark.parametrize(
+    "sub",
+    [
+        "grace",
+        "plotting",
+        "cedar",
+        "cdnots",
+        "ci_tests",
+        "feature_selection",
+        "inspection",
+        "tigramite_discovery",
+        "utils",
+    ],
+)
 def test_submodule_attribute_access(sub):
     """Regression: eager imports used to bind these as package attributes."""
     assert _run(f"import causalts; print(causalts.{sub}.__name__)") == f"causalts.{sub}"
@@ -125,5 +245,15 @@ def test_dir_lists_lazy_names():
     import causalts
 
     listed = dir(causalts)
-    for name in LAZY_NAMES + ["grace"]:
+    for name in LAZY_NAMES + LAZY_EXPORT_NAMES + ["grace"]:
         assert name in listed, f"{name} missing from dir(causalts)"
+
+
+def test_all_keeps_the_eager_surface():
+    """``__all__`` used to include two incidentally imported subpackages."""
+    out = _run(
+        "import causalts; print(len(causalts.__all__), "
+        "'ci_tests' in causalts.__all__, 'utils' in causalts.__all__, "
+        "'tigramite_discovery' in causalts.__all__)"
+    )
+    assert out == "45 True True False"

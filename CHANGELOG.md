@@ -101,6 +101,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+* `causal-ts --help`, `--version` and shell completion no longer import torch,
+  causal-learn or the CDNOTS/CEDAR/Tigramite implementations, cutting CLI startup
+  from about 2.8 s to 0.6 s. `causalts` serves its heavy exports through PEP 562
+  (public names, `__all__`, `dir()` and star imports are unchanged),
+  `list_algorithms()` reads installed entry-point names without loading them, and
+  the `--algorithm`, `--ci-test` and `--dataset` choices are unchanged.
 * CEDAR's `forbidden=` / `required=` lists and `CausalKnowledge.add_forbidden_edge` /
   `add_required_edge` are deprecated (removal planned for 0.31); use `knowledge=` with
   `forbid_edge` / `require_edge`. The warning names the replacement call.
