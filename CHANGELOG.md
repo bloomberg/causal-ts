@@ -142,6 +142,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `CIT_Base` built its default `data_hash` (the on-disk p-value cache key) from
+  `str(data)`, which NumPy truncates for large arrays, so two datasets differing only in
+  the elided values shared a cache file. The default key now hashes the shape, dtype and
+  array contents. Caches written by earlier releases are not reused (#239).
 * A negative `max_lag` / `num_lags` now raises a clear `ValueError` in `run_cdnots`,
   `run_cdnots_plus`, LGES/TGES/GES and `inspect_df`, and `--max-lag` rejects it in
   `discover`, `inspect` and `generate`, instead of a pandas concatenate error or silent
