@@ -37,7 +37,7 @@ def _hash_array(data):
     arr = np.ascontiguousarray(data)
     h = hashlib.md5()
     h.update(repr((arr.shape, arr.dtype.str)).encode("utf-8"))
-    h.update(arr.tobytes())
+    h.update(arr)  # the C-contiguous buffer itself, no further copy
     return h.hexdigest()
 
 

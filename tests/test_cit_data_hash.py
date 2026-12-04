@@ -40,6 +40,13 @@ def test_hash_is_stable_and_tracks_shape_and_dtype():
     assert CIT_Base(data=np.asfortranarray(a), method="dummy").data_hash == h
     assert CIT_Base(data=a.reshape(100, 20), method="dummy").data_hash != h
     assert CIT_Base(data=a.astype(np.float32), method="dummy").data_hash != h
+    # Same shape and the same bytes: only the dtype tells these apart.
+    zeros_int = np.zeros((4, 4), dtype=np.int64)
+    zeros_float = np.zeros((4, 4), dtype=np.float64)
+    assert zeros_int.tobytes() == zeros_float.tobytes()
+    assert CIT_Base(data=zeros_int, method="dummy").data_hash != (
+        CIT_Base(data=zeros_float, method="dummy").data_hash
+    )
 
 
 def test_explicit_data_hash_is_kept():
