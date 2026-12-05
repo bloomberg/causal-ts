@@ -59,7 +59,10 @@ def compute_association_matrix(data, metric="pearson"):
     All metrics use pairwise deletion for missing values: for each column pair
     ``(i, j)``, rows where either column is missing (``NA`` / ``NaN``) are
     dropped before evaluating the metric. Pairs with no complete observations
-    yield ``NaN``.
+    yield ``NaN``. Callable metrics therefore receive compacted arrays with the
+    missing rows removed (and no index), so order- or lag-dependent metrics
+    will see non-contiguous samples; handle missing data yourself before
+    calling if that matters.
 
     Parameters
     ----------

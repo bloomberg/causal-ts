@@ -142,6 +142,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `compute_association_matrix` / `corrplot` with `metric="dcor"` or a callable drop
+  missing rows per pair, like the pandas presets, instead of turning a variable's whole
+  row and column NaN when it has one missing value (#247).
 * `CIT_Base` built its default `data_hash` (the on-disk p-value cache key) from
   `str(data)`, which NumPy truncates for large arrays, so two datasets differing only in
   the elided values shared a cache file. The default key now hashes the shape, dtype and
