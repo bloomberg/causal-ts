@@ -56,7 +56,8 @@ def test_same_shape_data_gets_its_own_cache_file(tmp_path, recording):
     assert first != second
 
 
-def test_cached_pvalues_of_other_data_are_not_reused(tmp_path):
+def test_pvalues_match_a_fresh_run_after_other_data(tmp_path):
+    """End-to-end sanity check; the cache-file tests above guard the key itself."""
     _skeleton(_frame(0), tmp_path)
     _, cached = _skeleton(_frame(1), tmp_path)
     _, fresh = _skeleton(_frame(1), tmp_path / "fresh")
