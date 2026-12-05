@@ -91,6 +91,107 @@ def test_compute_association_matrix_rejects_non_callable_metric():
         compute_association_matrix(np.zeros((3, 2)), metric=3)
 
 
+def test_compute_association_matrix_dcor_pairwise_deletes_nans():
+    import dcor
+
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(rng.normal(size=(50, 3)), columns=["x", "y", "z"])
+    df.loc[::10, "y"] = np.nan
+
+    m = compute_association_matrix(df, metric="dcor")
+    assert np.all(np.isfinite(m.values))
+    np.testing.assert_allclose(np.diag(m.values), 1.0)
+    mask_xy = df["x"].notna() & df["y"].notna()
+    expected_xy = dcor.distance_correlation(
+        df.loc[mask_xy, "x"].to_numpy(), df.loc[mask_xy, "y"].to_numpy()
+    )
+    assert m.loc["x", "y"] == pytest.approx(expected_xy)
+    assert m.loc["y", "x"] == pytest.approx(expected_xy)
+
+
+def test_compute_association_matrix_callable_matches_pearson_with_nans():
+    rng = np.random.default_rng(1)
+    df = pd.DataFrame(rng.normal(size=(40, 3)), columns=["x", "y", "z"])
+    df.loc[::5, "y"] = np.nan
+
+    pearson = compute_association_matrix(df, metric="pearson")
+    via_callable = compute_association_matrix(
+        df, metric=lambda a, b: float(np.corrcoef(a, b)[0, 1])
+    )
+    pd.testing.assert_frame_equal(via_callable, pearson)
+
+
+def test_compute_association_matrix_two_rows_preserved():
+    import dcor
+
+    df = pd.DataFrame({"x": [1.0, 2.0], "y": [3.0, 5.0]})
+    m_dcor = compute_association_matrix(df, metric="dcor")
+    expected = dcor.distance_correlation(df["x"].to_numpy(), df["y"].to_numpy())
+    assert m_dcor.loc["x", "y"] == pytest.approx(expected)
+    assert m_dcor.loc["x", "x"] == pytest.approx(1.0)
+
+    m_call = compute_association_matrix(df, metric=lambda a, b: float(a @ b))
+    np.testing.assert_allclose(m_call.values, [[5.0, 13.0], [13.0, 34.0]])
+
+
+def test_compute_association_matrix_all_missing_and_disjoint_pairs_return_nan():
+    calls = []
+
+    def tracking_dot(a, b):
+        calls.append((len(a), len(b)))
+        return float(a @ b)
+
+    df = pd.DataFrame(
+        {
+            "a": [1.0, 2.0, np.nan, np.nan],
+            "b": [np.nan, np.nan, 3.0, 4.0],
+            "c": [5.0, np.nan, 6.0, np.nan],
+        }
+    )
+    m = compute_association_matrix(df, metric=tracking_dot)
+    # (a, b) have no overlapping non-missing rows -> NaN without calling metric.
+    assert np.isnan(m.loc["a", "b"])
+    assert np.isnan(m.loc["b", "a"])
+    # (a, c) overlap at index 0 -> 1*5 = 5.0; (b, c) overlap at index 2 -> 3*6 = 18.0.
+    assert m.loc["a", "c"] == pytest.approx(5.0)
+    assert m.loc["b", "c"] == pytest.approx(18.0)
+    # Diagonal values reflect callable output, not forced to 1.0.
+    assert m.loc["a", "a"] == pytest.approx(5.0)
+    assert m.loc["b", "b"] == pytest.approx(25.0)
+    assert m.loc["c", "c"] == pytest.approx(61.0)
+    assert all(na > 0 and nb > 0 for na, nb in calls)
+
+
+def test_compute_association_matrix_non_numeric_custom_metric_drops_missing():
+    df = pd.DataFrame(
+        {
+            "s1": ["a", None, "b", "c"],
+            "s2": ["a", "x", np.nan, "d"],
+        }
+    )
+
+    def match_rate(a, b):
+        return float(np.mean(a == b))
+
+    m = compute_association_matrix(df, metric=match_rate)
+    # Complete pairs for (s1, s2): row 0 ('a','a') and row 3 ('c','d') -> 0.5.
+    assert m.loc["s1", "s2"] == pytest.approx(0.5)
+    assert m.loc["s1", "s1"] == pytest.approx(1.0)
+    assert m.loc["s2", "s2"] == pytest.approx(1.0)
+
+
+def test_corrplot_dcor_with_missing_values_renders_no_na_markers():
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(rng.normal(size=(50, 3)), columns=["x", "y", "z"])
+    df.loc[::10, "y"] = np.nan
+
+    _, ax, matrix = corrplot(
+        df, metric="dcor", diag="blank", colorbar=False, grid=False
+    )
+    assert np.all(np.isfinite(matrix.values))
+    assert "?" not in _texts(ax)
+
+
 # --------------------------------------------------------------------------
 # private helpers: range detection, ordering, cell method
 # --------------------------------------------------------------------------
