@@ -142,6 +142,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* An unknown or empty dependency-function list now fails up front, whatever the seed:
+  `SCPGraphGenerator` and `topology_scp` raise a `ValueError` naming the bad entry and
+  listing the valid ones, and `generate --dep-funcs` gives a usage error, instead of a
+  bare `KeyError` from the simulator (#246).
 * `CIT_Base` built its default `data_hash` (the on-disk p-value cache key) from
   `str(data)`, which NumPy truncates for large arrays, so two datasets differing only in
   the elided values shared a cache file. The default key now hashes the shape, dtype and
