@@ -150,6 +150,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `str(data)`, which NumPy truncates for large arrays, so two datasets differing only in
   the elided values shared a cache file. The default key now hashes the shape, dtype and
   array contents. Caches written by earlier releases are not reused (#239).
+* `run_ci_skeleton` (GRACE) keyed its CI cache on `df.shape` alone, so with a `cache_dir`
+  any two datasets of the same shape read each other's cached p-values. The key now
+  hashes the data the CI test actually runs on: normalized, lagged, with the C columns
+  (#241).
 * A negative `max_lag` / `num_lags` now raises a clear `ValueError` in `run_cdnots`,
   `run_cdnots_plus`, LGES/TGES/GES and `inspect_df`, and `--max-lag` rejects it in
   `discover`, `inspect` and `generate`, instead of a pandas concatenate error or silent

@@ -1702,13 +1702,9 @@ def run_ci_skeleton(
     if ci_test_class is None:
         ci_test_class = _get_parcorr_class()
 
-    import hashlib
-
-    data_hash = hashlib.md5(str(df.shape).encode()).hexdigest()[:8]
     # Some CI tests (e.g. RCoT, KCI) need numpy arrays, not DataFrames
     ci_data = df_input.values if hasattr(df_input, "values") else df_input
     ci_data = np.ascontiguousarray(ci_data)
-    ci_test = ci_test_class(ci_data, cache_dir=cache_dir, data_hash=data_hash)
 
     # Add the C nonstationarity basis if requested
     num_c_cols = 0
@@ -1731,6 +1727,12 @@ def run_ci_skeleton(
         .dropna()
         .values
     )
+    # The cache key follows the array the CI test runs on: the normalized,
+    # lagged data with the C columns. A key from df.shape alone let different
+    # data of the same shape read each other's cached p-values (#241).
+    from ..ci_tests.cit_test import _hash_array
+
+    ci_test = ci_test_class(ci_data, cache_dir=cache_dir, data_hash=_hash_array(data))
     ci_test.data = data
 
     # Run skeleton discovery
