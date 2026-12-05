@@ -1568,3 +1568,16 @@ def test_generate_other_registered_datasets(tmp_path):
         assert df.shape[0] == 100
         assert gt.shape == (df.shape[1], df.shape[1], meta["max_lag"] + 1)
         assert meta["dataset"] == name
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--dataset", "scale_free", "--max-lag", "0"],
+        ["--dataset", "scale_free_dense", "-n", "4"],
+    ],
+)
+def test_generate_dataset_rejected_options_are_a_usage_error(tmp_path, args):
+    res = CliRunner().invoke(main, ["-o", str(tmp_path), "generate", *args, "-T", "60"])
+    assert res.exit_code == 2, res.output
+    assert "rejected the forwarded options" in res.output

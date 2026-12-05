@@ -13,9 +13,9 @@ import warnings  # noqa: E402
 from datetime import datetime  # noqa: E402
 
 import click  # noqa: E402
-from click.core import ParameterSource  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
+from click.core import ParameterSource  # noqa: E402
 
 from .ci_tests import create_ci_test, list_ci_tests  # noqa: E402
 
@@ -2105,6 +2105,7 @@ def generate(
         option_values = {"n_vars": n_vars, "max_lag": max_lag, "dep_funcs": dep_funcs}
         extra = {"bounded_start": True} if bounded_start else {}
         forwarded = {}
+        forwarded_opts = []
         for opt in ("n_vars", "n_links", "max_lag", "density", "dep_funcs"):
             if ctx.get_parameter_source(opt) != ParameterSource.COMMANDLINE:
                 continue
@@ -2120,8 +2121,19 @@ def generate(
                 forwarded[keyword] = tuple(option_values[opt].split(","))
             else:
                 forwarded[keyword] = option_values[opt]
+            forwarded_opts.append(f"--{opt.replace('_', '-')}")
         extra.update(forwarded)
-        result = load_dataset(dataset, seed=seed, T=samples, **extra)
+        from networkx import NetworkXError
+
+        try:
+            result = load_dataset(dataset, seed=seed, T=samples, **extra)
+        except (ValueError, NetworkXError) as err:
+            if not forwarded:
+                raise
+            opts = ", ".join(forwarded_opts)
+            raise click.UsageError(
+                f"{dataset} rejected the forwarded options ({opts}): {err}"
+            ) from None
         df = result["df"]
         gt = result["ground_truth"]
         var_names = list(result.get("var_names") or df.columns)
