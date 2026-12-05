@@ -256,6 +256,15 @@ def test_shd_3d_empty_lag_axis():
     assert shd_3d(empty, empty, double_for_anticausal=True) == 0
 
 
+def test_shd_rejects_broadcastable_but_unequal_shapes():
+    with pytest.raises(ValueError, match=r"Shape mismatch: \(3, 3, 3\) vs \(3, 3, 1\)"):
+        shd_3d(np.zeros((3, 3, 3), dtype=int), np.zeros((3, 3, 1), dtype=int))
+    with pytest.raises(ValueError, match=r"Shape mismatch: \(3, 3, 1\) vs \(3, 3, 3\)"):
+        shd_3d(np.zeros((3, 3, 1), dtype=int), np.zeros((3, 3, 3), dtype=int))
+    with pytest.raises(ValueError, match=r"Shape mismatch: \(3, 3\) vs \(3, 1\)"):
+        shd_2d(np.zeros((3, 3), dtype=int), np.zeros((3, 1), dtype=int))
+
+
 @pytest.fixture
 def labelled_csv(tmp_path):
     path = tmp_path / "labelled.csv"

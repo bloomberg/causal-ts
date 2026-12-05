@@ -364,11 +364,12 @@ def _entry_mismatch(s1, s2):
     """Boolean mask of entries where two graphs differ.
 
     Compares with ``!=`` rather than subtracting, so bool and unsigned input
-    work. Shapes that cannot broadcast raise ``ValueError`` as the old
-    subtraction did (NumPy 1.24's ``!=`` would return a scalar instead).
+    work. Shapes must match exactly; mismatched shapes (including
+    broadcastable ones) raise ``ValueError``.
     """
     s1, s2 = np.asarray(s1), np.asarray(s2)
-    np.broadcast_shapes(s1.shape, s2.shape)
+    if s1.shape != s2.shape:
+        raise ValueError(f"Shape mismatch: {s1.shape} vs {s2.shape}")
     return s1 != s2
 
 
@@ -474,6 +475,8 @@ def precision_recall_3d(g_true_3d, g_est_3d):
     # logical OR and never equals 2, so every link was missed.
     g_true_3d = np.asarray(g_true_3d) != 0
     g_est_3d = np.asarray(g_est_3d) != 0
+    if g_true_3d.shape != g_est_3d.shape:
+        raise ValueError(f"Shape mismatch: {g_true_3d.shape} vs {g_est_3d.shape}")
     if g_true_3d.shape[2] > 1:
         np.fill_diagonal(g_true_3d[:, :, 1], False)
     nTP = np.sum(g_est_3d & g_true_3d)  # correct link
