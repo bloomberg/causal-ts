@@ -142,6 +142,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `shd_2d`, `shd_3d`, and `precision_recall_3d` now require exact shape equality and
+  raise `ValueError("Shape mismatch: ...")` instead of silently broadcasting graphs
+  with different shapes such as differing `max_lag` (#245).
 * `CIT_Base` built its default `data_hash` (the on-disk p-value cache key) from
   `str(data)`, which NumPy truncates for large arrays, so two datasets differing only in
   the elided values shared a cache file. The default key now hashes the shape, dtype and
