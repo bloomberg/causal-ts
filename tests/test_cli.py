@@ -102,6 +102,23 @@ def test_generate_seed_zero_is_kept(tmp_path):
     assert json.loads(meta.read_text())["seed"] == 0
 
 
+@pytest.mark.parametrize(
+    "dep_funcs, message",
+    [
+        ("lin,linear", "unknown function 'linear'"),
+        ("", "empty"),
+    ],
+)
+def test_generate_rejects_bad_dep_funcs(tmp_path, dep_funcs, message):
+    res = CliRunner().invoke(
+        main, ["-o", str(tmp_path), "generate", "--dep-funcs", dep_funcs]
+    )
+    assert res.exit_code == 2, res.output
+    assert "--dep-funcs" in res.output
+    assert message in res.output
+    assert "lin, nl1, nl2, nl_sq, nl_abs, nl_sin" in res.output
+
+
 def test_generate_ex1(tmp_path):
     runner = CliRunner()
     result = runner.invoke(

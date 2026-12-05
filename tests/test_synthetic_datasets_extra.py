@@ -118,6 +118,25 @@ def test_scp_generator_rejects_unknown_density():
         sd.SCPGraphGenerator(n_vars=3, density="medium")
 
 
+def test_scp_generator_rejects_unknown_dependency_funcs():
+    # Checked in __init__, so the error does not depend on which names a
+    # seed happens to draw in sample().
+    with pytest.raises(ValueError, match="nl3") as exc:
+        sd.SCPGraphGenerator(n_vars=4, max_lag=2, dependency_funcs=("lin", "nl3"))
+    assert "lin, nl1, nl2, nl_sq, nl_abs, nl_sin" in str(exc.value)
+    with pytest.raises(ValueError, match="empty"):
+        sd.SCPGraphGenerator(n_vars=4, dependency_funcs=())
+
+
+def test_scp_generator_checks_dependency_funcs_against_custom_func_map():
+    gen = sd.SCPGraphGenerator(
+        n_vars=3, dependency_funcs=("mine",), func_map={"mine": sd.lin}
+    )
+    assert gen.dependency_funcs == ("mine",)
+    with pytest.raises(ValueError, match="'lin'; choose from mine"):
+        sd.SCPGraphGenerator(n_vars=3, func_map={"mine": sd.lin})
+
+
 def test_scp_generator_dense_keeps_explicit_ranges():
     gen = sd.SCPGraphGenerator(
         n_vars=4,
@@ -233,6 +252,15 @@ def test_topology_presets_via_load_dataset(name):
 def test_topology_scp_rejects_unknown_topology():
     with pytest.raises(ValueError, match="Unknown topology"):
         sd.topology_scp("ring", seed=0, n_vars=4, T=50)
+
+
+def test_topology_scp_rejects_unknown_dependency_funcs():
+    with pytest.raises(ValueError, match="nl3"):
+        sd.topology_scp(
+            "erdos_renyi", seed=0, n_vars=4, T=50, dependency_funcs=("lin", "nl3")
+        )
+    with pytest.raises(ValueError, match="empty"):
+        sd.topology_scp("erdos_renyi", seed=0, n_vars=4, T=50, dependency_funcs=[])
 
 
 def test_topology_scp_raises_when_no_attempt_passes():

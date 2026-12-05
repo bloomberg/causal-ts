@@ -2105,9 +2105,17 @@ def generate(
             ctx,
             f"Generating random SCP: {n_vars} vars, max_lag={max_lag}, density={density}",
         )
-        from .synthetic_data.synthetic_datasets import SCPGraphGenerator
+        from .synthetic_data.synthetic_datasets import (
+            DEFAULT_FUNC_MAP,
+            SCPGraphGenerator,
+            _check_dependency_funcs,
+        )
 
-        funcs = tuple(dep_funcs.split(","))
+        names = dep_funcs.split(",") if dep_funcs else []
+        try:
+            funcs = _check_dependency_funcs(names, DEFAULT_FUNC_MAP)
+        except ValueError as err:
+            raise click.BadParameter(str(err), param_hint="--dep-funcs") from None
         gen = SCPGraphGenerator(
             n_vars=n_vars,
             max_lag=max_lag,

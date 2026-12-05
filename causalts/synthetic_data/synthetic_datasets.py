@@ -688,6 +688,22 @@ NL_FUNC_NAMES = (
 )  # purely nonlinear (no linear component)
 
 
+def _check_dependency_funcs(names, func_map) -> Tuple[str, ...]:
+    """Return ``names`` as a tuple, or raise ValueError if any is not in ``func_map``.
+
+    Names are drawn at random per link, so an unknown one would otherwise
+    fail later (or not at all) depending on the seed.
+    """
+    names = tuple(names)
+    valid = ", ".join(func_map)
+    if not names:
+        raise ValueError(f"dependency_funcs is empty; choose from {valid}")
+    for name in names:
+        if name not in func_map:
+            raise ValueError(f"unknown function {name!r}; choose from {valid}")
+    return names
+
+
 class SCPGraphGenerator:
     """
     Generate ONE structural causal process (SCP): data, links, and ground-truth adjacency.
@@ -734,8 +750,8 @@ class SCPGraphGenerator:
         self.max_lag = int(max_lag)
         self.density = density
         self.step = float(step)
-        self.dependency_funcs = tuple(dependency_funcs)
         self.func_map = func_map if func_map is not None else DEFAULT_FUNC_MAP
+        self.dependency_funcs = _check_dependency_funcs(dependency_funcs, self.func_map)
         self.enforce_stationary = bool(enforce_stationary)
         self.max_std_ratio = float(max_std_ratio)
 
@@ -1186,7 +1202,7 @@ def topology_scp(
     else:
         raise ValueError(f"coef_pools must be 'legacy' or 'fixed', got {coef_pools!r}")
     dep_coeffs = pos_coeffs + neg_coeffs
-    func_list = list(dependency_funcs)
+    func_list = list(_check_dependency_funcs(dependency_funcs, DEFAULT_FUNC_MAP))
 
     def _make_directed_edges(topo, n, attempt_rng):
         nx_seed = int(attempt_rng.integers(2**31))
