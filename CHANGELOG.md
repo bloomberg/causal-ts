@@ -144,7 +144,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 * `compute_association_matrix` / `corrplot` with `metric="dcor"` or a callable drop
   missing rows per pair, like the pandas presets, instead of turning a variable's whole
-  row and column NaN when it has one missing value (#247).
+  row and column NaN when it has one missing value (#247). Callables now get
+  each pair's complete rows as compacted arrays, not the full columns, so NaN-aware or
+  order/lag-dependent callables should handle missing data before calling.
 * `shd_2d`, `shd_3d`, and `precision_recall_3d` now require exact shape equality and
   raise `ValueError("Shape mismatch: ...")` instead of silently broadcasting graphs
   with different shapes such as differing `max_lag` (#245).
