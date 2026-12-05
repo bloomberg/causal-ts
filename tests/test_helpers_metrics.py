@@ -134,6 +134,21 @@ def test_precision_recall_3d_only_lag1_self_loops_in_truth():
     assert (p, r) == (0.0, 0.0)
 
 
+def test_precision_recall_3d_rejects_shape_mismatch():
+    with pytest.raises(ValueError, match=r"Shape mismatch: \(3, 3, 3\) vs \(3, 3, 1\)"):
+        precision_recall_3d(
+            np.zeros((3, 3, 3), dtype=int), np.zeros((3, 3, 1), dtype=int)
+        )
+    with pytest.raises(ValueError, match=r"Shape mismatch: \(3, 3, 1\) vs \(3, 3, 3\)"):
+        precision_recall_3d(
+            np.zeros((3, 3, 1), dtype=int), np.zeros((3, 3, 3), dtype=int)
+        )
+    with pytest.raises(ValueError, match=r"Shape mismatch: \(3, 3, 3\) vs \(2, 2, 3\)"):
+        precision_recall_3d(
+            np.zeros((3, 3, 3), dtype=int), np.zeros((2, 2, 3), dtype=int)
+        )
+
+
 # --------------------------------------------------------------------------
 # LogFormatter / set_up_logging
 # --------------------------------------------------------------------------
