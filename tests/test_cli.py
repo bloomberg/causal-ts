@@ -1297,6 +1297,204 @@ def test_generate_lorenz96(tmp_path):
     assert meta["name"] == "Lorenz-96"
 
 
+def test_generate_dataset_forwards_supplied_topology_options(tmp_path):
+    result = CliRunner().invoke(
+        main,
+        [
+            "-o",
+            str(tmp_path),
+            "-s",
+            "0",
+            "generate",
+            "--dataset",
+            "scale_free",
+            "-T",
+            "80",
+            "-n",
+            "8",
+            "--max-lag",
+            "1",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    (out,) = tmp_path.glob("generate_*")
+    gt = np.load(out / "ground_truth.npy")
+    meta = json.loads((out / "meta.json").read_text())
+    assert gt.shape == (8, 8, 2)
+    assert meta["n_vars"] == 8
+    assert meta["max_lag"] == 1
+    assert meta["forwarded"] == {"n_vars": 8, "max_lag": 1}
+
+
+def test_generate_dataset_keeps_preset_defaults_when_options_omitted(tmp_path):
+    result = CliRunner().invoke(
+        main,
+        [
+            "-o",
+            str(tmp_path),
+            "-s",
+            "0",
+            "generate",
+            "--dataset",
+            "scale_free",
+            "-T",
+            "80",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    (out,) = tmp_path.glob("generate_*")
+    meta = json.loads((out / "meta.json").read_text())
+    assert meta["n_vars"] == 15  # scale_free preset default, not the CLI default
+    assert meta["max_lag"] == 3
+    assert "forwarded" not in meta
+
+
+def test_generate_dataset_warns_for_options_the_dataset_ignores(tmp_path):
+    result = CliRunner().invoke(
+        main,
+        [
+            "-o",
+            str(tmp_path),
+            "-s",
+            "0",
+            "generate",
+            "--dataset",
+            "ex1",
+            "-T",
+            "50",
+            "--max-lag",
+            "5",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "--max-lag has no effect with ex1; ignoring." in result.output
+    (out,) = tmp_path.glob("generate_*")
+    meta = json.loads((out / "meta.json").read_text())
+    assert meta["max_lag"] == 3  # ex1's own lag, not the ignored --max-lag 5
+    assert "forwarded" not in meta
+
+
+def test_generate_dataset_warns_for_density_and_n_links(tmp_path):
+    result = CliRunner().invoke(
+        main,
+        [
+            "-o",
+            str(tmp_path),
+            "-s",
+            "0",
+            "generate",
+            "--dataset",
+            "henon",
+            "-T",
+            "80",
+            "--density",
+            "dense",
+            "--n-links",
+            "3",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "--density has no effect with henon; ignoring." in result.output
+    assert "--n-links has no effect with henon; ignoring." in result.output
+
+
+def test_generate_dataset_forwards_dep_funcs_to_topology_presets(tmp_path):
+    result = CliRunner().invoke(
+        main,
+        [
+            "-o",
+            str(tmp_path),
+            "-s",
+            "0",
+            "generate",
+            "--dataset",
+            "small_world",
+            "-T",
+            "80",
+            "--dep-funcs",
+            "lin,nl1",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    (out,) = tmp_path.glob("generate_*")
+    meta = json.loads((out / "meta.json").read_text())
+    assert meta["forwarded"] == {"dependency_funcs": ["lin", "nl1"]}
+
+
+def test_generate_dataset_forwards_max_lag_to_ercot_weather(tmp_path):
+    result = CliRunner().invoke(
+        main,
+        [
+            "-o",
+            str(tmp_path),
+            "-s",
+            "0",
+            "generate",
+            "--dataset",
+            "ercot_weather",
+            "-T",
+            "200",
+            "--max-lag",
+            "4",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    (out,) = tmp_path.glob("generate_*")
+    meta = json.loads((out / "meta.json").read_text())
+    assert meta["max_lag"] == 4
+    assert meta["forwarded"] == {"max_lag": 4}
+
+
+def test_generate_dataset_maps_n_vars_to_henon_M(tmp_path):
+    result = CliRunner().invoke(
+        main,
+        [
+            "-o",
+            str(tmp_path),
+            "-s",
+            "0",
+            "generate",
+            "--dataset",
+            "henon",
+            "-T",
+            "80",
+            "-n",
+            "7",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    (out,) = tmp_path.glob("generate_*")
+    meta = json.loads((out / "meta.json").read_text())
+    assert meta["n_vars"] == 7
+    assert meta["forwarded"] == {"M": 7}
+
+
+def test_generate_dataset_maps_n_vars_to_lorenz96_N(tmp_path):
+    result = CliRunner().invoke(
+        main,
+        [
+            "-o",
+            str(tmp_path),
+            "-s",
+            "0",
+            "generate",
+            "--dataset",
+            "lorenz96",
+            "-T",
+            "100",
+            "-n",
+            "6",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    (out,) = tmp_path.glob("generate_*")
+    gt = np.load(out / "ground_truth.npy")
+    meta = json.loads((out / "meta.json").read_text())
+    assert gt.shape == (6, 6, 2)
+    assert meta["n_vars"] == 6
+    assert meta["forwarded"] == {"N": 6}
+
+
 def test_generate_ex1_nonstationary_preserves_c_node_metadata(tmp_path):
     result = CliRunner().invoke(
         main,

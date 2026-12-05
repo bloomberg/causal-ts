@@ -13,6 +13,7 @@ import warnings  # noqa: E402
 from datetime import datetime  # noqa: E402
 
 import click  # noqa: E402
+from click.core import ParameterSource  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
@@ -2076,7 +2077,50 @@ def generate(
         _log(ctx, f"Loading built-in dataset: {dataset}")
         from .synthetic_data.synthetic_datasets import load_dataset
 
+        # Options the dataset's generator accepts, as {option name: load_dataset
+        # keyword}. Explicitly supplied options outside this map get the same
+        # warning --bounded-start prints, instead of being dropped silently.
+        topology_presets = (
+            "scale_free",
+            "scale_free_dense",
+            "erdos_renyi",
+            "erdos_renyi_dense",
+            "small_world",
+            "small_world_dense",
+        )
+        if dataset in topology_presets:
+            accepts = {
+                "n_vars": "n_vars",
+                "max_lag": "max_lag",
+                "dep_funcs": "dependency_funcs",
+            }
+        elif dataset == "ercot_weather":
+            accepts = {"max_lag": "max_lag"}
+        elif dataset == "henon":
+            accepts = {"n_vars": "M"}
+        elif dataset == "lorenz96":
+            accepts = {"n_vars": "N"}
+        else:
+            accepts = {}
+        option_values = {"n_vars": n_vars, "max_lag": max_lag, "dep_funcs": dep_funcs}
         extra = {"bounded_start": True} if bounded_start else {}
+        forwarded = {}
+        for opt in ("n_vars", "n_links", "max_lag", "density", "dep_funcs"):
+            if ctx.get_parameter_source(opt) != ParameterSource.COMMANDLINE:
+                continue
+            keyword = accepts.get(opt)
+            if keyword is None:
+                _log(
+                    ctx,
+                    f"Warning: --{opt.replace('_', '-')} has no effect with"
+                    f" {dataset}; ignoring.",
+                )
+                continue
+            if opt == "dep_funcs":
+                forwarded[keyword] = tuple(option_values[opt].split(","))
+            else:
+                forwarded[keyword] = option_values[opt]
+        extra.update(forwarded)
         result = load_dataset(dataset, seed=seed, T=samples, **extra)
         df = result["df"]
         gt = result["ground_truth"]
@@ -2088,8 +2132,11 @@ def generate(
             "n_vars": df.shape[1],
             "max_lag": int(result["max_lag"]),
             "var_names": var_names,
-            **extra,
         }
+        if bounded_start:
+            meta["bounded_start"] = True
+        if forwarded:
+            meta["forwarded"] = forwarded
         if result.get("name") is not None:
             meta["name"] = result["name"]
         if "include_C" in result:
