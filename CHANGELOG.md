@@ -143,7 +143,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 * `discover` now rejects `--alpha`, `--lag-alpha`, `--alpha-cond1` and `--alpha-cond2`
-  values outside (0, 1) with a usage error naming the option, instead of a bare
+  values outside (0, 1), or NaN, with a usage error naming the option, instead of a bare
   `AssertionError` (CDNOTS, CDNOTS+) or a run on a meaningless level (Cedar) (#243).
 * `shd_2d`, `shd_3d`, and `precision_recall_3d` now require exact shape equality and
   raise `ValueError("Shape mismatch: ...")` instead of silently broadcasting graphs

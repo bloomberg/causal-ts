@@ -128,7 +128,7 @@ _ALPHA_OPTIONS = [
 ]
 
 
-@pytest.mark.parametrize("value", ["5", "0", "1", "-0.1"])
+@pytest.mark.parametrize("value", ["5", "0", "1", "-0.1", "nan"])
 @pytest.mark.parametrize("algorithm, option", _ALPHA_OPTIONS)
 def test_discover_rejects_alpha_outside_unit_interval(
     tmp_path, algorithm, option, value
