@@ -525,7 +525,7 @@ def inspect(data, var_names, index_col, max_lag):
 )
 @click.option(
     "--alpha",
-    type=float,
+    type=click.FloatRange(0, 1, min_open=True, max_open=True),
     default=None,
     help="Significance level for cdnots, cdnots+ and grace/grace-ss/reap (default: 0.01 "
     "for cdnots+, 0.05 otherwise). Cedar uses --alpha-cond1/--alpha-cond2.",
@@ -568,7 +568,7 @@ def inspect(data, var_names, index_col, max_lag):
 )
 @click.option(
     "--lag-alpha",
-    type=float,
+    type=click.FloatRange(0, 1, min_open=True, max_open=True),
     default=0.05,
     help="CEDAR p-value threshold for lag significance (default: 0.05).",
 )
@@ -576,7 +576,7 @@ def inspect(data, var_names, index_col, max_lag):
     "--alpha-cond1",
     "--p-cond1",
     "alpha_cond1",
-    type=float,
+    type=click.FloatRange(0, 1, min_open=True, max_open=True),
     default=0.05,
     help="CEDAR significance threshold for dependence test / Condition 1 (default: 0.05). --p-cond1 accepted for legacy.",
 )
@@ -584,7 +584,7 @@ def inspect(data, var_names, index_col, max_lag):
     "--alpha-cond2",
     "--p-cond2",
     "alpha_cond2",
-    type=float,
+    type=click.FloatRange(0, 1, min_open=True, max_open=True),
     default=0.05,
     help="CEDAR significance threshold for independence test / Condition 2 (default: 0.05). --p-cond2 accepted for legacy.",
 )

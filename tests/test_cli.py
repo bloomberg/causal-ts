@@ -119,6 +119,49 @@ def test_generate_rejects_bad_dep_funcs(tmp_path, dep_funcs, message):
     assert "lin, nl1, nl2, nl_sq, nl_abs, nl_sin" in res.output
 
 
+_ALPHA_OPTIONS = [
+    ("cdnots", "--alpha"),
+    ("cdnots+", "--alpha"),
+    ("cedar", "--lag-alpha"),
+    ("cedar", "--alpha-cond1"),
+    ("cedar", "--alpha-cond2"),
+]
+
+
+@pytest.mark.parametrize("value", ["5", "0", "1", "-0.1"])
+@pytest.mark.parametrize("algorithm, option", _ALPHA_OPTIONS)
+def test_discover_rejects_alpha_outside_unit_interval(
+    tmp_path, algorithm, option, value
+):
+    csv = tmp_path / "data.csv"
+    rng = np.random.default_rng(0)
+    pd.DataFrame(rng.normal(size=(50, 3)), columns=["a", "b", "c"]).to_csv(
+        csv, index=False
+    )
+    res = CliRunner().invoke(
+        main,
+        ["-q", "-o", str(tmp_path), "discover", str(csv), "-a", algorithm]
+        + ["--max-lag", "1", "--no-plot", option, value],
+    )
+    assert res.exit_code == 2, res.output
+    assert f"Invalid value for '{option}'" in res.output
+    assert "0<x<1" in res.output
+
+
+def test_discover_accepts_alpha_inside_unit_interval(tmp_path):
+    csv = tmp_path / "data.csv"
+    rng = np.random.default_rng(0)
+    pd.DataFrame(rng.normal(size=(50, 3)), columns=["a", "b", "c"]).to_csv(
+        csv, index=False
+    )
+    res = CliRunner().invoke(
+        main,
+        ["-q", "-o", str(tmp_path), "discover", str(csv), "-a", "cdnots"]
+        + ["--max-lag", "1", "--no-plot", "--alpha", "0.05"],
+    )
+    assert res.exit_code == 0, res.output
+
+
 def test_generate_ex1(tmp_path):
     runner = CliRunner()
     result = runner.invoke(
