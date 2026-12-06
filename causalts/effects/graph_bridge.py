@@ -113,9 +113,9 @@ def graph_to_networkx(
         the offending edge, "first" keeps the
         lexicographically-first direction. ``"drop"`` and ``"first"`` only
         resolve opposing lag-0 pairs (``a -> b`` recorded together with
-        ``b -> a``); a longer directed lag-0 cycle still raises, and that
-        error asks the caller to orient or remove a lag-0 edge rather than
-        to select one of these policies.
+        ``b -> a``); any other lag-0 cycle -- a self-loop, or three or more
+        nodes -- still raises, and that error asks the caller to orient or
+        remove a lag-0 edge rather than to select one of these policies.
 
     Returns
     -------
@@ -126,8 +126,8 @@ def graph_to_networkx(
     ------
     ValueError
         If the resulting DAG contains a cycle and
-        cycle_resolution="error", or if a directed lag-0 cycle longer than
-        two nodes survives cycle_resolution="drop" or "first".
+        cycle_resolution="error", or if a lag-0 cycle other than an opposing
+        pair survives cycle_resolution="drop" or "first".
     """
     d_raw = graph.shape[0]
     max_lag = graph.shape[2] - 1
@@ -206,8 +206,7 @@ def graph_to_networkx(
         raise ValueError(
             f"The resulting graph contains cycles: {cycles}. "
             "cycle_resolution='drop' and 'first' only resolve opposing "
-            "lag-0 pairs; orient or remove a lag-0 edge to break this "
-            "longer cycle."
+            "lag-0 pairs; orient or remove a lag-0 edge to break this cycle."
         )
 
     return dag
