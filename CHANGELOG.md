@@ -172,14 +172,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   of a statsmodels `ValueError`. A column with no observed values now raises a
   `ValueError` naming it, instead of being returned all-NaN with a "singular matrix"
   warning (#219).
-
 * `graph_to_networkx`'s final cycle error now depends on `cycle_resolution`:
   `"drop"` and `"first"` only resolve opposing lag-0 pairs, so when any other
-  lag-0 cycle (a self-loop, or three or more nodes) survives one of them the
-  error asks the caller to orient or remove a lag-0 edge instead of
-  recommending the policy already in use.
-  `fit_scm`'s docstring records that it builds the graph with `"drop"` and may
-  still raise on such a cycle (#226).
+  lag-0 cycle survives one of them the error asks the caller to orient or remove
+  a lag-0 edge instead of recommending the policy already in use. Under
+  `"error"` the same check is only reachable for a cycle neither policy can
+  resolve, so its message no longer recommends one either. A lag-0 self-loop is
+  such a cycle only in `mode="transition"`; `"unrolled"` skips self-loops as it
+  builds the graph. An unknown `cycle_resolution` now raises `ValueError`, as an
+  unknown `mode` already did. `fit_scm`'s docstring records that it builds the
+  graph with `"drop"` and may still raise on such a cycle (#226).
 * `discover --json` listed the C node as `C<index>` (which could clash with a real
   column) and counted its links in `diagnostics`. C-node edges now take the result's
   `c_node_names` (made unique against the columns) and carry `"c_node": true`, and

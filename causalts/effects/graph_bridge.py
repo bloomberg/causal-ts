@@ -13,6 +13,8 @@ import pandas as pd
 # for it, so callers that picked either of those keep working.
 _TRANSITION_MODES = frozenset({"transition", "full", "summary"})
 
+_CYCLE_RESOLUTIONS = frozenset({"error", "drop", "first"})
+
 
 def _default_var_names(d: int) -> list[str]:
     return [f"X{i}" for i in range(d)]
@@ -113,9 +115,11 @@ def graph_to_networkx(
         the offending edge, "first" keeps the
         lexicographically-first direction. ``"drop"`` and ``"first"`` only
         resolve opposing lag-0 pairs (``a -> b`` recorded together with
-        ``b -> a``); any other lag-0 cycle -- a self-loop, or three or more
-        nodes -- still raises, and that error asks the caller to orient or
-        remove a lag-0 edge rather than to select one of these policies.
+        ``b -> a``); any other lag-0 cycle still raises -- three or more
+        nodes, or a lag-0 self-loop, which only ``mode="transition"`` keeps
+        (``"unrolled"`` skips lag-0 self-loops as it builds the graph). That
+        error asks the caller to orient or remove a lag-0 edge rather than to
+        select one of these policies.
 
     Returns
     -------
@@ -125,12 +129,22 @@ def graph_to_networkx(
     Raises
     ------
     ValueError
-        If the resulting DAG contains a cycle and
-        cycle_resolution="error", or if a lag-0 cycle other than an opposing
-        pair survives cycle_resolution="drop" or "first".
+        If ``cycle_resolution`` is not ``"error"``, ``"drop"`` or ``"first"``,
+        if the resulting DAG contains a cycle and cycle_resolution="error",
+        or if a lag-0 cycle other than an opposing pair -- three or more
+        nodes, or a self-loop in ``mode="transition"`` -- survives
+        cycle_resolution="drop" or "first".
     """
     d_raw = graph.shape[0]
     max_lag = graph.shape[2] - 1
+
+    # An unknown value used to fall through both branches below and reach the
+    # final acyclicity error, which then blamed the policies it never applied.
+    if cycle_resolution not in _CYCLE_RESOLUTIONS:
+        allowed = ", ".join(repr(r) for r in sorted(_CYCLE_RESOLUTIONS))
+        raise ValueError(
+            f"cycle_resolution must be one of {allowed}, got {cycle_resolution!r}"
+        )
 
     if var_names is None:
         var_names = _default_var_names(d_raw)
@@ -199,9 +213,14 @@ def graph_to_networkx(
     if not nx.is_directed_acyclic_graph(dag):
         cycles = list(nx.simple_cycles(dag))
         if cycle_resolution == "error":
+            # Only reachable for a cycle no policy resolves: an opposing pair
+            # already raised in _add_edge_safe, and "drop"/"first" leave every
+            # other lag-0 cycle intact. Recommending one would reproduce this.
             raise ValueError(
                 f"The resulting graph contains cycles: {cycles}. "
-                "Set cycle_resolution='drop' or 'first' to handle automatically."
+                "cycle_resolution='drop' and 'first' only resolve opposing "
+                "lag-0 pairs, so neither can break this cycle; orient or "
+                "remove a lag-0 edge."
             )
         raise ValueError(
             f"The resulting graph contains cycles: {cycles}. "
