@@ -300,6 +300,24 @@ def _parse_figsize(value):
     return (float(parts[0]), float(parts[1]))
 
 
+class _AlphaType(click.FloatRange):
+    """Open unit interval (0, 1) that also rejects NaN (it slips past range checks)."""
+
+    def __init__(self):
+        super().__init__(0, 1, min_open=True, max_open=True)
+
+    def convert(self, value, param, ctx):
+        rv = super().convert(value, param, ctx)
+        if rv is not None and np.isnan(rv):
+            raise click.BadParameter(
+                f"{value} is not in the range 0<x<1.", ctx=ctx, param=param
+            )
+        return rv
+
+
+_ALPHA_TYPE = _AlphaType()
+
+
 def _parse_gate_threshold(ctx, param, value):
     if value.strip().lower() in ("auto", "li"):
         return value.strip().lower()
@@ -525,7 +543,7 @@ def inspect(data, var_names, index_col, max_lag):
 )
 @click.option(
     "--alpha",
-    type=float,
+    type=_ALPHA_TYPE,
     default=None,
     help="Significance level for cdnots, cdnots+ and grace/grace-ss/reap (default: 0.01 "
     "for cdnots+, 0.05 otherwise). Cedar uses --alpha-cond1/--alpha-cond2.",
@@ -568,7 +586,7 @@ def inspect(data, var_names, index_col, max_lag):
 )
 @click.option(
     "--lag-alpha",
-    type=float,
+    type=_ALPHA_TYPE,
     default=0.05,
     help="CEDAR p-value threshold for lag significance (default: 0.05).",
 )
@@ -576,7 +594,7 @@ def inspect(data, var_names, index_col, max_lag):
     "--alpha-cond1",
     "--p-cond1",
     "alpha_cond1",
-    type=float,
+    type=_ALPHA_TYPE,
     default=0.05,
     help="CEDAR significance threshold for dependence test / Condition 1 (default: 0.05). --p-cond1 accepted for legacy.",
 )
@@ -584,7 +602,7 @@ def inspect(data, var_names, index_col, max_lag):
     "--alpha-cond2",
     "--p-cond2",
     "alpha_cond2",
-    type=float,
+    type=_ALPHA_TYPE,
     default=0.05,
     help="CEDAR significance threshold for independence test / Condition 2 (default: 0.05). --p-cond2 accepted for legacy.",
 )
