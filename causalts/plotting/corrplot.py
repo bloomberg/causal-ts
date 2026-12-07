@@ -35,8 +35,34 @@ _VALID_TL_POS = ("lt", "lb", "ld", "td", "l", "d", "n")
 _VALID_CL_POS = ("r", "b", "n")
 
 
+def _compute_pairwise_matrix(data, metric_fn):
+    """Compute a symmetric pairwise matrix using pairwise deletion of NaNs."""
+    cols = data.columns
+    n = len(cols)
+    matrix = np.full((n, n), np.nan, dtype=float)
+    for i in range(n):
+        xi = data.iloc[:, i]
+        for j in range(i, n):
+            xj = data.iloc[:, j]
+            mask = xi.notna() & xj.notna()
+            if not mask.any():
+                continue
+            val = metric_fn(xi[mask].to_numpy(), xj[mask].to_numpy())
+            matrix[i, j] = val
+            matrix[j, i] = val
+    return pd.DataFrame(matrix, index=cols, columns=cols)
+
+
 def compute_association_matrix(data, metric="pearson"):
     """Compute a pairwise association matrix from raw data.
+
+    All metrics use pairwise deletion for missing values: for each column pair
+    ``(i, j)``, rows where either column is missing (``NA`` / ``NaN``) are
+    dropped before evaluating the metric. Pairs with no complete observations
+    yield ``NaN``. Callable metrics therefore receive compacted arrays with the
+    missing rows removed (and no index), so order- or lag-dependent metrics
+    will see non-contiguous samples; handle missing data yourself before
+    calling if that matters.
 
     Parameters
     ----------
@@ -60,32 +86,14 @@ def compute_association_matrix(data, metric="pearson"):
         elif metric == "dcor":
             import dcor
 
-            cols = data.columns
-            n = len(cols)
-            matrix = np.zeros((n, n))
-            for i in range(n):
-                for j in range(i, n):
-                    val = dcor.distance_correlation(
-                        data.iloc[:, i].values, data.iloc[:, j].values
-                    )
-                    matrix[i, j] = val
-                    matrix[j, i] = val
-            return pd.DataFrame(matrix, index=cols, columns=cols)
+            return _compute_pairwise_matrix(data, dcor.distance_correlation)
         else:
             raise ValueError(
                 f"Unknown metric preset '{metric}'. "
                 f"Use 'pearson', 'spearman', 'kendall', 'dcor', or a callable."
             )
     elif callable(metric):
-        cols = data.columns
-        n = len(cols)
-        matrix = np.zeros((n, n))
-        for i in range(n):
-            for j in range(i, n):
-                val = metric(data.iloc[:, i].values, data.iloc[:, j].values)
-                matrix[i, j] = val
-                matrix[j, i] = val
-        return pd.DataFrame(matrix, index=cols, columns=cols)
+        return _compute_pairwise_matrix(data, metric)
     else:
         raise TypeError("metric must be a string preset or callable.")
 

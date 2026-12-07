@@ -142,6 +142,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `compute_association_matrix` / `corrplot` with `metric="dcor"` or a callable drop
+  missing rows per pair, like the pandas presets, instead of turning a variable's whole
+  row and column NaN when it has one missing value (#247). Callables now get
+  each pair's complete rows as compacted arrays, not the full columns, so NaN-aware or
+  order/lag-dependent callables should handle missing data before calling.
 * `discover` now rejects `--alpha`, `--lag-alpha`, `--alpha-cond1` and `--alpha-cond2`
   values outside (0, 1), or NaN, with a usage error naming the option, instead of a bare
   `AssertionError` (CDNOTS, CDNOTS+) or a run on a meaningless level (Cedar) (#243).
