@@ -147,6 +147,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   row and column NaN when it has one missing value (#247). Callables now get
   each pair's complete rows as compacted arrays, not the full columns, so NaN-aware or
   order/lag-dependent callables should handle missing data before calling.
+* `discover` now rejects `--alpha`, `--lag-alpha`, `--alpha-cond1` and `--alpha-cond2`
+  values outside (0, 1), or NaN, with a usage error naming the option, instead of a bare
+  `AssertionError` (CDNOTS, CDNOTS+) or a run on a meaningless level (Cedar) (#243).
 * `shd_2d`, `shd_3d`, and `precision_recall_3d` now require exact shape equality and
   raise `ValueError("Shape mismatch: ...")` instead of silently broadcasting graphs
   with different shapes such as differing `max_lag` (#245).
