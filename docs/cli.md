@@ -253,7 +253,8 @@ Each `forbid` / `require` entry is one `forbid_edge` / `require_edge` call:
 `{"min": a, "max": b}` (inclusive); `quantifier` (`"any"` or `"all"`) defaults
 to `"any"`. `exogenous`, `sink` and `tiers` are one call each.
 
-- `granger`, `lasso-var`, `varlingam`, `grace-ss` and third-party algorithms
+- `granger`, `lasso-var`, `varlingam`, `grace-ss`, `lpcmci` and third-party
+  algorithms
   take no knowledge: `--knowledge` with them exits 2.
 - A constraint kind the algorithm does not enforce (for example
   `require_ancestor` with `cedar`) exits 2 with the message from

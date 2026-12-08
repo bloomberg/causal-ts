@@ -1744,9 +1744,14 @@ class CausalKnowledge:
         ``require`` entry has its ``quantifier``, ``exogenous`` / ``sink`` list
         each name once, and empty keys are left out. Raises ``ValueError`` for
         what the file format cannot hold: the deprecated ``add_forbidden_edge``
-        / ``add_required_edge`` constraints, or more than one :meth:`tiers`
-        call.
+        / ``add_required_edge`` constraints, more than one :meth:`tiers`
+        call, or a variable name that is not a string.
         """
+        bad = [v for v in self.variable_names() if not isinstance(v, str)]
+        if bad:
+            raise ValueError(
+                f"variable names must be strings to have a plain-data form; got {bad!r}"
+            )
         if self._forbidden_edges or self._required_edges:
             raise ValueError(
                 "add_forbidden_edge / add_required_edge constraints have no "

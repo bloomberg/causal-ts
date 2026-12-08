@@ -132,7 +132,8 @@ not state. The shape is what `CausalKnowledge.from_dict` reads:
 ```
 
 `lags` is null (every searched lag), an integer, a list or `{"min", "max"}`.
-`granger`, `lasso-var`, `varlingam` and `grace-ss` take no knowledge, and an
+`granger`, `lasso-var`, `varlingam`, `grace-ss` and `lpcmci` take no
+knowledge, and an
 algorithm that does not enforce a constraint kind (e.g. Cedar and
 `require_ancestor`) exits 2 with the algorithms that do. `summary.json` records
 the knowledge and `knowledge_check`: counts of satisfied, violated,

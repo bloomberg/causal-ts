@@ -137,6 +137,10 @@ def test_to_dict_refuses_what_the_format_cannot_hold():
     two = CausalKnowledge().tiers([["a"], ["b"]]).tiers([["c"], ["d"]])
     with pytest.raises(ValueError, match="more than one tiers"):
         two.to_dict()
+    with pytest.raises(ValueError, match="must be strings"):
+        CausalKnowledge().exogenous(0).to_dict()
+    with pytest.raises(ValueError, match="must be strings"):
+        CausalKnowledge().forbid_edge(0, 1).to_dict()
 
 
 def test_variable_names_cover_every_constraint_kind():
