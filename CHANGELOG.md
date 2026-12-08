@@ -11,6 +11,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+* `causal-ts discover --knowledge PATH` reads background knowledge from a JSON
+  file (forbidden and required edges with lag ranges, exogenous and sink
+  variables, tiers, ancestor constraints) and passes it to `cdnots`, `cdnots+`,
+  `cedar`, `grace`, `reap`, `lges`, `tges`, `ges`, `pcmci`, `pcmciplus` and
+  `lpcmci`, including every `--validate` window. Unsupported constraint kinds,
+  unknown variables and algorithms without knowledge exit 2 before anything
+  runs. `summary.json` records the knowledge and a `knowledge_check` of the
+  result. New `CausalKnowledge.from_dict` / `to_dict` read and write that
+  JSON shape, and `CausalKnowledge.variable_names()` lists the variables the
+  constraints mention (#262).
 * `causalts.experimental.leadlag` (experimental): post-discovery timing of
   discovered edges. `lead_lag_profile` (also `result.lead_lag_profile()`) gives each
   lagged edge its best predictive lag, a lag-score surface over time and lag, and a lag
