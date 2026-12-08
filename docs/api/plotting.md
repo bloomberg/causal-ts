@@ -20,7 +20,57 @@ from causalts.plotting import (
     compute_lag_dependence,
     extract_subgraph,
     build_pvalue_matrix,
+    set_theme,
+    plot_theme,
+    get_theme,
 )
+```
+
+## Themes
+
+Every plot comes in a light theme (the default) and a dark theme.
+`set_theme("dark")` switches for the rest of the session; `plot_theme` themes
+one block and restores the previous theme (and Matplotlib's rcParams) on exit:
+
+```python
+with plot_theme("dark"):
+    plot_graph(graph, var_names=names)
+```
+
+Colour arguments left at their default (`None`) follow the theme, e.g. edges
+and outlines in the theme's foreground (black in the light theme); a colour you
+pass always wins. Themes also set Matplotlib's rcParams for figure and axes
+faces, text, ticks, grid and legend, so plain Matplotlib figures created in the
+block match. Create figures inside the `with` block.
+
+The dark theme also swaps the default colormaps (a red/blue map whose midpoint is
+dark, for signed values; dark-based maps for metrics and probabilities) and
+picks automatic black or white text by contrast.
+
+Custom themes: pass overrides for one call, or derive a reusable theme.
+Colour keys are those of `get_theme().colors`; `rc` accepts only the
+rcParams a theme manages (the keys of `get_theme("dark").rc`). The light theme
+changes no rcParams: switching back to it restores the values you had before
+the first theme was applied, including your own matplotlibrc or style.
+
+```python
+with plot_theme("dark", colors={"tp": "#1B9E77", "fn": "#D81B60"}):
+    compare_graphs(truth, found)
+
+navy = get_theme("dark").derive(
+    name="navy",
+    colors={"background": "#0B1A2A"},
+    rc={"figure.facecolor": "#0B1A2A", "axes.facecolor": "#0B1A2A"},
+)
+set_theme(navy)
+```
+
+```{eval-rst}
+.. autofunction:: causalts.plotting._theme.set_theme
+.. autofunction:: causalts.plotting._theme.plot_theme
+.. autofunction:: causalts.plotting._theme.get_theme
+.. autoclass:: causalts.plotting._theme.Theme
+   :members: derive
 ```
 
 ## Graph Plots
@@ -35,6 +85,13 @@ Graphviz-family layouts (`graphviz`, `neato`, `dot`, `fdp`, `sfdp`, `twopi`, and
 to be installed and available on `PATH`; neither Python package is installed by
 `causalts`. If both backends are unavailable or fail, `causalts` falls back to
 a circular layout and emits a `UserWarning`.
+
+Lag labels are bold black text on a white halo, drawn above the edges
+(`link_label_style="outline"` gives the look up to 0.28.1). By default
+(`node_size=None`) the nodes are sized to fit the longest variable name, from
+0.2 up to 0.35; a longer name widens its own node into an ellipse (latent
+nodes too). For a `node_pos` in other units, the range scales with its span.
+Pass `node_size=0.2` for the old fixed size.
 
 ```{eval-rst}
 .. autofunction:: causalts.plotting._core.plot_graph
@@ -74,6 +131,57 @@ Overlay TP (green) / FP (orange) / FN (red, dashed) edges between two graphs.
 
 ```{eval-rst}
 .. autofunction:: causalts.plotting.compare.compare_graphs
+```
+
+### Shared options of `plot_graph` and `compare_graphs`
+
+| Option | Functions | What it does |
+|--------|-----------|--------------|
+| `link_labels` | `compare_graphs` | `"all"` (default), `"errors"` (FP/FN edges only), `"none"`, or a callable that gets one dict per edge and returns its label |
+| `split_mixed_labels` | `compare_graphs` | Draws `1✓,2✗` as two labels, `1✓` and `2✗`, along the edge |
+| `avoid_label_overlap` | `compare_graphs` | Moves overlapping lag labels apart: first along their edge, then sideways |
+| `legend_entries="present"` | `compare_graphs` | Lists only the TP/FP/FN categories drawn |
+| `return_legend_handles` | `compare_graphs` | Also returns the legend handles, for one figure legend over several panels |
+| `legend_loc` | `compare_graphs` | `"best"` (default) picks a spot clear of nodes, edges and labels, else goes below the graph (own figure only); `"below"` always puts it under the graph |
+| `node_color` dict or list | `compare_graphs` | Per-node fill colours, e.g. `{"C": "gold"}` |
+| `highlight_nodes`, `highlight_edges`, `highlight_incident`, `fade_alpha`, `fade_color` | both | Draw the chosen nodes and links in full and fade the rest |
+| `latent_nodes`, `latent_color` | both | Draw unobserved variables with a dashed outline and their links dashed; `compare_graphs` does not score these links |
+| `link_label_style` | `plot_graph` | `"halo"` (default) or `"outline"` (the old look) |
+
+**Latent nodes.** A hidden variable is an ordinary row and column of the
+graph, named in `var_names` and listed in `latent_nodes`. For
+`compare_graphs`, the discovered graph may leave the latent rows out when they
+are the last rows of the true graph:
+
+```python
+import numpy as np
+from causalts.plotting import compare_graphs
+
+truth = np.zeros((3, 3, 2), dtype=int)       # X, Y observed; H hidden
+truth[2, 0, 1] = truth[2, 1, 1] = 1          # H(t-1) -> X(t), H(t-1) -> Y(t)
+found = np.zeros((2, 2, 2), dtype=int)
+found[0, 1, 1] = 1                           # discovery sees X(t-1) -> Y(t)
+
+fig, ax = compare_graphs(
+    truth, found, var_names=["X", "Y", "H"], latent_nodes=["H"],
+    legend_entries="present",
+)
+```
+
+**One legend for several panels:**
+
+```python
+import matplotlib.pyplot as plt
+
+fig, axes = plt.subplots(1, 2, figsize=(10, 5))
+handles = []
+for ax, graph in zip(axes, (graph_a, graph_b)):
+    *_, h = compare_graphs(
+        truth, graph, fig_ax=(fig, ax), show_legend=False,
+        legend_entries="present", return_legend_handles=True,
+    )
+    handles += h
+fig.legend(handles=list({h.get_label(): h for h in handles}.values()), loc="lower center")
 ```
 
 ### `plot_metrics_summary`

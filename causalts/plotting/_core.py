@@ -25,7 +25,7 @@ Public License v3.0. Ensure proper attribution when using or modifying this code
 
 import re
 import warnings
-from copy import deepcopy
+from copy import copy, deepcopy
 from operator import sub
 from typing import Any, Callable, Dict, List, Optional, Union
 
@@ -37,6 +37,17 @@ import matplotlib.transforms as transforms
 import networkx as nx
 import numpy as np
 from matplotlib import pyplot, ticker
+
+from ._theme import (
+    _contrast_mode,
+    contrast_text,
+    fade_alphas,
+    node_label_color,
+    style_colorbar,
+    theme_cmap,
+    theme_color,
+    tweak,
+)
 
 
 def _myround(x, base=5, round_mode="updown"):
@@ -72,6 +83,65 @@ def _check_var_names(var_names, n):
         raise ValueError(message)
 
 
+LINK_LABEL_STYLES = ("halo", "outline")
+
+
+def _label_colors(ax):
+    """Text and halo colours for a link label: dark text on light axes."""
+    bg = ax.get_facecolor()
+    if _contrast_mode():
+        return contrast_text(bg), bg
+    luminance = 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2]
+    return ("black", "white") if luminance > 0.5 else ("white", "black")
+
+
+def _draw_link_label(
+    ax,
+    xy,
+    text,
+    fontsize,
+    style="halo",
+    transform=None,
+    alpha=None,
+    zorder=None,
+    weight=None,
+):
+    """Draw a link (lag) label and return the Text artist.
+
+    ``"halo"``: bold text on a halo, above the edges (zorder 3), black on
+    white on a light background; the style of ``compare_graphs``.
+    ``"outline"``: the old ``plot_graph`` look, white text with a thin black
+    outline, under the edges (zorder 1).
+    *weight* overrides the style's font weight.
+    """
+    if style not in LINK_LABEL_STYLES:
+        raise ValueError(
+            f"link_label_style must be one of {LINK_LABEL_STYLES}, got {style!r}"
+        )
+    if style == "outline":
+        color, stroke, width, default_weight = "w", "k", 2, "normal"
+        zorder = 1 if zorder is None else zorder
+    else:
+        color, stroke = _label_colors(ax)
+        width, default_weight = 3, "bold"
+        zorder = 3 if zorder is None else zorder
+    txt = ax.text(
+        xy[0],
+        xy[1],
+        text,
+        fontsize=fontsize,
+        verticalalignment="center",
+        horizontalalignment="center",
+        color=color,
+        fontweight=default_weight if weight is None else weight,
+        zorder=zorder,
+        transform=ax.transData if transform is None else transform,
+        alpha=alpha,
+    )
+    txt.set_path_effects([PathEffects.withStroke(linewidth=width, foreground=stroke)])
+    return txt
+
+
 def _draw_plot_graph_loops(
     ax,
     G,
@@ -84,48 +154,54 @@ def _draw_plot_graph_loops(
     default_color,
     transform=None,
     alpha=1.0,
+    label_colors=None,
+    latent_nodes=(),
+    latent_color=None,
+    link_label_style="halo",
 ):
     """Lagged self-links as loops, in the widest gap between each node's edges.
 
     *self_loops* maps a node to ``(value, label, mark)``; *value* is a number
     coloured with the link colour map (*mappable*), an explicit colour, or
     None for *default_color*; *mark* is the link mark at the shown lag.
+    *alpha* is one opacity or a ``{node: alpha}`` dict (missing nodes: 1).
+    *label_colors* maps a node to its loop label colour (default black).
+    Loops of *latent_nodes* are dashed, in *latent_color*. Labels are drawn
+    like the link labels (*link_label_style*, colours from the background),
+    but above the loop.
     """
     from ._self_loops import _self_loop_angle, draw_loops
 
+    latent_color = theme_color(latent_color, "muted")
     transform = ax.transData if transform is None else transform
     edges = _drawn_arcs(G, curved_radius)
     sizes = {n: (G.nodes[n]["patch"].width, G.nodes[n]["patch"].height) for n in G}
     if transform == ax.transData:
         # Reserve the loop envelope around every node so the framing depends
         # only on the layout, as for the edges.
-        pad = max(max(wh) for wh in sizes.values()) * (0.5 + 1.3 + 0.35)
-        ax.update_datalim(
-            [
-                (x + dx, y + dy)
-                for x, y in (pos[n] for n in G)
-                for dx, dy in ((pad, 0), (-pad, 0), (0, pad), (0, -pad))
-            ]
-        )
+        _reserve_loop_room(ax, G, pos)
 
-    def draw_label(ax, xy, text):
-        if fontsize <= 0:
-            return
-        txt = ax.text(
-            xy[0],
-            xy[1],
-            text,
-            fontsize=fontsize,
-            ha="center",
-            va="center",
-            fontweight="bold",
-            zorder=3,
-            transform=transform,
-            alpha=alpha,
-        )
-        txt.set_path_effects([PathEffects.withStroke(linewidth=3, foreground="white")])
-
+    alphas = alpha if isinstance(alpha, dict) else {}
     for n, (value, label, mark) in self_loops.items():
+        node_alpha = alphas.get(n, 1.0) if isinstance(alpha, dict) else alpha
+
+        def draw_label(ax, xy, text, node_alpha=node_alpha, n=n):
+            if fontsize <= 0:
+                return
+            # Same look as the link labels (style, axes background).
+            txt = _draw_link_label(
+                ax,
+                xy,
+                text,
+                fontsize,
+                style=link_label_style,
+                transform=transform,
+                alpha=node_alpha,
+                zorder=3,
+            )
+            if n in (label_colors or {}):  # a faded loop
+                txt.set_color(label_colors[n])
+
         if isinstance(value, str) or (value is not None and not np.isscalar(value)):
             color = value  # an explicit colour (target highlighting), str or RGB(A)
         elif mappable is not None and value is not None:
@@ -139,13 +215,40 @@ def _draw_plot_graph_loops(
             pos[n],
             height,
             _self_loop_angle(n, pos, edges),
-            [(color, "solid", lw, label, arrow, 0, ends)],
+            [
+                (
+                    (  # a faded loop keeps its fade colour
+                        latent_color
+                        if n in latent_nodes and n not in (label_colors or {})
+                        else color
+                    ),
+                    "dashed" if n in latent_nodes else "solid",
+                    lw,
+                    label,
+                    arrow,
+                    0,
+                    ends,
+                )
+            ],
             draw_label,
             node_width=width,
             transform=transform,
-            alpha=alpha,
+            alpha=node_alpha,
         )
     ax.autoscale_view()
+
+
+def _add_under_stroke(ax, patch, on):
+    """Draw a thin outline-coloured copy of *patch* under it (dark theme)."""
+    outline = theme_color(None, "structure_outline")
+    if not on or outline is None:
+        return
+    under = copy(patch)
+    under.set_color(outline)
+    under.set_linewidth(patch.get_linewidth() + 1.2)
+    under.set_zorder(patch.get_zorder() - 0.01)
+    under._causalts_under = True  # fade() hides it when recolouring a link
+    ax.add_artist(under)
 
 
 def _draw_network_with_curved_edges(
@@ -159,8 +262,8 @@ def _draw_network_with_curved_edges(
     standard_size=100,
     node_aspect=None,
     standard_cmap="OrRd",
-    standard_color_links="black",
-    standard_color_nodes="lightgrey",
+    standard_color_links=None,
+    standard_color_nodes=None,
     cmap_links="YlOrRd",
     links_vmin=0.0,
     links_vmax=1.0,
@@ -178,9 +281,18 @@ def _draw_network_with_curved_edges(
     self_loops=None,
     self_loop_linewidth=1.2,
     self_loop_alpha=1.0,
+    self_loop_label_colors=None,
     transform="data",
     node_classification=None,
     max_lag=0,
+    link_label_style="halo",
+    faded_nodes=(),
+    fade_alpha=None,
+    fade_color=None,
+    latent_nodes=(),
+    latent_color=None,
+    node_widths=None,
+    fit_labels=None,
 ):
     """Function to draw a network from networkx graph instance.
     Various attributes are used to specify the graph's properties.
@@ -190,6 +302,12 @@ def _draw_network_with_curved_edges(
 
     if transform == "data":
         transform = ax.transData
+    fade_edge, fade_node, fade_label = (
+        fade_alpha if isinstance(fade_alpha, tuple) else fade_alphas(fade_alpha)
+    )
+    standard_color_links = theme_color(standard_color_links, "foreground")
+    standard_color_nodes = theme_color(standard_color_nodes, "node_face")
+    latent_color = theme_color(latent_color, "muted")
 
     from matplotlib.patches import Ellipse, FancyArrowPatch
 
@@ -245,7 +363,7 @@ def _draw_network_with_curved_edges(
             linestyle = "solid"  # d.get("outer_edge_style")
 
             if d.get("outer_edge_attribute", None) == "spurious":
-                facecolor = "grey"
+                facecolor = theme_color(None, "muted")
 
             if d.get("outer_edge_type") in ["<-o", "<--", "<-x", "<-+"]:
                 n1, n2 = n2, n1
@@ -299,7 +417,7 @@ def _draw_network_with_curved_edges(
             alpha = d["inner_edge_alpha"]
 
             if d.get("inner_edge_attribute", None) == "spurious":
-                facecolor = "grey"
+                facecolor = theme_color(None, "muted")
             # print(d.get("inner_edge_type"))
             if d.get("inner_edge_type") in ["<-o", "<--", "<-x", "<-+"]:
                 n1, n2 = n2, n1
@@ -340,13 +458,41 @@ def _draw_network_with_curved_edges(
 
         coor1 = n1.center
         coor2 = n2.center
+        # colour from the link colormap (not grey spurious / latent links)
+        mapped = cmap_links is not None and not (
+            d.get("outer_edge_attribute" if outer_edge else "inner_edge_attribute")
+            == "spurious"
+        )
 
         marker_size = width**2
         # figuresize = fig.get_size_inches()
 
-        if (outer_edge is True and d.get("outer_edge_type") == "<->") or (
+        bidirected = (outer_edge is True and d.get("outer_edge_type") == "<->") or (
             outer_edge is False and d.get("inner_edge_type") == "<->"
-        ):
+        )
+        if bidirected and d.get("latent"):
+            # A <-> link to an unobserved node: one dashed stroke, two heads.
+            e_p = FancyArrowPatch(
+                coor1,
+                coor2,
+                arrowstyle="<|-|>,head_length=0.5,head_width=0.25",
+                connectionstyle=f"arc3,rad={rad}",
+                mutation_scale=10,
+                lw=max(0.5 * width, 1.0),
+                aa=True,
+                alpha=alpha,
+                linestyle="dashed",
+                color=latent_color,
+                clip_on=False,
+                patchA=n1,
+                patchB=n2,
+                shrinkA=0,
+                shrinkB=0,
+                capstyle="butt",
+                transform=transform,
+            )
+            ax.add_artist(e_p)
+        elif bidirected:
             e_p = FancyArrowPatch(
                 coor1,
                 coor2,
@@ -367,6 +513,7 @@ def _draw_network_with_curved_edges(
                 capstyle="butt",
                 transform=transform,
             )
+            _add_under_stroke(ax, e_p, mapped)
             ax.add_artist(e_p)
 
             e_p_back = FancyArrowPatch(
@@ -389,20 +536,31 @@ def _draw_network_with_curved_edges(
                 capstyle="butt",
                 transform=transform,
             )
+            _add_under_stroke(ax, e_p_back, mapped)
             ax.add_artist(e_p_back)
 
         else:
+            scale = width
             if arrowstyle == "-":
                 lw = 1 * width
             else:
                 lw = 0.0
+            if d.get("latent"):
+                # A link to an unobserved node: a dashed stroke (a filled
+                # "Simple" arrow cannot show dashes) in the latent colour.
+                facecolor = latent_color
+                linestyle = "dashed"
+                lw = max(0.5 * width, 1.0)
+                if arrowstyle != "-":
+                    arrowstyle = "-|>,head_length=0.5,head_width=0.25"
+                    scale = 10
 
             e_p = FancyArrowPatch(
                 coor1,
                 coor2,
                 arrowstyle=arrowstyle,
                 connectionstyle=f"arc3,rad={rad}",
-                mutation_scale=1 * width,
+                mutation_scale=scale,
                 lw=lw,  # width / 2.,
                 aa=True,
                 alpha=alpha,
@@ -417,6 +575,7 @@ def _draw_network_with_curved_edges(
                 capstyle="butt",
                 transform=transform,
             )
+            _add_under_stroke(ax, e_p, mapped and not d.get("latent"))
             ax.add_artist(e_p)
 
         e_p_marker = FancyArrowPatch(
@@ -467,7 +626,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="o",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -478,7 +638,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="o",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -489,7 +650,8 @@ def _draw_network_with_curved_edges(
                     *end,
                     marker="o",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -500,7 +662,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="X",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -511,7 +674,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="P",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -522,7 +686,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="X",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -533,7 +698,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="P",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -544,7 +710,8 @@ def _draw_network_with_curved_edges(
                     *end,
                     marker="X",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -555,7 +722,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="o",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -565,7 +733,8 @@ def _draw_network_with_curved_edges(
                     *end,
                     marker="o",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -576,7 +745,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="X",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -586,7 +756,8 @@ def _draw_network_with_curved_edges(
                     *end,
                     marker="X",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -597,7 +768,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="o",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -607,7 +779,8 @@ def _draw_network_with_curved_edges(
                     *end,
                     marker="X",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -618,7 +791,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="X",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -628,7 +802,8 @@ def _draw_network_with_curved_edges(
                     *end,
                     marker="o",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -641,7 +816,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="o",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -652,7 +828,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="o",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -663,7 +840,8 @@ def _draw_network_with_curved_edges(
                     *end,
                     marker="o",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -674,7 +852,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="X",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -685,7 +864,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="P",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -696,7 +876,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="X",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -707,7 +888,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="P",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -718,7 +900,8 @@ def _draw_network_with_curved_edges(
                     *end,
                     marker="X",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -729,7 +912,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="o",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -739,7 +923,8 @@ def _draw_network_with_curved_edges(
                     *end,
                     marker="o",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -750,7 +935,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="X",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -760,7 +946,8 @@ def _draw_network_with_curved_edges(
                     *end,
                     marker="X",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -771,7 +958,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="o",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -781,7 +969,8 @@ def _draw_network_with_curved_edges(
                     *end,
                     marker="X",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -792,7 +981,8 @@ def _draw_network_with_curved_edges(
                     *start,
                     marker="X",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -802,7 +992,8 @@ def _draw_network_with_curved_edges(
                     *end,
                     marker="o",
                     s=marker_size,
-                    facecolor="w",
+                    facecolor=theme_color(None, "background"),
+                    linewidths=tweak("endpoint_ring_width"),
                     edgecolor=facecolor,
                     zorder=1,
                     transform=transform,
@@ -840,21 +1031,13 @@ def _draw_network_with_curved_edges(
             if len(vertices) > 2:
                 # label_vert = vertices[int(len(vertices)/2.),:] #verts[1, :]
                 label_vert = verts[closest_node]  # verts[1, :]
-                ll = d["label"]
-                string = str(ll)
-                txt = ax.text(
-                    label_vert[0],
-                    label_vert[1],
-                    string,
-                    fontsize=link_label_fontsize,
-                    verticalalignment="center",
-                    horizontalalignment="center",
-                    color="w",
-                    zorder=1,
+                _draw_link_label(
+                    ax,
+                    label_vert,
+                    str(d["label"]),
+                    link_label_fontsize,
+                    style=link_label_style,
                     transform=transform,
-                )
-                txt.set_path_effects(
-                    [PathEffects.withStroke(linewidth=2, foreground="k")]
                 )
 
         return rad
@@ -873,7 +1056,8 @@ def _draw_network_with_curved_edges(
     all_links_weights += [
         value
         for value, *_ in (self_loops or {}).values()
-        if value is not None and not isinstance(value, str)
+        # explicit colours (target, fade) are not strengths
+        if value is not None and np.isscalar(value) and not isinstance(value, str)
     ]
     # The placeholder only sets the scale when nothing visible has a value, so
     # draw_edge still has a mappable for it.
@@ -929,6 +1113,7 @@ def _draw_network_with_curved_edges(
             #     print('no ticks given')
 
             cb_e.outline.clear()
+            style_colorbar(cb_e, outline=False)
             cax_e.set_xlabel(
                 link_colorbar_label, labelpad=1, fontsize=label_fontsize, zorder=10
             )
@@ -1026,6 +1211,7 @@ def _draw_network_with_curved_edges(
                 # except:
                 #     print ('no ticks given')
                 cb_n.outline.clear()
+                style_colorbar(cb_n, outline=False)
                 # cb_n.set_ticks()
                 cax_n.set_xlabel(
                     node_rings[ring]["label"], labelpad=1, fontsize=label_fontsize
@@ -1053,9 +1239,12 @@ def _draw_network_with_curved_edges(
                 else:
                     color_here = colors[n]
 
+            width = node_sizes[: ring + 1].sum(axis=0)[n] * node_aspect
+            if node_widths is not None:  # a wide label widens its node
+                width = max(width, node_widths[n])
             c = Ellipse(
                 pos[n],
-                width=node_sizes[: ring + 1].sum(axis=0)[n] * node_aspect,
+                width=width,
                 height=node_sizes[: ring + 1].sum(axis=0)[n],
                 clip_on=False,
                 facecolor=color_here,
@@ -1063,6 +1252,14 @@ def _draw_network_with_curved_edges(
                 zorder=-ring - 1 + 2,
                 transform=transform,
             )
+            outline = theme_color(None, "structure_outline")
+            if (
+                outline is not None
+                and colors is not None
+                and special_nodes is None  # with special_nodes none is colormapped
+            ):
+                c.set_edgecolor(outline)  # colormapped node: keep its rim
+                c.set_linewidth(0.9)
 
             # else:
             #     if special_nodes is not None and n in special_nodes:
@@ -1079,6 +1276,17 @@ def _draw_network_with_curved_edges(
             #         zorder=-ring - 1,
             #     )
 
+            if n in latent_nodes:
+                if special_nodes is None or n not in special_nodes:
+                    c.set_facecolor(theme_color(None, "background"))
+                c.set_edgecolor(latent_color)
+                c.set_linestyle("--")
+                c.set_linewidth(1.5)
+            if n in faded_nodes:
+                if fade_color is not None:
+                    c.set_facecolor(fade_color)
+                    c.set_edgecolor(fade_color)
+                c.set_alpha(fade_node)
             ax.add_patch(c)
 
             if node_classification is not None and node_classification[n] in [
@@ -1123,9 +1331,10 @@ def _draw_network_with_curved_edges(
                     fontsize=node_label_size,
                     horizontalalignment="center",
                     verticalalignment="center",
-                    alpha=1.0,
+                    alpha=fade_label if n in faded_nodes else 1.0,
                     zorder=5.0,
                     transform=transform,
+                    color=node_label_color(c.get_facecolor()),
                 )
                 if show_autodependency_lags:
                     ax.text(
@@ -1135,10 +1344,32 @@ def _draw_network_with_curved_edges(
                         fontsize=link_label_fontsize,
                         horizontalalignment="center",
                         verticalalignment="center",
-                        color="black",
+                        color=node_label_color(c.get_facecolor())
+                        or theme_color(None, "foreground"),
+                        alpha=fade_label if n in faded_nodes else 1.0,
                         zorder=5.0,
                         transform=transform,
                     )
+
+    def fade(artists):
+        """Fade the visible *artists* (hidden helpers have alpha 0)."""
+        for a in artists:
+            a_alpha = a.get_alpha()
+            if a_alpha is not None and a_alpha <= 1e-6:
+                continue
+            if fade_color is not None and getattr(a, "_causalts_under", False):
+                a.set_visible(False)  # a recoloured under-stroke would widen it
+                continue
+            factor = fade_label if hasattr(a, "get_text") else fade_edge
+            a.set_alpha(factor * (1.0 if a_alpha is None else a_alpha))
+            if fade_color is None or isinstance(a, mpatches.Ellipse):
+                continue
+            if isinstance(a, mpatches.FancyArrowPatch):
+                a.set_color(fade_color)
+            elif hasattr(a, "get_text"):
+                a.set_color(fade_color)
+            elif hasattr(a, "set_edgecolor"):
+                a.set_edgecolor(fade_color)
 
     # Draw edges
     seen = {}
@@ -1147,10 +1378,24 @@ def _draw_network_with_curved_edges(
             d["inner_edge_alpha"] = 1e-8
             d["outer_edge_alpha"] = 1e-8
         if u != v:
-            if d["outer_edge"]:
-                seen[(u, v)] = draw_edge(ax, u, v, d, seen, outer_edge=True)
-            if d["inner_edge"]:
-                seen[(u, v)] = draw_edge(ax, u, v, d, seen, outer_edge=False)
+            for kind in ("outer", "inner"):
+                if not d[f"{kind}_edge"]:
+                    continue
+                faded = d.get(f"{kind}_faded")
+                before = {id(a) for a in ax.get_children()} if faded else None
+                seen[(u, v)] = draw_edge(ax, u, v, d, seen, outer_edge=kind == "outer")
+                if faded:
+                    # scatter() and add_collection() attach a marker twice
+                    new = {id(a): a for a in ax.get_children() if id(a) not in before}
+                    fade(new.values())
+
+    if fit_labels is not None and transform == ax.transData:
+        # Widen the nodes before the loops, so loops start on the final
+        # node boundary.
+        ax.set_aspect("equal")
+        _fit_node_labels(
+            ax, G, *fit_labels, loops_pos=pos if self_loops is not None else None
+        )
 
     if self_loops is not None:
         _draw_plot_graph_loops(
@@ -1165,6 +1410,10 @@ def _draw_network_with_curved_edges(
             standard_color_links,
             transform,
             self_loop_alpha,
+            self_loop_label_colors,
+            latent_nodes,
+            latent_color,
+            link_label_style,
         )
 
     ax.set_aspect("equal")
@@ -1516,6 +1765,200 @@ def compute_node_positions(
 _REVERSED_MARKS = ("<-o", "<--", "<-x", "<-+")
 
 
+NODE_SIZE_RANGE = (0.2, 0.35)
+
+
+def _label_widths(names, fontsize):
+    """Widest line of each label in points, and the font size in points.
+
+    Labels are measured as they are drawn: TeX with ``text.usetex``,
+    mathtext ("$X^0$") unless ``text.parse_math`` is off, plain text
+    otherwise. *fontsize* may be "small" or None; FontProperties resolves
+    it to points.
+    """
+    from matplotlib import cbook, rcParams
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.textpath import TextToPath
+
+    prop = FontProperties(size=fontsize)
+    usetex = bool(rcParams["text.usetex"])
+    parse_math = bool(rcParams.get("text.parse_math", True))
+
+    def ismath(line):
+        if usetex:
+            return "TeX"
+        return parse_math and cbook.is_math_text(line)
+
+    to_path = TextToPath()
+    widths = [
+        max(
+            (
+                to_path.get_text_width_height_descent(line, prop, ismath=ismath(line))[
+                    0
+                ]
+                for line in str(name).split("\n")
+                if line
+            ),
+            default=0.0,
+        )
+        for name in names
+    ]
+    return widths, prop.get_size_in_points()
+
+
+def _loop_pads(width, height):
+    """Room ``(x, y)`` reserved around every node for its self-loop.
+
+    A loop is sized by the node *height* and starts on the node's edge, so
+    a node wider than tall needs extra room only sideways.
+    """
+    return max(width, height) * 0.5 + height * (1.3 + 0.35), height * (0.5 + 1.3 + 0.35)
+
+
+def _root_figure(ax):
+    """The top-level Figure of *ax*, also when it sits in a SubFigure."""
+    fig = ax.figure
+    while getattr(fig, "figure", fig) is not fig:  # SubFigure.figure is its root
+        fig = fig.figure
+    return fig
+
+
+def _axes_size_points(ax):
+    """Width and height of the axes box (``get_position``) in points.
+
+    The box is relative to the axes' (sub)figure, so map it to display
+    pixels with that panel's transform; a SubFigure has no
+    ``get_size_inches``.
+    """
+    panel = ax.figure
+    trans = getattr(panel, "transSubfigure", panel.transFigure)
+    box = ax.get_position().transformed(trans)
+    return np.array([box.width, box.height]) * 72.0 / _root_figure(ax).dpi
+
+
+def _data_per_point(ax, pos, height, widths, loops):
+    """Data units per point of the equal-aspect plot of nodes at *pos*.
+
+    The limits span the nodes (*height* tall, *widths* wide, one per
+    position) or, with *loops*, their self-loop envelopes, widened by the
+    axes margins.
+    """
+    from matplotlib import rcParams
+
+    ax_pt = _axes_size_points(ax)
+    widths = np.asarray(widths, dtype=float)
+    if widths.size == len(pos):  # one width per node, in node order
+        xy = np.array([pos[n] for n in sorted(pos)], dtype=float)
+    else:  # placeholder positions: assume the widest node at every one
+        xy = np.array(list(pos.values()), dtype=float)
+        widths = np.full(len(xy), widths.max())
+    if loops:  # the loop envelope _draw_plot_graph_loops reserves
+        half = np.tile(_loop_pads(widths.max(), height), (len(xy), 1))
+    else:
+        half = np.column_stack([widths, np.full(len(xy), height)]) / 2
+    span = (xy + half).max(axis=0) - (xy - half).min(axis=0)
+    margins = 1 + 2 * np.array([rcParams["axes.xmargin"], rcParams["axes.ymargin"]])
+    return float(np.max(span * margins / ax_pt))
+
+
+def _auto_node_size(
+    names, fontsize, ax, pos, loops=False, size_range=NODE_SIZE_RANGE, aspect=1.0
+):
+    """Node height and per-node widths (data units) that fit the labels.
+
+    Label widths come from the text extent at *fontsize*; the data units
+    per point from the axes size and the span of *pos* (plus the room the
+    nodes, and with *loops* their self-loops, take), as the equal-aspect
+    plot shows them. The height fits the longest label, clipped to
+    *size_range*, so short labels keep 0.2. A label too wide for the
+    largest node widens its own node into an ellipse instead of growing
+    every node. Returns ``(height, widths)`` with one width per name.
+    """
+    lo, hi = size_range
+    label_w, font_pt = _label_widths(names, fontsize)
+    if max(label_w, default=0.0) == 0.0:
+        return lo, [lo * aspect] * len(label_w)
+    # Half a character of room either side of the label.
+    need = np.array(label_w) + font_pt
+    cap = _max_node_width(pos, hi)
+    size, widths = lo, np.full(len(need), lo * aspect)
+    for _ in range(6):  # the node sizes feed back into the limits
+        scale = _data_per_point(ax, pos, size, widths, loops)
+        size = float(np.clip(need.max() * scale, lo, hi))
+        # At least the requested width (node_aspect); wider only for the label.
+        widths = np.clip(need * scale, size * aspect, max(size * aspect, cap))
+    return size, [float(w) for w in widths]
+
+
+def _layout_unit(pos):
+    """Layout span over 2: 1 for computed layouts (about -1..1)."""
+    xy = np.array(list(pos.values()), dtype=float).reshape(-1, 2)
+    span = float(np.ptp(xy, axis=0).max()) if len(xy) else 0.0
+    return span / 2.0 if span > 0 else 1.0
+
+
+def _max_node_width(pos, height):
+    """Widest a label may stretch a node: twice the layout span.
+
+    A label wider than that cannot fit next to the rest of the graph; past
+    it the label overflows rather than shrink the graph to nothing.
+    """
+    xy = np.array(list(pos.values()), dtype=float).reshape(-1, 2)
+    return max(height, 2 * float(np.ptp(xy, axis=0).max()) if len(xy) else 0.0)
+
+
+def _reserve_loop_room(ax, G, pos):
+    """Grow the data limits by the self-loop envelope around every node."""
+    sizes = [(G.nodes[n]["patch"].width, G.nodes[n]["patch"].height) for n in G]
+    w_max, h_max = np.max(np.array(sizes, dtype=float), axis=0)
+    pad_x, pad_y = _loop_pads(w_max, h_max)
+    ax.update_datalim(
+        [
+            (x + dx, y + dy)
+            for x, y in (pos[n] for n in G)
+            for dx, dy in ((pad_x, 0), (-pad_x, 0), (0, pad_y), (0, -pad_y))
+        ]
+    )
+
+
+def _fit_node_labels(ax, G, label_widths, font_pt, cap=np.inf, loops_pos=None):
+    """Widen node patches still narrower than their label on the final plot.
+
+    *label_widths* are in points. The equal-aspect limits are settled
+    first; widening a node can grow the limits, so this repeats a few
+    times. Only ever widens.
+    """
+    for _ in range(4):
+        if loops_pos is not None:
+            # The loops are drawn next, around the final node sizes; reserve
+            # their room now so widening accounts for it.
+            _reserve_loop_room(ax, G, loops_pos)
+            ax.autoscale_view()
+        ax.apply_aspect()
+        to_disp = ax.transData.transform
+        pt_per_data = (
+            abs(to_disp((1.0, 0.0))[0] - to_disp((0.0, 0.0))[0])
+            * 72.0
+            / _root_figure(ax).dpi
+        )
+        if pt_per_data <= 0:
+            return
+        grew = False
+        for n in G:
+            patch = G.nodes[n].get("patch")
+            if patch is None or not label_widths[n]:
+                continue
+            want = min((label_widths[n] + font_pt) / pt_per_data, cap)
+            if patch.width < want * (1 - 1e-3):
+                patch.set_width(want)
+                x, y = patch.center
+                ax.update_datalim([(x - want / 2, y), (x + want / 2, y)])
+                grew = True
+        if not grew:
+            return
+        ax.autoscale_view()
+
+
 def _loop_ends(mark):
     """Arrowheads and endpoint symbols for a self-loop with link *mark*.
 
@@ -1582,12 +2025,12 @@ def plot_graph(
     vmin_edges=-1,
     vmax_edges=1.0,
     edge_ticks=0.4,
-    cmap_edges="RdBu_r",
+    cmap_edges="auto",
     vmin_nodes=-1,
     vmax_nodes=1.0,
     node_ticks=0.4,
-    cmap_nodes="RdBu_r",
-    node_size=0.2,
+    cmap_nodes="auto",
+    node_size=None,
     node_aspect=None,
     # arrowhead_size=20,
     curved_radius=0.2,
@@ -1602,17 +2045,25 @@ def plot_graph(
     # inner_edge_style="dashed",
     link_matrix=None,
     special_nodes=None,
-    edge_color="black",
+    edge_color=None,
     target_node=None,
-    target_in_color="#2196F3",
-    target_out_color="#FF9800",
-    target_node_color="#4CAF50",
-    target_between_color="#9C27B0",
+    target_in_color=None,
+    target_out_color=None,
+    target_node_color=None,
+    target_between_color=None,
     show_autodependency_lags=False,
     title=None,
     return_pos=False,
     show_self_loops=False,
     self_loop_linewidth=None,
+    link_label_style="halo",
+    highlight_nodes=None,
+    highlight_edges=None,
+    highlight_incident=False,
+    fade_alpha=None,
+    fade_color=None,
+    latent_nodes=None,
+    latent_color=None,
 ):
     """Creates a network plot.
 
@@ -1675,18 +2126,26 @@ def plot_graph(
         Link colorbar scale upper bound.
     edge_ticks : float, optional (default: 0.4)
         Link tick mark interval.
-    cmap_edges : str, optional (default: 'RdBu_r')
-        Colormap for links.
+    cmap_edges : str or Colormap, optional
+        Colormap for links. Default ``'auto'``: the theme's diverging map
+        (``'RdBu_r'`` in the light theme).
     vmin_nodes : float, optional (default: -1)
         Node colorbar scale lower bound.
     vmax_nodes : float, optional (default: 1.0)
         Node colorbar scale upper bound.
     node_ticks : float, optional (default: 0.4)
         Node tick mark interval.
-    cmap_nodes : str, optional (default: 'RdBu_r')
-        Colormap for nodes.
-    node_size : float, optional (default: 0.2)
-        Node size.
+    cmap_nodes : str or Colormap, optional
+        Colormap for nodes. Default ``'auto'``: the theme's diverging map
+        (``'RdBu_r'`` in the light theme).
+    node_size : float, optional (default: None)
+        Node height in data units. None sizes the nodes to fit their labels
+        at *node_label_size*, measured from the text extent for the figure
+        size: the height grows from 0.2 to at most 0.35 (in computed
+        layouts, which span about -1..1; with a *node_pos* in other units
+        this range scales with its span), and a label wider than that
+        widens its own node into an ellipse. Short names keep 0.2. Pass
+        ``node_size=0.2`` for the fixed size used up to 0.28.1.
     node_aspect : float, optional (default: None)
         Ratio between the height and width of the variable nodes.
     curved_radius : float, optional (default: 0.2)
@@ -1710,10 +2169,11 @@ def plot_graph(
         Use ``graph`` instead.
     special_nodes : dict, optional (default: None)
         Mapping ``{(var_name_or_index, lag): color}`` of node fill colors.
-    edge_color : str, optional (default: 'black')
+    edge_color : str, optional
         Default color for edges when no colormap is active (i.e. when
         ``val_matrix`` is *None* or ``target_node`` is set). Accepts any
-        matplotlib color specification.
+        matplotlib color specification. Default: the theme's foreground
+        (black in the light theme).
     target_node : str, int, or list thereof, optional (default: None)
         Variable name(s) or index(es) to highlight. When set, edges to/from
         these nodes are colored with ``target_in_color`` / ``target_out_color``
@@ -1721,14 +2181,18 @@ def plot_graph(
         Overrides colormap-based coloring. Accepts a single value or a list
         for multi-target highlighting. Per-target colors can be specified by
         passing lists of matching length to the color parameters.
-    target_in_color : str or list of str, optional (default: '#2196F3')
-        Color for edges pointing *into* target node(s).
-    target_out_color : str or list of str, optional (default: '#FF9800')
-        Color for edges pointing *out of* target node(s).
-    target_node_color : str or list of str, optional (default: '#4CAF50')
-        Fill color for target node(s).
-    target_between_color : str, optional (default: '#9C27B0')
-        Color for edges connecting two target nodes.
+    target_in_color : str or list of str, optional
+        Color for edges pointing *into* target node(s). Default: the theme's
+        ``highlight_in`` colour (``'#2196F3'`` in the light theme).
+    target_out_color : str or list of str, optional
+        Color for edges pointing *out of* target node(s). Default: the
+        theme's ``highlight_out`` colour (``'#FF9800'`` in the light theme).
+    target_node_color : str or list of str, optional
+        Fill color for target node(s). Default: the theme's
+        ``highlight_target`` colour (``'#4CAF50'`` in the light theme).
+    target_between_color : str, optional
+        Color for edges connecting two target nodes. Default: the theme's
+        ``highlight_between`` colour (``'#9C27B0'`` in the light theme).
     show_autodependency_lags : bool, optional (default: False)
         Shows significant autodependencies for a node.
     title : str, optional (default: None)
@@ -1744,6 +2208,49 @@ def plot_graph(
     self_loop_linewidth : float, optional (default: None)
         Loop line width; defaults to ``0.4 * arrow_linewidth``, since a loop
         reads heavier than a straight link of the same width.
+    link_label_style : {'halo', 'outline'}, optional (default: 'halo')
+        Look of the lag labels. ``'halo'`` draws bold black text on a white
+        halo above the edges, as ``compare_graphs`` does (white on black on
+        a dark axes background). ``'outline'`` is the look up to 0.28.1: white
+        text with a thin black outline, drawn under the edges.
+    highlight_nodes : list, optional (default: None)
+        Variable names or indices to draw in full; everything that is not
+        highlighted is faded (see *fade_alpha*). Nothing fades when neither
+        *highlight_nodes* nor *highlight_edges* is given.
+    highlight_edges : list of tuple, optional (default: None)
+        Links to draw in full, as ``(i, j)`` (every lag) or ``(i, j, lag)``,
+        with i and j names or indices. A lagged link is drawn as one arrow
+        for all its lags, so ``(i, j, lag)`` highlights that arrow when it
+        carries *lag*; a lag-0 link matches either order. ``(i, i, lag)``
+        is a self-loop (with ``show_self_loops=False`` it keeps only node i
+        in full). With *lag_array*, *lag* is the shown lag. The end
+        nodes of a highlighted link stay in full.
+    highlight_incident : bool, optional (default: False)
+        Also highlight every link touching a highlighted node, and the node
+        at its other end. Without *highlight_nodes* the ``target_node``
+        variables are used, so ``plot_graph(g, target_node="Y",
+        highlight_incident=True)`` fades everything not linked to Y; the
+        target colours still apply.
+    fade_alpha : float or (float, float, float), optional
+        Opacity factor for faded nodes, links, labels and loops, or separate
+        ``(links, nodes, labels)`` values. Default:
+        the theme's (0.2 for everything in the light theme; the dark theme
+        keeps faded links at 0.4 and nodes and labels at 0.75).
+    fade_color : color, optional (default: None)
+        If given, faded links and nodes are also redrawn in this colour
+        (e.g. ``'lightgrey'``); use ``fade_alpha=1`` for grey without
+        transparency.
+    latent_nodes : list, optional (default: None)
+        Names or indices of unobserved (hidden) variables. The graph holds
+        them as ordinary rows and columns, and *var_names* names them; they
+        are drawn with a dashed outline on the background fill (white in the
+        light theme), and their links as
+        dashed lines in *latent_color*. For example, a hidden factor H
+        driving X and Y: a ``(3, 3, tau_max + 1)`` graph with
+        ``var_names=["X", "Y", "H"]`` and ``latent_nodes=["H"]``.
+    latent_color : color, optional
+        Outline and link colour for *latent_nodes*. Default: the theme's
+        muted colour (grey in the light theme).
 
     Returns
     -------
@@ -1752,6 +2259,11 @@ def plot_graph(
         None when save_name is given.
     """
 
+    if link_label_style not in LINK_LABEL_STYLES:
+        raise ValueError(
+            f"link_label_style must be one of {LINK_LABEL_STYLES}, "
+            f"got {link_label_style!r}"
+        )
     if link_matrix is not None:
         raise ValueError(
             "link_matrix is deprecated and replaced by graph array"
@@ -1761,10 +2273,10 @@ def plot_graph(
     if fig_ax is None:
         fig = pyplot.figure(figsize=figsize)
         ax = fig.add_subplot(111, frame_on=False)
-        if title:
-            ax.set_title(title)
     else:
         fig, ax = fig_ax
+    if title:
+        ax.set_title(title)
 
     graph = np.copy(_squeeze_lags(graph))
 
@@ -1787,6 +2299,12 @@ def plot_graph(
         no_coloring = False
 
     # Resolve target_node(s) before _check_matrices (needs raw shape)
+    cmap_edges = theme_cmap(cmap_edges, "diverging_cmap")
+    cmap_nodes = theme_cmap(cmap_nodes, "diverging_cmap")
+    target_in_color = theme_color(target_in_color, "highlight_in")
+    target_out_color = theme_color(target_out_color, "highlight_out")
+    target_node_color = theme_color(target_node_color, "highlight_target")
+    target_between_color = theme_color(target_between_color, "highlight_between")
     target_indices = None
     _target_in_colors = {}
     _target_out_colors = {}
@@ -1890,6 +2408,7 @@ def plot_graph(
     # node -> (colour value, lag label, mark); None unless show_self_loops, so
     # loop space is reserved whenever loops are on, even with none to draw.
     self_loops = {} if show_self_loops else None
+    spurious_loops = set()  # nodes whose self-loop is drawn as spurious
 
     # list of all strengths for color map
     all_strengths = []
@@ -2024,9 +2543,11 @@ def plot_graph(
                     link_attribute is not None
                     and link_attribute[u, v, argmax] == "spurious"
                 )
+                if spurious:
+                    spurious_loops.add(u)
                 self_loops[u] = (
                     (
-                        "grey"
+                        theme_color(None, "muted")
                         if spurious
                         else None if no_coloring else val_matrix[u, v][argmax]
                     ),
@@ -2057,7 +2578,8 @@ def plot_graph(
     if target_indices is not None:
         # a target's self-link is a link between targets
         for u in set(self_loops or {}) & set(target_indices):
-            if self_loops[u][0] != "grey":  # spurious stays grey, as for links
+            # spurious stays grey, as for links
+            if u not in spurious_loops:
                 self_loops[u] = (target_between_color, *self_loops[u][1:])
         for u, v, dic in G.edges(data=True):
             if u == v:
@@ -2077,6 +2599,57 @@ def plot_graph(
                 dic["inner_edge_color"] = color
                 dic["outer_edge_color"] = color
 
+    from ._highlight import Highlight, resolve_node
+
+    # target_indices are already graph indices: don't resolve them as names
+    target_hl = ()
+    if highlight_nodes is None and highlight_incident and target_indices:
+        target_hl = sorted(target_indices)
+    highlight = Highlight(
+        highlight_nodes,
+        highlight_edges,
+        highlight_incident,
+        var_names,
+        node_indices=target_hl,
+    )
+    latent = {
+        resolve_node(n, var_names, "latent_nodes entry") for n in latent_nodes or ()
+    }
+    for u, v, dic in G.edges(data=True):
+        dic["latent"] = u in latent or v in latent
+    loop_alpha = alpha
+    loop_label_colors = {}
+    faded_nodes = set()
+
+    def shown_lags(slots):
+        """The lags shown for lag-axis *slots* (through lag_array)."""
+        if lag_array is None:
+            return list(slots)
+        return [int(lag_array[t]) for t in slots]
+
+    if highlight.active:
+        for u, v, dic in G.edges(data=True):
+            if dic.get("no_links"):
+                continue
+            if u == v:
+                continue
+            if dic["outer_edge"]:
+                lags = np.flatnonzero(link_matrix_upper[u, v, 1:] != "") + 1
+                dic["outer_faded"] = not highlight.stroke(u, v, shown_lags(lags))
+            if dic["inner_edge"]:
+                dic["inner_faded"] = not highlight.stroke(
+                    u, v, shown_lags([0]), either_way=True
+                )
+        loop_alpha = {}
+        for u in self_loops or {}:
+            lags = np.flatnonzero(link_matrix_upper[u, u, 1:] != "") + 1
+            full = highlight.stroke(u, u, shown_lags(lags))
+            loop_alpha[u] = alpha if full else alpha * fade_alphas(fade_alpha)[0]
+            if not full and fade_color is not None:
+                self_loops[u] = (fade_color, *self_loops[u][1:])
+                loop_label_colors[u] = fade_color
+        faded_nodes = {n for n in range(N) if not highlight.node(n)}
+
     if special_nodes is not None:
         special_nodes_draw = {}
         name_to_idx = {name: idx for idx, name in enumerate(var_names)}
@@ -2090,6 +2663,18 @@ def plot_graph(
     # If no links are present, set value to zero
     if len(all_strengths) == 0:
         all_strengths = [0.0]
+
+    auto_size = node_size is None
+    if auto_size:
+        # Provisional size for the layout: positions span about [-1, 1].
+        node_size, _ = _auto_node_size(
+            var_names,
+            node_label_size,
+            ax,
+            {0: (-1.0, -1.0), 1: (1.0, 1.0)},
+            loops=show_self_loops,
+            aspect=1.0 if node_aspect is None else node_aspect,
+        )
 
     if node_pos is None:
         layout_kwargs = node_layout_kwargs
@@ -2112,10 +2697,33 @@ def plot_graph(
         for i in range(N):
             pos[i] = (node_pos["x"][i], node_pos["y"][i])
 
+    node_widths = fit_labels = None
     if node_pos is not None and "transform" in node_pos:
         transform = node_pos["transform"]
+        if auto_size:
+            node_size = NODE_SIZE_RANGE[0]  # the label extent is in other units
     else:
         transform = ax.transData
+        if auto_size:
+            # node_pos may be in any units: scale the size range with the
+            # layout span (computed layouts span about 2), so the nodes keep
+            # their proportions to the graph.
+            unit = 1.0 if node_pos is None else _layout_unit(pos)
+            node_size, node_widths = _auto_node_size(
+                var_names,
+                node_label_size,
+                ax,
+                pos,
+                loops=show_self_loops,
+                size_range=(NODE_SIZE_RANGE[0] * unit, NODE_SIZE_RANGE[1] * unit),
+                aspect=1.0 if node_aspect is None else node_aspect,
+            )
+            # Every node, latent ones included, ends at least as wide as
+            # its label plus half a character either side.
+            fit_labels = (
+                *_label_widths(var_names, node_label_size),
+                _max_node_width(pos, node_size),
+            )
 
     if cmap_nodes is None:
         node_color = None
@@ -2145,8 +2753,10 @@ def plot_graph(
         # node_alpha=alpha,
         standard_size=node_size,
         node_aspect=node_aspect,
+        node_widths=node_widths,
+        fit_labels=fit_labels,
         standard_cmap="OrRd",
-        standard_color_nodes="lightgrey",
+        standard_color_nodes=theme_color(None, "node_face"),
         standard_color_links=edge_color,
         # log_sizes=False,
         cmap_links=cmap_edges,
@@ -2167,13 +2777,20 @@ def plot_graph(
         autodep_sig_lags=autodep_sig_lags,
         show_autodependency_lags=show_autodependency_lags,
         self_loops=self_loops,
-        self_loop_alpha=alpha,
+        self_loop_alpha=loop_alpha,
+        self_loop_label_colors=loop_label_colors,
         self_loop_linewidth=(
             0.4 * arrow_linewidth
             if self_loop_linewidth is None
             else self_loop_linewidth
         ),
         transform=transform,
+        link_label_style=link_label_style,
+        faded_nodes=faded_nodes,
+        fade_alpha=fade_alphas(fade_alpha),
+        fade_color=fade_color,
+        latent_nodes=latent,
+        latent_color=latent_color,
     )
 
     # Convert internal pos dict to node_pos format for reuse
@@ -2410,7 +3027,7 @@ def plot_time_series_graph(
     vmin_edges=-1,
     vmax_edges=1.0,
     edge_ticks=0.4,
-    cmap_edges="RdBu_r",
+    cmap_edges="auto",
     order="auto",
     node_size=0.1,
     node_aspect=None,
@@ -2426,8 +3043,8 @@ def plot_time_series_graph(
     special_nodes=None,
     node_classification=None,
     # aux_graph=None,
-    edge_color="black",
-    standard_color_nodes="lightgrey",
+    edge_color=None,
+    standard_color_nodes=None,
     lag_array=None,
     title=None,
     title_pad=None,
@@ -2474,8 +3091,9 @@ def plot_time_series_graph(
         Link colorbar scale upper bound.
     edge_ticks : float, optional (default: 0.4)
         Link tick mark interval.
-    cmap_edges : str, optional (default: 'RdBu_r')
-        Colormap for links.
+    cmap_edges : str or Colormap, optional
+        Colormap for links. Default ``'auto'``: the theme's diverging map
+        (``'RdBu_r'`` in the light theme).
     node_size : float, optional (default: 0.1)
         Node size.
     node_aspect : float, optional (default: None)
@@ -2495,18 +3113,20 @@ def plot_time_series_graph(
         Fontsize of lag labels on edges.
     tick_label_size : int, optional (default: 6)
         Fontsize of tick labels.
-    edge_color : str, optional (default: 'black')
+    edge_color : str, optional
         Color for edges/links when no colormap is active (i.e., when
         ``val_matrix`` is *None*). Also sets the node ring colour.
-    standard_color_nodes : str, optional (default: 'lightgrey')
-        Fill color for nodes not listed in special_nodes.
+        Default: the theme's foreground (black in the light theme).
+    standard_color_nodes : str, optional
+        Fill color for nodes not listed in special_nodes. Default: the
+        theme's node fill (lightgrey in the light theme).
     title : str, optional (default: None)
         Axes title.
     title_pad : float, optional (default: None)
-        Distance in points between the lag-label row and the title.
-        Defaults to ``label_fontsize * 2``, which is enough to clear the
-        lag labels (``t``, ``t-1``, …) that are drawn just above the axes
-        top. Increase if the title still overlaps on very small figures.
+        Distance in points between the lag-label row (``t``, ``t-1``, …)
+        and the title. Defaults to Matplotlib's ``axes.titlepad``. The lag
+        labels are top x tick labels, so the title, and a title set later
+        with ``ax.set_title``, is placed above them.
     inner_edge_style : string, optional (default: 'dashed')
         Currently unused; accepted for compatibility with tigramite.
     link_matrix : None
@@ -2540,6 +3160,7 @@ def plot_time_series_graph(
     else:
         fig, ax = fig_ax
 
+    cmap_edges = theme_cmap(cmap_edges, "diverging_cmap")
     if val_matrix is None:
         no_coloring = True
         cmap_edges = None
@@ -2812,8 +3433,11 @@ def plot_time_series_graph(
             transform=trans,
         )
 
+    # Column (lag) labels are top x tick labels rather than free text, so
+    # Matplotlib places any axes title above them, including a title set
+    # later with ``ax.set_title``.
+    col_x, col_labels = [], []
     for tau in np.arange(max_lag - 1, -1, -1):
-        trans = transforms.blended_transform_factory(ax.transData, ax.transAxes)
         lag_val = max_lag - tau - 1
         if tau == max_lag - 1:
             label = r"$t$"
@@ -2821,19 +3445,29 @@ def plot_time_series_graph(
             label = rf"$t-{lag_array[lag_val]}$"
         else:
             label = rf"$t-{lag_val}$"
-        ax.text(
-            pos[tau][0],
-            1.0,
-            label,
-            fontsize=int(label_fontsize * 0.8),
-            horizontalalignment="center",
-            verticalalignment="bottom",
-            transform=trans,
-        )
+        col_x.append(pos[tau][0])
+        col_labels.append(label)
+    xlim = ax.get_xlim()
+    ax.xaxis.tick_top()
+    ax.set_xticks(col_x, col_labels)
+    ax.set_xlim(xlim)
+    ax.tick_params(
+        axis="x",
+        which="both",
+        length=0,
+        pad=2,
+        labelsize=int(label_fontsize * 0.8),
+        top=True,
+        labeltop=True,
+        bottom=False,
+        labelbottom=False,
+    )
 
     if title is not None:
-        pad = title_pad if title_pad is not None else label_fontsize * 2
-        ax.set_title(title, fontsize=label_fontsize, pad=pad)
+        if title_pad is None:
+            ax.set_title(title, fontsize=label_fontsize)
+        else:
+            ax.set_title(title, fontsize=label_fontsize, pad=title_pad)
 
     if save_name is not None:
         pyplot.savefig(save_name, dpi=300)
@@ -2849,7 +3483,8 @@ def _make_nice_axes(ax, where=None, skip=1, color=None):
     if where is None:
         where = ["left", "bottom"]
     if color is None:
-        color = {"left": "black", "right": "black", "bottom": "black", "top": "black"}
+        fg = theme_color(None, "foreground")
+        color = {"left": fg, "right": fg, "bottom": fg, "top": fg}
 
     if isinstance(skip, int):
         skip_x = skip_y = skip
@@ -3112,7 +3747,7 @@ class setup_matrix:
                     self.axes_dict[(i, j)].grid(
                         True,
                         which="major",
-                        color="black",
+                        color=theme_color(None, "foreground"),
                         linestyle="dotted",
                         dashes=(1, 1),
                         linewidth=0.05,
@@ -3131,7 +3766,7 @@ class setup_matrix:
         val_matrix,
         sig_thres=None,
         conf_matrix=None,
-        color="black",
+        color=None,
         label=None,
         two_sided_thres=True,
         marker=".",
@@ -3148,8 +3783,9 @@ class setup_matrix:
             Significance thresholds of same shape as val_matrix.
         conf_matrix : array-like, optional
             Confidence bounds of shape (N, N, tau_max+1, 2).
-        color : str, optional (default: 'black')
-            Line color.
+        color : str, optional
+            Line color; default: the theme's foreground (black in the light
+            theme).
         label : str, optional
             Test statistic label.
         two_sided_thres : bool, optional (default: True)
@@ -3161,6 +3797,7 @@ class setup_matrix:
         alpha : float, optional (default: 1.)
             Opacity.
         """
+        color = theme_color(color, "foreground")
         if label is not None:
             self.labels.append((label, color, marker, markersize, alpha))
 
@@ -3204,7 +3841,7 @@ class setup_matrix:
             self.axes_dict[(i, j)].plot(
                 range(0, self.tau_max + 1),
                 np.zeros(self.tau_max + 1 - 0),
-                color="black",
+                color=theme_color(None, "foreground"),
                 linestyle="dotted",
                 linewidth=0.1,
             )

@@ -14,18 +14,26 @@ import numpy as np
 import pandas as pd
 import scipy.stats as stats
 
+from ._theme import theme_color, tweak
 from .corrplot import compute_association_matrix
 
 _WIDE_DATA_WARNING_THRESHOLD = 15
 
 
-# Okabe-Ito colorblind-safe palette: bright, distinguishable under
-# deuteranopia/protanopia/tritanopia, unlike the earlier steelblue/firebrick
-# (too dark/low-contrast) or a red/green pairing (indistinguishable to the
-# most common form of color vision deficiency).
-_POS_COLOR = "#0072B2"  # blue
-_NEG_COLOR = "#D55E00"  # vermilion
-_HIST_COLOR = "#56B4E9"  # sky blue
+# Default colours come from the theme (``pos_number``, ``neg_number``,
+# ``hist``): the Okabe-Ito colorblind-safe palette in the light theme --
+# bright, distinguishable under deuteranopia/protanopia/tritanopia, unlike
+# the earlier steelblue/firebrick (too dark/low-contrast) or a red/green
+# pairing (indistinguishable to the most common form of color vision
+# deficiency).
+# ``edgecolor`` / ``box_color`` use the default "auto" for the theme's
+# foreground, because None already means "no border" there.
+_AUTO = "auto"
+
+
+def _is_auto(color):
+    """Whether *color* is the "auto" (theme foreground) default."""
+    return isinstance(color, str) and color == _AUTO
 
 
 def pairs_panel(
@@ -35,11 +43,11 @@ def pairs_panel(
     density=True,
     fit=True,
     scale_text=True,
-    edgecolor="black",
-    box_color="black",
-    hist_color=_HIST_COLOR,
-    point_color=_POS_COLOR,
-    fit_color=_NEG_COLOR,
+    edgecolor=_AUTO,
+    box_color=_AUTO,
+    hist_color=None,
+    point_color=None,
+    fit_color=None,
     figsize=None,
 ):
     """Scatterplot matrix (inspired by R's psych::pairs.panels).
@@ -70,20 +78,27 @@ def pairs_panel(
         size and color by ``|r|`` (mirrors psych's default). If False, all
         correlation text is drawn at a fixed size/color.
     edgecolor : str or None
-        Border color for histogram bars and scatter point markers (default
-        'black', matching R's plotting defaults). Pass None for no border.
+        Border color for histogram bars and scatter point markers. Default
+        ``'auto'``: the theme's foreground (black in the light theme,
+        matching R's plotting defaults); the dark theme uses a translucent
+        grey instead (its ``hist_edge`` tweak), so dense bars don't flicker.
+        Pass None for no border.
     box_color : str or None
         Border color for every panel's outer box, including the
-        upper-triangle text cells (default 'black', matching R's boxed
-        panels). Pass None to leave panels borderless.
-    hist_color : str
-        Fill color for histogram bars (default a colorblind-safe sky blue).
-    point_color : str
-        Fill color for scatter points, and of positive correlation text
-        (default a colorblind-safe blue).
-    fit_color : str
+        upper-triangle text cells. Default ``'auto'``: the theme's
+        foreground (black in the light theme, matching R's boxed panels).
+        Pass None to leave panels borderless.
+    hist_color : str or None
+        Fill color for histogram bars. Default: the theme's histogram colour
+        (a colorblind-safe sky blue in the light theme).
+    point_color : str or None
+        Fill color for scatter points, and of positive correlation text.
+        Default: the theme's positive-number colour (a colorblind-safe blue
+        in the light theme).
+    fit_color : str or None
         Color of the lower-triangle linear fit line, and of negative
-        correlation text (default a colorblind-safe vermilion).
+        correlation text. Default: the theme's negative-number colour (a
+        colorblind-safe vermilion in the light theme).
     figsize : tuple or None
         Figure size. If None, auto-scaled by the number of variables.
 
@@ -111,6 +126,13 @@ def pairs_panel(
         size = max(4, n * 1.0)
         figsize = (size, size)
 
+    fg = theme_color(None, "foreground")
+    edgecolor = tweak("hist_edge", fg) if _is_auto(edgecolor) else edgecolor
+    box_color = fg if _is_auto(box_color) else box_color
+    hist_color = theme_color(hist_color, "hist")
+    point_color = theme_color(point_color, "pos_number")
+    fit_color = theme_color(fit_color, "neg_number")
+
     matrix = compute_association_matrix(data, metric=metric)
     border = edgecolor if edgecolor is not None else "none"
 
@@ -135,7 +157,7 @@ def pairs_panel(
                         if density and len(col_data) > 1 and np.ptp(col_data) > 0:
                             kde = stats.gaussian_kde(col_data)
                             xs = np.linspace(col_data.min(), col_data.max(), 200)
-                            ax.plot(xs, kde(xs), color="black", linewidth=2, zorder=3)
+                            ax.plot(xs, kde(xs), color=fg, linewidth=2, zorder=3)
                 ax.set_xticks([])
                 ax.set_yticks([])
             elif i > j:
@@ -162,13 +184,13 @@ def pairs_panel(
                 panel_inch = figsize[0] / n
                 if not np.isfinite(r):
                     # e.g. a constant column -> undefined correlation.
-                    text, fontsize, color = "NA", 6 + 3 * panel_inch, "black"
+                    text, fontsize, color = "NA", 6 + 3 * panel_inch, fg
                 elif scale_text:
                     text = f"{r:.2f}"
                     fontsize = 6 + min(abs(r), 1.0) * 14 * panel_inch
                     color = fit_color if r < 0 else point_color
                 else:
-                    text, fontsize, color = f"{r:.2f}", 6 + 3 * panel_inch, "black"
+                    text, fontsize, color = f"{r:.2f}", 6 + 3 * panel_inch, fg
                 ax.text(
                     0.5,
                     0.5,

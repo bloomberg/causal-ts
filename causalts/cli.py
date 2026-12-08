@@ -291,6 +291,57 @@ def _apply_var_names(df, names):
     df.columns = names
 
 
+def _load_positions(path, var_names, n):
+    """``node_pos`` for plot_graph from a JSON ``{node: [x, y]}`` file.
+
+    Nodes are named as in *var_names*, or by index ("0", "1", ...). The
+    coordinates may use any units; they are rescaled to about -1..1.
+    """
+    try:
+        with open(path) as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise click.BadParameter(f"cannot read {path}: {exc}", param_hint="--positions")
+    if not isinstance(raw, dict):
+        raise click.BadParameter(
+            "must be a JSON object mapping nodes to [x, y].", param_hint="--positions"
+        )
+    names = [str(v) for v in var_names] if var_names else [str(i) for i in range(n)]
+    xs, ys = [], []
+    for i, name in enumerate(names):
+        xy = raw.get(name, raw.get(str(i)))
+        if xy is None:
+            raise click.BadParameter(
+                f"no position for node {name!r}.", param_hint="--positions"
+            )
+        try:
+            if not isinstance(xy, (list, tuple)) or any(
+                isinstance(v, bool) for v in xy
+            ):
+                raise TypeError(xy)
+            x, y = (float(v) for v in xy)
+            # json accepts NaN / Infinity; one would make every position NaN
+            if not (np.isfinite(x) and np.isfinite(y)):
+                raise ValueError(xy)
+        except (TypeError, ValueError):
+            raise click.BadParameter(
+                f"position of {name!r} must be [x, y] with finite numbers, "
+                f"got {xy!r}.",
+                param_hint="--positions",
+            )
+        xs.append(x)
+        ys.append(y)
+    from .plotting._core import normalize_positions_to_unit_square
+
+    # Node sizes are in layout units (positions span about -1..1); rescale,
+    # keeping the aspect, so any coordinate scale gives the same picture.
+    pos = normalize_positions_to_unit_square(dict(enumerate(zip(xs, ys))))
+    return {
+        "x": np.array([pos[i][0] for i in range(n)]),
+        "y": np.array([pos[i][1] for i in range(n)]),
+    }
+
+
 def _parse_figsize(value):
     if value is None:
         return None
@@ -2382,8 +2433,40 @@ def evaluate(
     default=None,
     help="Custom output filename (without extension).",
 )
+@click.option(
+    "--node-size",
+    type=click.FloatRange(min=0, min_open=True),
+    default=None,
+    help="Node diameter in layout units (positions span about -1..1). "
+    "Default: fit the longest variable name (network); 0.1 for time-series.",
+)
+@click.option(
+    "--positions",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help="JSON file mapping each node (name, or index) to [x, y], in any "
+    "units (rescaled to -1..1, keeping the aspect), e.g. "
+    '{"X": [0, 0], "Y": [1, 0.5]}. Network plots only.',
+)
+@click.option(
+    "--self-loops/--no-self-loops",
+    default=False,
+    help="Draw lagged self-links as loops on the nodes. Network plots only.",
+)
 @click.pass_context
-def plot(ctx, graph, plot_type, val_matrix, var_names, figsize, plot_format, save_name):
+def plot(
+    ctx,
+    graph,
+    plot_type,
+    val_matrix,
+    var_names,
+    figsize,
+    plot_format,
+    save_name,
+    node_size,
+    positions,
+    self_loops,
+):
     """Plot a saved causal graph."""
     from matplotlib import pyplot as plt
 
@@ -2410,6 +2493,18 @@ def plot(ctx, graph, plot_type, val_matrix, var_names, figsize, plot_format, sav
         kwargs["figsize"] = figsize_parsed
     if vm is not None:
         kwargs["val_matrix"] = vm
+    if node_size is not None:
+        kwargs["node_size"] = node_size
+    if plot_type != "network":
+        for flag, used in (("--positions", positions), ("--self-loops", self_loops)):
+            if used:
+                raise click.BadParameter(
+                    "applies to --type network only.", param_hint=flag
+                )
+    if positions:
+        kwargs["node_pos"] = _load_positions(positions, var_name_list, g.shape[0])
+    if self_loops:
+        kwargs["show_self_loops"] = True
 
     if plot_type == "network":
         result = plot_graph(g, **kwargs)

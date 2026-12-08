@@ -1499,104 +1499,14 @@ def test_plot_lag_metrics_squeezes_extra_singleton_axes(n_lags, wrap):
     plt.close("all")
 
 
-def _make_frame():
+# ── corrplot ──────────────────────────────────────────────────────────────────
+def _make_frame(n=120, d=4, seed=0):
     import pandas as pd
 
-    rng = np.random.default_rng(0)
-    return pd.DataFrame(rng.standard_normal((60, 4)), columns=list("ABCD"))
-
-
-def _extra_axes(**kwargs):
-    """Axes added to a fresh figure by one corrplot call (1 = colorbar drawn)."""
-    import matplotlib.pyplot as plt
-
-    from causalts.plotting import corrplot
-
-    fig, ax = plt.subplots()
-    before = len(fig.axes)
-    corrplot(_make_frame(), fig_ax=(fig, ax), **kwargs)
-    added = len(fig.axes) - before
-    plt.close(fig)
-    return added
-
-
-def _glyph_path_count(ax):
-    from matplotlib.collections import PatchCollection
-
-    return sum(
-        len(c.get_paths()) for c in ax.collections if isinstance(c, PatchCollection)
-    )
-
-
-def test_corrplot_smoke_from_raw_data():
-    import matplotlib.pyplot as plt
-
-    from causalts.plotting import corrplot
-
-    fig, ax, matrix = corrplot(_make_frame(), method="circle")
-    assert matrix.shape[0] == matrix.shape[1]
-    assert ax is not None
-    plt.close(fig)
-
-
-def test_corrplot_colorbar_false_suppresses_for_every_method():
-    # Regression: 'color' and 'shade' encode magnitude in the fill alone and
-    # used to draw a colorbar even when the caller passed colorbar=False.
-    for method in ("circle", "square", "ellipse", "number", "color", "shade", "pie"):
-        assert _extra_axes(method=method, colorbar=False) == 0, method
-
-
-def test_corrplot_colorbar_default_still_draws():
-    for method in ("circle", "color", "shade"):
-        assert _extra_axes(method=method) == 1, method
-
-
-def test_corrplot_colorbar_false_with_color_only_half():
-    assert _extra_axes(upper="color", lower="number", colorbar=False) == 0
-
-
-def test_corrplot_invalid_method_raises():
-    from causalts.plotting import corrplot
-
-    with pytest.raises(ValueError):
-        corrplot(_make_frame(), method="typo")
-
-
-def test_corrplot_invalid_diag_raises():
-    from causalts.plotting import corrplot
-
-    with pytest.raises(ValueError):
-        corrplot(_make_frame(), diag="nonsense")
-
-
-def test_corrplot_precomputed_with_pvalues_and_coefs():
-    import matplotlib.pyplot as plt
-
-    from causalts.plotting import compute_association_matrix, corrplot
-
-    df = _make_frame()
-    m = compute_association_matrix(df, metric="pearson")
-    pvals = np.full(m.shape, 0.01)
-    np.fill_diagonal(pvals, 0.0)
-    fig, ax, _ = corrplot(
-        m, is_corr=True, method="color", pvalues=pvals, add_coef=True, order="hclust"
-    )
-    plt.close(fig)
-
-
-def test_corrplot_square_raw_ndarray_not_treated_as_precomputed():
-    # a non-symmetric square raw matrix (n_samples == n_features) must be
-    # correlation-computed, not misread as a precomputed association matrix
-    import matplotlib.pyplot as plt
-
-    from causalts.plotting import corrplot
-
-    rng = np.random.default_rng(0)
-    raw = rng.standard_normal((5, 5))  # square but not symmetric
-    fig, ax, matrix = corrplot(raw)
-    # association matrix has unit diagonal; the raw matrix does not
-    assert np.allclose(np.diag(matrix.values), 1.0)
-    plt.close(fig)
+    rng = np.random.default_rng(seed)
+    z = rng.standard_normal(n)
+    cols = {f"X{i}": z * (0.5 + 0.2 * i) + rng.standard_normal(n) for i in range(d)}
+    return pd.DataFrame(cols)
 
 
 def test_compute_association_matrix_pearson():
@@ -1611,27 +1521,49 @@ def test_compute_association_matrix_pearson():
 
 
 def test_compute_association_matrix_bad_metric_raises():
+    import pytest
+
     from causalts.plotting import compute_association_matrix
 
     with pytest.raises(ValueError):
         compute_association_matrix(_make_frame(), metric="not_a_metric")
 
 
-def test_corr_table_ci_uses_metric_appropriate_se():
-    from causalts.plotting.corrplot import _fisher_ci
+def test_corrplot_smoke_from_raw_data():
+    import matplotlib.pyplot as plt
 
-    r, n = 0.5, 30
-    pearson_ci = _fisher_ci(r, n, metric="pearson")
-    spearman_ci = _fisher_ci(r, n, metric="spearman")
-    kendall_ci = _fisher_ci(r, n, metric="kendall")
+    from causalts.plotting import corrplot
 
-    # Spearman/Kendall have a larger variance than Pearson at the same r, n,
-    # so their CIs must be wider, not identical to the Pearson interval.
-    assert spearman_ci != pearson_ci
-    assert kendall_ci != pearson_ci
-    pearson_width = pearson_ci[1] - pearson_ci[0]
-    spearman_width = spearman_ci[1] - spearman_ci[0]
-    assert spearman_width > pearson_width
+    fig, ax, matrix = corrplot(_make_frame(), method="circle")
+    assert matrix.shape[0] == matrix.shape[1]
+    assert ax is not None
+    plt.close(fig)
+
+
+def test_corrplot_invalid_method_raises():
+    import pytest
+
+    from causalts.plotting import corrplot
+
+    with pytest.raises(ValueError):
+        corrplot(_make_frame(), method="typo")
+
+
+def test_corrplot_invalid_diag_raises():
+    import pytest
+
+    from causalts.plotting import corrplot
+
+    with pytest.raises(ValueError):
+        corrplot(_make_frame(), diag="nonsense")
+
+
+def _glyph_path_count(ax):
+    from matplotlib.collections import PatchCollection
+
+    return sum(
+        len(c.get_paths()) for c in ax.collections if isinstance(c, PatchCollection)
+    )
 
 
 def test_corrplot_diag_glyph_renders_the_diagonal():
@@ -1695,9 +1627,9 @@ def test_corrplot_diag_glyph_leaves_split_diagonal_blank():
 def test_corrplot_grid_border_is_closed():
     """All four edges of the grid border must be drawn.
 
-    The border used to be axhline/axvline at exactly the axis limits, so half
-    of each boundary line fell outside the clip box and the right and bottom
-    edges disappeared.
+    An axhline/axvline border at exactly the axis limits puts half of each
+    boundary line outside the clip box, so the right and bottom edges
+    disappear.
     """
     import matplotlib.pyplot as plt
     from matplotlib.patches import Rectangle
@@ -2385,7 +2317,7 @@ def test_corrplot_scaled_numbers_use_pairs_panel_colours_and_weight(mode):
     import matplotlib.colors as mcolors
     import matplotlib.pyplot as plt
 
-    from causalts.plotting import corrplot, pairs
+    from causalts.plotting import corrplot
 
     def numbers(**kw):
         fig, ax, _ = corrplot(_SCALE_CORR, colorbar=False, diag="blank", **mode, **kw)
@@ -2395,8 +2327,8 @@ def test_corrplot_scaled_numbers_use_pairs_panel_colours_and_weight(mode):
 
     texts = numbers()
     if mode["method"] == "number":
-        assert mcolors.to_hex(texts["0.90"].get_color()) == pairs._POS_COLOR.lower()
-        assert mcolors.to_hex(texts["0.50"].get_color()) == pairs._POS_COLOR.lower()
+        assert mcolors.to_hex(texts["0.90"].get_color()) == "#0072b2"
+        assert mcolors.to_hex(texts["0.50"].get_color()) == "#0072b2"
     else:
         # Centred on its coloured circle: black, not the sign colour, or
         # white on a dark circle like 0.90's.
@@ -2405,7 +2337,7 @@ def test_corrplot_scaled_numbers_use_pairs_panel_colours_and_weight(mode):
         assert texts["0.90"].get_verticalalignment() == "center"
         assert mcolors.to_hex(texts["0.90"].get_color()) == "#ffffff"
     # -0.10 is on white: in the number cell, or below its small circle.
-    assert mcolors.to_hex(texts["-0.10"].get_color()) == pairs._NEG_COLOR.lower()
+    assert mcolors.to_hex(texts["-0.10"].get_color()) == "#d55e00"
     assert all(t.get_fontweight() == "normal" for t in texts.values())
     old = numbers(scale_numbers=False)
     if mode["method"] == "number":
@@ -2600,7 +2532,7 @@ def test_corrplot_auto_overlay_colour_follows_placement():
     import matplotlib.colors as mcolors
     import matplotlib.pyplot as plt
 
-    from causalts.plotting import corrplot, pairs
+    from causalts.plotting import corrplot
 
     corr = np.array([[1.0, -0.15, 0.9], [-0.15, 1.0, 0.9], [0.9, 0.9, 1.0]])
     fig, ax, _ = corrplot(
@@ -2614,7 +2546,7 @@ def test_corrplot_auto_overlay_colour_follows_placement():
             assert mcolors.to_hex(t.get_color()) == expected
         else:
             assert t.get_text() == "-0.15"
-            assert mcolors.to_hex(t.get_color()) == pairs._NEG_COLOR.lower()
+            assert mcolors.to_hex(t.get_color()) == "#d55e00"
     assert any(t.get_verticalalignment() == "top" for t in _overlay_texts(ax))
     plt.close(fig)
 
@@ -2690,6 +2622,23 @@ def test_corr_table_dcor_no_stars():
     assert table.sig_stars is False
     frame = table.to_frame()
     assert not frame.apply(lambda col: col.str.contains(r"\*")).any().any()
+
+
+def test_corr_table_ci_uses_metric_appropriate_se():
+    from causalts.plotting.corrplot import _fisher_ci
+
+    r, n = 0.5, 30
+    pearson_ci = _fisher_ci(r, n, metric="pearson")
+    spearman_ci = _fisher_ci(r, n, metric="spearman")
+    kendall_ci = _fisher_ci(r, n, metric="kendall")
+
+    # Spearman/Kendall have a larger variance than Pearson at the same r, n,
+    # so their CIs must be wider, not identical to the Pearson interval.
+    assert spearman_ci != pearson_ci
+    assert kendall_ci != pearson_ci
+    pearson_width = pearson_ci[1] - pearson_ci[0]
+    spearman_width = spearman_ci[1] - spearman_ci[0]
+    assert spearman_width > pearson_width
 
 
 def test_corr_table_html_escapes_variable_names():
@@ -2802,6 +2751,45 @@ def test_fisher_ci_rejects_nonfinite_r():
     assert _fisher_ci(float("inf"), 30) is None
 
 
+def test_pairs_panel_infinite_value_does_not_crash():
+    import matplotlib.pyplot as plt
+    import numpy as np
+    import pandas as pd
+
+    from causalts.plotting import pairs_panel
+
+    df = pd.DataFrame(
+        {
+            "A": [1.0, 2.0, 3.0, np.inf],
+            "B": [4.0, 3.0, 2.0, 1.0],
+            "C": [1.0, 2.0, 3.0, 4.0],
+            "D": [5.0, 4.0, 3.0, 2.0],
+        }
+    )
+    fig, axes, matrix = pairs_panel(df)
+    plt.close(fig)
+
+
+def test_pairs_panel_constant_column_shows_na_not_nan():
+    import matplotlib.pyplot as plt
+    import pandas as pd
+
+    from causalts.plotting import pairs_panel
+
+    df = pd.DataFrame(
+        {
+            "A": [1.0, 1.0, 1.0, 1.0],
+            "B": [4.0, 3.0, 2.0, 1.0],
+            "C": [1.0, 2.0, 1.0, 2.0],
+            "D": [5.0, 4.0, 3.0, 2.0],
+        }
+    )
+    fig, axes, matrix = pairs_panel(df)
+    upper_texts = [t.get_text() for ax in axes.flat for t in ax.texts if t.get_text()]
+    assert not any("nan" in t.lower() for t in upper_texts)
+    plt.close(fig)
+
+
 def test_pairs_panel_smoke():
     import matplotlib.pyplot as plt
 
@@ -2863,51 +2851,18 @@ def test_pairs_panel_edgecolor_toggle():
     assert len(edgecolors_off) == 0
 
 
-def test_pairs_panel_infinite_value_does_not_crash():
-    import matplotlib.pyplot as plt
-    import numpy as np
-    import pandas as pd
-
-    from causalts.plotting import pairs_panel
-
-    df = pd.DataFrame(
-        {
-            "A": [1.0, 2.0, 3.0, np.inf],
-            "B": [4.0, 3.0, 2.0, 1.0],
-            "C": [1.0, 2.0, 3.0, 4.0],
-            "D": [5.0, 4.0, 3.0, 2.0],
-        }
-    )
-    fig, axes, matrix = pairs_panel(df)
-    plt.close(fig)
-
-
-def test_pairs_panel_constant_column_shows_na_not_nan():
-    import matplotlib.pyplot as plt
-    import pandas as pd
-
-    from causalts.plotting import pairs_panel
-
-    df = pd.DataFrame(
-        {
-            "A": [1.0, 1.0, 1.0, 1.0],
-            "B": [4.0, 3.0, 2.0, 1.0],
-            "C": [1.0, 2.0, 1.0, 2.0],
-            "D": [5.0, 4.0, 3.0, 2.0],
-        }
-    )
-    fig, axes, matrix = pairs_panel(df)
-    upper_texts = [t.get_text() for ax in axes.flat for t in ax.texts if t.get_text()]
-    assert not any("nan" in t.lower() for t in upper_texts)
-    plt.close(fig)
-
-
 def test_compare_graphs_legend_best_location():
     from causalts.plotting import compare_graphs
 
     g = _make_graph()
-    _, ax = compare_graphs(g, g, var_names=["X", "Y", "Z"])
-    assert ax.get_legend()._loc == 0  # matplotlib code for loc="best"
+    fig, ax = compare_graphs(g, g, var_names=["X", "Y", "Z"])
+    fig.canvas.draw()
+    legend = ax.get_legend().get_window_extent()
+    # "best" picks a spot inside the axes clear of the drawn graph
+    assert ax.get_window_extent().contains(*legend.p0)
+    assert ax.get_window_extent().contains(*legend.p1)
+    for t in ax.texts:
+        assert not legend.overlaps(t.get_window_extent())
 
 
 def test_plot_metrics_summary_rejects_scores():

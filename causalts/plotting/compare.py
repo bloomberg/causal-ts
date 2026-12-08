@@ -12,17 +12,37 @@ Functions:
   - ``plot_pvalue_distribution`` — histogram of p-values split by true vs non-edges
 """
 
+from functools import partial
+
 import matplotlib.patches as mpatches
-import matplotlib.patheffects as PathEffects
 import networkx as nx
 import numpy as np
 from matplotlib import pyplot as plt
 from matplotlib.collections import PatchCollection
-from matplotlib.colors import Normalize
+from matplotlib.colors import Normalize, is_color_like, to_rgba
 from matplotlib.patches import Circle, Ellipse, FancyArrowPatch, Rectangle
 
-from ._core import compute_node_positions
+from ._core import _draw_link_label, _root_figure, compute_node_positions
+from ._highlight import Highlight, resolve_node
+from ._labels import (
+    LabelRecord,
+    curve_fraction,
+    curve_point,
+    declutter_labels,
+    place_along,
+    sample_path,
+)
 from ._self_loops import _self_loop_angle, draw_loops
+from ._theme import (
+    _contrast_mode,
+    contrast_text,
+    fade_alphas,
+    node_label_color,
+    on_background,
+    style_colorbar,
+    theme_color,
+    tweak,
+)
 from .corrplot import (
     _COEF_FONTSIZE_FIXED,
     _NUMBER_FONTSIZE_FIXED,
@@ -35,11 +55,11 @@ from .corrplot import (
 _LATENT_MARK = "<->"
 _DAG_MARKS = ("", "-->", "<--")
 _POLICIES = ("drop", "bidirected", "adjacency")
+_LABEL_MODES = ("all", "errors", "none")
 _LAG_METRIC_STYLES = ("heatmap", "circle", "square", "number")
 # plot_lag_metrics glyph styles: a value of 1 fills this share of the cell width.
 _LAG_GLYPH_SHRINK = 0.9
 _LAG_GLYPH_INCH = 0.9  # default figure inches per cell for the glyph styles
-_LAG_GRID_COLOR = "#d0d0d0"
 
 
 def _validate_policies(undirected, conflict):
@@ -166,6 +186,174 @@ def _as_3d(graph, dtype=None):
     return squeezed
 
 
+def _edge_label_curve(marker):
+    """The drawn curve of an edge and its middle, from its label *marker*.
+
+    *marker* is the edge's invisible no-arrowhead twin (the arrow patch's
+    polygon would include the arrowhead outline). Its path follows the
+    current axes geometry, so call this once the limits and aspect are
+    final. Returns ``(curve, mid)``; the middle is the curve point closest
+    to the middle Bezier control point, as in plot_graph.
+    """
+    path = marker.get_path()
+    ctrl = path.vertices
+    ctrl_mid = ctrl[len(ctrl) // 2]
+    polys = path.to_polygons(transform=None)
+    if polys and len(polys[0]) > 2:
+        coarse = np.asarray(polys[0])
+        mid = coarse[np.argmin(np.sum((coarse - ctrl_mid) ** 2, axis=1))]
+        # Labels slide along a dense sample of the open arc; the polygon
+        # above is coarse and closed by a chord back.
+        return sample_path(path), mid
+    return np.array([ctrl[0], ctrl[-1]], dtype=float), ctrl_mid
+
+
+def _place_edge_labels(records):
+    """Put edge labels on their edge's curve as currently drawn.
+
+    A single label sits at the middle of the curve; split labels spread
+    along it around the middle. Records without a marker (self-loop
+    labels) are left alone.
+    """
+    curves = {}
+    for rec in records:
+        marker = getattr(rec, "marker", None)
+        if marker is None:
+            continue
+        if id(marker) not in curves:
+            curves[id(marker)] = _edge_label_curve(marker)
+        curve, mid = curves[id(marker)]
+        k, n = rec.slot
+        if n == 1:
+            frac, xy = curve_fraction(curve, mid), mid
+        else:
+            frac = place_along(curve_fraction(curve, mid), n)[k]
+            xy = curve_point(curve, frac)
+        rec.curve, rec.frac = np.asarray(curve, dtype=float), frac
+        rec.text.set_position(xy)
+
+
+def _drawn_obstacles(ax, nodes, records):
+    """What a legend inside the axes must not cover, in display space.
+
+    Returns ``(points, boxes)``: points sampled along every visible edge
+    and self-loop stroke, and the boxes of the *nodes* and the labels in
+    *records*.
+    """
+    points = []
+    for a in list(ax.patches) + list(ax.artists):
+        if not isinstance(a, FancyArrowPatch):
+            continue
+        alpha = a.get_alpha()
+        if alpha is not None and alpha <= 1e-6:  # label markers, placeholders
+            continue
+        points.append(a.get_transform().transform(sample_path(a.get_path(), n=20)))
+    boxes = [tuple(p.get_window_extent().extents) for p in nodes]
+    boxes += [tuple(r.text.get_window_extent().extents) for r in records]
+    points = np.vstack(points) if points else np.empty((0, 2))
+    return points, boxes
+
+
+def _move_legend_clear(legend, obstacles, pad=2.0):
+    """Move *legend* to an inside location that covers no *obstacles*.
+
+    Keeps matplotlib's "best" pick if it is clear, else tries the other
+    corners and sides. Returns False (the legend left where it was) if
+    every location covers an edge, a label or a node.
+    """
+    points, boxes = obstacles
+
+    def clear():
+        x0, y0, x1, y1 = legend.get_window_extent().extents
+        x0, y0, x1, y1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
+        inside = (
+            (points[:, 0] >= x0)
+            & (points[:, 0] <= x1)
+            & (points[:, 1] >= y0)
+            & (points[:, 1] <= y1)
+        )
+        if inside.any():
+            return False
+        return not any(
+            min(x1, b[2]) > max(x0, b[0]) and min(y1, b[3]) > max(y0, b[1])
+            for b in boxes
+        )
+
+    # "best" (0) first, then upper right, upper left, lower left, lower
+    # right, right, center left, center right, lower center, upper center.
+    def spot(loc):
+        _set_legend_loc(legend, loc)
+        return legend.get_window_extent().extents
+
+    best = spot(0)
+    if clear():
+        # "best" is re-chosen at draw time; pin the corner it picked now.
+        for loc in range(1, 10):
+            if np.allclose(spot(loc), best, atol=1.0):
+                return True
+        _set_legend_loc(legend, 0)
+        return True
+    for loc in range(1, 10):
+        spot(loc)
+        if clear():
+            return True
+    _set_legend_loc(legend, 0)
+    return False
+
+
+def _set_legend_loc(legend, loc):
+    """Move *legend* to matplotlib location code *loc*."""
+    set_loc = getattr(legend, "set_loc", None)  # public from matplotlib 3.8
+    if set_loc is not None:
+        set_loc(loc)
+    else:  # matplotlib 3.7
+        legend._loc = loc
+
+
+def _declutter_settled(ax, records, nodes, max_rounds=3):
+    """Declutter *records* against the geometry the figure is drawn with.
+
+    A layout engine (``layout="tight"`` / ``"constrained"``) moves the axes
+    on every draw, and moved labels can move it again; so lay out, place,
+    and repeat until placing no longer changes the axes.
+    """
+    fig = _root_figure(ax)  # the layout engine lives on the top-level Figure
+    engine = fig.get_layout_engine() if hasattr(fig, "get_layout_engine") else None
+    # Each round starts from where the labels were drawn, so a label without
+    # a curve (a self-loop's) is not nudged again from its last spot.
+    homes = [rec.text.get_position() for rec in records]
+    for _ in range(max_rounds):
+        if engine is not None:
+            engine.execute(fig)
+        ax.apply_aspect()
+        before = ax.get_position().bounds
+        for rec, home in zip(records, homes):
+            rec.text.set_position(home)
+        _place_edge_labels(records)  # the curves follow the final geometry
+        declutter_labels(
+            ax, records, obstacles=[tuple(p.get_window_extent().extents) for p in nodes]
+        )
+        if engine is None:
+            return
+        engine.execute(fig)
+        ax.apply_aspect()
+        if np.allclose(ax.get_position().bounds, before):
+            return
+
+
+def _queued_label(draw_label, alphas, ax, xy, text):
+    draw_label(ax, xy, text, next(alphas, None))
+
+
+def _default_loop_label(status, tp=(), fp=(), fn=()):
+    """The lag list of a loop (``1✓,2✗`` for a mixed one)."""
+    if status == "mixed":
+        return ",".join(
+            f"{t}\u2713" if t in tp else f"{t}\u2717" for t in sorted(tp + fp)
+        )
+    return ",".join(map(str, sorted(list(tp) + list(fp) + list(fn))))
+
+
 def _draw_self_loops(
     ax,
     gt,
@@ -177,9 +365,24 @@ def _draw_self_loops(
     edges,
     styles,
     draw_label,
+    label_for=None,
+    fade=None,
+    latent_loops=None,
+    latent_adj_loops=None,
 ):
-    """Draw lagged self-links of each node as loops fanned out in its free gap."""
+    """Draw lagged self-links of each node as loops fanned out in its free gap.
+
+    *label_for(i, status, tp=..., fp=..., fn=...)* returns a loop's label
+    (None to skip it); by default the lags are listed. *fade(i, lags)*
+    returns ``(alpha, colour)`` for one loop, ``(None, None)`` to draw it
+    in full; each loop (discovered, missed, adjacency, latent) is decided
+    on its own lags. *latent_loops* maps a latent node to the lags of its
+    unscored self-link, drawn with the ``"latent"`` style;
+    *latent_adj_loops* likewise for unoriented claims (no arrowhead).
+    """
     n_nodes, _, n_lags = gt.shape
+    latent_loops = latent_loops or {}
+    latent_adj_loops = latent_adj_loops or {}
     for i in range(n_nodes):
         lags = range(1, n_lags)
         tp = [t for t in lags if gt[i, i, t] and disc[i, i, t]]
@@ -189,32 +392,150 @@ def _draw_self_loops(
             for t in lags
             if gt[i, i, t] and not disc[i, i, t] and t not in adj_correct.get(i, [])
         ]
-        loops = []  # (style key, label, arrow)
+        # (style key, status, tp, fp, fn, arrow)
+        loops = []
         if tp and fp:
-            marks = [f"{t}\u2713" if t in tp else f"{t}\u2717" for t in sorted(tp + fp)]
-            loops.append(("fp" if len(fp) > len(tp) else "tp", ",".join(marks), True))
-        elif tp or fp:
-            loops.append(("tp" if tp else "fp", ",".join(map(str, tp or fp)), True))
+            key = "fp" if len(fp) > len(tp) else "tp"
+            loops.append((key, "mixed", tp, fp, [], True))
+        elif tp:
+            loops.append(("tp", "tp", tp, [], [], True))
+        elif fp:
+            loops.append(("fp", "fp", [], fp, [], True))
         if fn:
-            loops.append(("fn", ",".join(map(str, fn)), True))
+            loops.append(("fn", "fn", [], [], fn, True))
         if adj_correct.get(i):
-            loops.append(("adj", ",".join(map(str, sorted(adj_correct[i]))), False))
+            loops.append(("adj", "adj", sorted(adj_correct[i]), [], [], False))
         if adj_spurious.get(i):
-            loops.append(("fp", ",".join(map(str, sorted(adj_spurious[i]))), False))
+            loops.append(("fp", "adj_fp", [], sorted(adj_spurious[i]), [], False))
+        if latent_loops.get(i):
+            loops.append(("latent", "latent", sorted(latent_loops[i]), [], [], True))
+        if latent_adj_loops.get(i):
+            lags = sorted(latent_adj_loops[i])
+            loops.append(("latent", "latent", lags, [], [], False))
         if not loops:
             continue
 
+        glyphs, label_alphas = [], []
+        for key, status, l_tp, l_fp, l_fn, arrow in loops:
+            if label_for is None:
+                label = _default_loop_label(status, l_tp, l_fp, l_fn)
+            else:
+                label = label_for(i, status, tp=l_tp, fp=l_fp, fn=l_fn)
+            alpha, colour = (None, None)
+            if fade is not None:
+                alpha, colour = fade(i, list(l_tp) + list(l_fp) + list(l_fn))
+            colour = styles[key][0] if colour is None else colour
+            if alpha is not None:  # bake the fade into the colour
+                colour = to_rgba(colour, alpha * to_rgba(colour)[3])
+            if label:
+                label_alphas.append(alpha)
+            glyphs.append(
+                (
+                    colour,
+                    *styles[key][1:],
+                    label,
+                    arrow,
+                    -1 if key in ("fn", "latent") else 0,
+                )
+            )
+
+        label_fn = None
+        if draw_label is not None:
+            # draw_loops labels the loops in order: hand each its own alpha.
+            label_fn = partial(_queued_label, draw_label, iter(label_alphas))
+
         draw_loops(
-            ax,
-            pos[i],
-            node_size,
-            _self_loop_angle(i, pos, edges),
-            [
-                (*styles[key], label, arrow, -1 if key == "fn" else 0)
-                for key, label, arrow in loops
-            ],
-            draw_label,
+            ax, pos[i], node_size, _self_loop_angle(i, pos, edges), glyphs, label_fn
         )
+
+
+def _explicit_fill(node_color, n, var_names):
+    """Whether *node_color* sets node *n*'s fill itself (dict or per-node list)."""
+    if isinstance(node_color, dict):
+        return _has_key(node_color, n, var_names)
+    return isinstance(node_color, (list, tuple, np.ndarray)) and not is_color_like(
+        node_color
+    )
+
+
+def _has_key(mapping, n, var_names):
+    """Whether *mapping* names node *n* by index or name."""
+    return n in mapping or var_names[n] in mapping
+
+
+def _node_fills(node_color, var_names, n):
+    """One fill colour per node from a colour, a ``{node: colour}`` dict or a list."""
+    if isinstance(node_color, dict):
+        fills = [theme_color(None, "node_face")] * n
+        for key, colour in node_color.items():
+            fills[resolve_node(key, var_names, "node_color key")] = colour
+        return fills
+    if isinstance(node_color, np.ndarray) and not is_color_like(node_color):
+        node_color = list(node_color)  # e.g. plt.cm.tab10(np.arange(n))
+    if isinstance(node_color, (list, tuple)) and not is_color_like(node_color):
+        # one colour per node; 3 or 4 numbers are one RGB(A) colour, as before
+        if len(node_color) != n:
+            raise ValueError(f"node_color has {len(node_color)} colours for {n} nodes")
+        bad = [c for c in node_color if not is_color_like(c)]
+        if bad:
+            raise ValueError(f"node_color has entries that are not colours: {bad!r}")
+        return list(node_color)
+    if not is_color_like(node_color):
+        raise ValueError(f"node_color {node_color!r} is not a colour")
+    return [node_color] * n
+
+
+def _pad_latent(disc, adjacency, shape, latent):
+    """Give a discovered graph without the latent rows the full *shape*.
+
+    A discovered graph usually covers only the observed variables; when the
+    latent nodes are the last rows of *graph_true*, it is padded with empty
+    latent rows and columns.
+    """
+    if disc.shape == shape:
+        return disc, adjacency
+    n_obs, n = disc.shape[0], shape[0]
+    if not latent or latent != list(range(n_obs, n)) or disc.shape[2] != shape[2]:
+        raise ValueError(
+            f"graph_discovered has shape {disc.shape} but graph_true {shape}; "
+            "a smaller discovered graph is accepted only when latent_nodes "
+            "are the last rows of graph_true"
+        )
+    padded = []
+    for arr in (disc, adjacency):
+        full = np.zeros(shape, dtype=bool)
+        full[:n_obs, :n_obs] = arr
+        padded.append(full)
+    return tuple(padded)
+
+
+def _self_loop_info(gt, disc, covered):
+    """``{(i, i): (tp, fp, fn)}`` lags of the lagged self-links."""
+    info = {}
+    for i in range(gt.shape[0]):
+        lags = range(1, gt.shape[2])
+        tp = [t for t in lags if gt[i, i, t] and disc[i, i, t]]
+        fp = [t for t in lags if disc[i, i, t] and not gt[i, i, t]]
+        fn = [
+            t
+            for t in lags
+            if gt[i, i, t] and not disc[i, i, t] and not covered[i, i, t]
+        ]
+        if tp or fp or fn:
+            info[(i, i)] = (tp, fp, fn)
+    return info
+
+
+def _present_categories(edge_info, adj_spurious, self_adj_spurious):
+    """The legend categories (``'tp'``, ``'fp'``, ``'fn'``) drawn at least once."""
+    present = set()
+    for lags_tp, lags_fp, lags_fn in edge_info.values():
+        for key, lags in (("tp", lags_tp), ("fp", lags_fp), ("fn", lags_fn)):
+            if lags:
+                present.add(key)
+    if adj_spurious or self_adj_spurious:
+        present.add("fp")
+    return present
 
 
 def _next_radius(seen, i, j, curved_radius):
@@ -234,7 +555,7 @@ def _next_radius(seen, i, j, curved_radius):
     return rad
 
 
-def _stroke_plan(edge_info, adj_correct, adj_spurious):
+def _stroke_plan(edge_info, adj_correct, adj_spurious, latent=()):
     """Node pairs of the strokes compare_graphs draws, in drawing order."""
     plan = []
     for (i, j), (lags_tp, lags_fp, lags_fn) in edge_info.items():
@@ -246,7 +567,7 @@ def _stroke_plan(edge_info, adj_correct, adj_spurious):
                 plan.append((i, j))
             if lags_fn:
                 plan.append((i, j))
-    plan += list(adj_correct) + list(adj_spurious)
+    plan += list(adj_correct) + list(adj_spurious) + list(latent)
     return plan
 
 
@@ -259,17 +580,17 @@ def compare_graphs(
     node_pos=None,
     node_layout="neato",
     node_size=0.2,
-    node_color="lightgrey",
+    node_color=None,
     arrow_linewidth=3,
     label_fontsize=10,
     node_label_size=12,
     link_label_fontsize=10,
     curved_radius=0.2,
-    tp_color="green",
-    fp_color="orange",
+    tp_color=None,
+    fp_color=None,
     fp_style="solid",
     fp_linewidth=None,
-    fn_color="red",
+    fn_color=None,
     fn_style="dashed",
     fn_linewidth=None,
     title=None,
@@ -281,9 +602,21 @@ def compare_graphs(
     return_pos=False,
     undirected="bidirected",
     conflict="bidirected",
-    adjacency_color="tab:blue",
+    adjacency_color=None,
     show_self_loops=False,
     self_loop_linewidth=None,
+    link_labels="all",
+    split_mixed_labels=False,
+    avoid_label_overlap=False,
+    legend_entries="all",
+    return_legend_handles=False,
+    highlight_nodes=None,
+    highlight_edges=None,
+    highlight_incident=False,
+    fade_alpha=None,
+    fade_color=None,
+    latent_nodes=None,
+    latent_color=None,
 ):
     """Compare a discovered causal graph against ground truth.
 
@@ -313,8 +646,8 @@ def compare_graphs(
         as *undirected*.
     adjacency_color : str, optional
         Color for correct adjacency claims when *undirected* or *conflict* is
-        ``'adjacency'``. Spurious adjacency claims use *fp_color*. Default
-        ``'tab:blue'``.
+        ``'adjacency'``. Spurious adjacency claims use *fp_color*.
+        Default: the theme's ``adjacency`` colour (``'tab:blue'`` in the light theme).
     show_self_loops : bool, optional
         Draw lagged self-links (``X(t-tau) -> X(t)``) as loops on the nodes,
         coloured TP / FP / FN like the other edges, with their lags as the
@@ -343,8 +676,17 @@ def compare_graphs(
         about a second at 40 variables); it works without Graphviz.
     node_size : float, optional
         Node diameter. Default 0.2.
-    node_color : str, optional
-        Fill color for nodes. Default ``'lightgrey'``.
+    node_color : color, dict or list, optional
+        Fill colour for the nodes. Default: the theme's node fill
+        (``'lightgrey'`` in the light theme). A dict maps
+        variable names or indices to colours (like ``plot_graph``'s
+        *special_nodes*, without the lag); nodes it leaves out get the
+        default fill. A list or tuple of colours, or an ``(N, 3)`` /
+        ``(N, 4)`` array such as ``plt.cm.tab10(np.arange(N))``, gives one
+        colour per node (3 or 4 numbers are read as one RGB(A) colour).
+        Latent nodes are filled with the background colour (white in the
+        light theme) unless a dict or per-node colours
+        set their fill.
     arrow_linewidth : float, optional
         Edge width. Default 3.
     label_fontsize : float, optional
@@ -357,9 +699,9 @@ def compare_graphs(
     curved_radius : float, optional
         Curvature of edges. Default 0.2.
     tp_color : str, optional
-        Color for true-positive edges. Default ``'green'``.
+        Color for true-positive edges. Default: the theme's ``tp`` colour (``'green'`` in the light theme).
     fp_color : str, optional
-        Color for false-positive edges. Default ``'orange'``.
+        Color for false-positive edges. Default: the theme's ``fp`` colour (``'orange'`` in the light theme).
     fp_style : str, optional
         Line style for FP edges (``'solid'``, ``'dashed'``, ``'dotted'``, …).
         Default ``'solid'``.
@@ -368,7 +710,7 @@ def compare_graphs(
         Set smaller (e.g. ``arrow_linewidth * 0.6``) to visually de-emphasise
         false positives relative to true positives.
     fn_color : str, optional
-        Color for false-negative edges. Default ``'red'``.
+        Color for false-negative edges. Default: the theme's ``fn`` colour (``'red'`` in the light theme).
     fn_style : str, optional
         Line style for FN edges. Default ``'dashed'``.
     fn_linewidth : float, optional
@@ -377,6 +719,16 @@ def compare_graphs(
         Plot title.
     show_legend : bool, optional
         Whether to show the TP / FP / FN legend. Default *True*.
+    legend_entries : {'all', 'present'}, optional
+        ``'all'`` (default) always lists TP, FP and FN; ``'present'`` lists
+        only the categories drawn in this panel. The legend is left out when
+        nothing is drawn.
+    return_legend_handles : bool, optional
+        Also return the legend handles (after *legend_entries* filtering) as
+        the last item, e.g. to draw one legend for several panels with
+        ``show_legend=False``: collect the handles of each panel, keep one
+        per label (``list({h.get_label(): h for h in handles}.values())``) and
+        pass them to ``fig.legend``. Default *False*.
     legend_loc : str, optional
         Legend location (any valid matplotlib ``loc``), or ``'below'`` (alias
         ``'bottom'``) to put
@@ -384,8 +736,12 @@ def compare_graphs(
         bottom margin is raised to fit it; with *fig_ax*, save with
         ``bbox_inches="tight"``). With ``'below'`` the axis limits also cover
         curved edges, so panels sharing *node_pos* may differ slightly in
-        scale. Default ``'best'``: matplotlib places it where it overlaps the drawn
-        graph least.
+        scale. Default ``'best'``: the first spot inside the axes that covers
+        no edge, label or node (matplotlib's own pick if it is clear); if
+        there is none, the legend goes ``'below'`` on its own figure, and
+        stays at matplotlib's pick with *fig_ax* (then pass ``'below'``, or
+        ``show_legend=False`` with *return_legend_handles* for a
+        figure-level legend).
     legend_fontsize : float, optional
         Font size for legend text. Defaults to ``label_fontsize - 1``.
     legend_framealpha : float, optional
@@ -396,11 +752,96 @@ def compare_graphs(
         Scale factor for legend marker size. Default ``1.0``.
     return_pos : bool, optional
         If *True*, return ``(fig, ax, node_pos_dict)`` instead of ``(fig, ax)``.
+    link_labels : {'all', 'errors', 'none'} or callable, optional
+        Which edges get a lag label. ``'all'`` (default) labels every edge;
+        ``'errors'`` only FP and FN edges (on a mixed edge, only the FP lags,
+        as ``2✗``); ``'none'`` hides all labels. A callable receives one dict
+        per drawn edge and returns its label: a string (or a number), a list
+        of them (drawn apart along the edge) or None for no label. The dict holds
+        ``i``, ``j`` (indices), ``source``, ``target`` (names), ``status``
+        (``'tp'``, ``'fp'``, ``'fn'``, ``'mixed'`` for the discovered stroke
+        of an edge that also has another status, ``'adj'``, ``'adj_fp'``,
+        ``'latent'`` for an edge of a latent node, its lags in ``tp_lags``),
+        ``tp_lags``, ``fp_lags``, ``fn_lags`` (the lags of this stroke),
+        ``true_lags`` (all lags of i -> j in *graph_true*) and ``label``
+        (the default text). Callable labels are drawn at normal weight,
+        in *link_label_fontsize*. For example,
+        ``lambda e: f"✗ {e['fp_lags'][0]} (true {e['true_lags'][0]})"
+        if e["fp_lags"] and e["true_lags"] else e["label"]``.
+    split_mixed_labels : bool, optional
+        Draw the TP and FP lags of a mixed edge as two labels along the edge
+        (``1✓`` and ``2✗``) instead of one (``1✓,2✗``). Default *False*.
+    avoid_label_overlap : bool, optional
+        Move lag labels that overlap another label or a node (its circle
+        or its name): first along their own edge, then sideways. Labels are
+        kept apart from each other first, and off the nodes wherever a free
+        spot exists.
+        Positions are worked out for the figure size at the time of the
+        call, so resize the figure before, not after. Default *False*.
+
+    highlight_nodes : list, optional
+        Variable names or indices to draw in full; everything that is not
+        highlighted is faded (see *fade_alpha*). Nothing fades when neither
+        *highlight_nodes* nor *highlight_edges* is given.
+    highlight_edges : list of tuple, optional
+        Edges to draw in full, as ``(i, j)`` (every lag) or ``(i, j, lag)``,
+        with i and j names or indices. ``(i, j, lag)`` highlights the stroke
+        that carries *lag* (TP and FP lags share a stroke, FN lags have their
+        own); a lag-0 unoriented adjacency matches either order. ``(i, i, lag)``
+        is a self-loop (with ``show_self_loops=False`` it keeps only node i
+        in full). The end nodes of a highlighted edge stay in full.
+    highlight_incident : bool, optional
+        Also highlight every edge touching a highlighted node, and the node
+        at its other end. Default *False*.
+    fade_alpha : float or (float, float, float), optional
+        Opacity of faded nodes, edges, labels and loops, or separate
+        ``(edges, nodes, labels)`` values. Default: the
+        theme's (0.2 in the light theme; the dark theme keeps faded edges
+        at 0.4 and nodes and labels at 0.75).
+    fade_color : color, optional
+        If given, faded edges and nodes are also drawn in this colour (e.g.
+        ``'lightgrey'``); use ``fade_alpha=1`` for grey without transparency.
+        The legend keeps the TP / FP / FN colours.
+    latent_nodes : list, optional
+        Names or indices of unobserved (hidden) variables in *graph_true*,
+        held as ordinary rows and columns and named in *var_names*. They are
+        drawn with a dashed outline on the background fill, and every edge
+        touching
+        them (self-loops too, with *show_self_loops*) as a dashed line in
+        *latent_color*, labelled with its lags; an unoriented adjacency claim
+        stays without an arrowhead.
+        These edges are not scored as TP / FP / FN. *graph_discovered* may
+        have the same shape, or leave the latent rows out when they are the
+        last rows of *graph_true* (it is then padded with empty rows). For
+        example, a hidden factor H driving X and Y: *graph_true* of shape
+        ``(3, 3, tau_max + 1)``, *graph_discovered* of shape
+        ``(2, 2, tau_max + 1)``, ``var_names=["X", "Y", "H"]`` and
+        ``latent_nodes=["H"]``.
+    latent_color : color, optional
+        Outline and edge colour for *latent_nodes*. Default: the theme's
+        muted colour (``'grey'`` in the light theme).
 
     Returns
     -------
-    fig, ax   or   fig, ax, node_pos_dict
+    fig, ax[, node_pos_dict][, legend_handles]
+        *node_pos_dict* with *return_pos*, *legend_handles* (a list of
+        matplotlib patches) with *return_legend_handles*.
     """
+    if legend_entries not in ("all", "present"):
+        raise ValueError(
+            f"legend_entries must be 'all' or 'present', got {legend_entries!r}"
+        )
+    if not callable(link_labels) and link_labels not in _LABEL_MODES:
+        raise ValueError(
+            f"link_labels must be one of {_LABEL_MODES} or a callable, "
+            f"got {link_labels!r}"
+        )
+    latent_color = theme_color(latent_color, "muted")
+    fade_edge, fade_node, fade_label = fade_alphas(fade_alpha)
+    tp_color = theme_color(tp_color, "tp")
+    fp_color = theme_color(fp_color, "fp")
+    fn_color = theme_color(fn_color, "fn")
+    adjacency_color = theme_color(adjacency_color, "adjacency")
     gt = _to_bool(graph_true, ground_truth=True)
     disc, adjacency = _resolve_graph(
         graph_discovered, undirected=undirected, conflict=conflict
@@ -421,6 +862,11 @@ def compare_graphs(
     if var_names is None:
         var_names = [str(i) for i in range(N)]
 
+    latent = sorted(
+        {resolve_node(n, var_names, "latent_nodes entry") for n in latent_nodes or ()}
+    )
+    disc, adjacency = _pad_latent(disc, adjacency, gt.shape, latent)
+
     # ------------------------------------------------------------------
     # Build a networkx graph for layout computation (union of all edges)
     # ------------------------------------------------------------------
@@ -428,6 +874,30 @@ def compare_graphs(
     # Ignore self-loops at lag 0
     for i in range(N):
         union[i, i, 0] = False
+
+    # Edges touching a latent node are drawn, but never scored.
+    gt_true = gt  # the full truth, for the label callback's true_lags
+    latent_edges = {}  # (i, j) -> lags, directed
+    latent_adjacent = {}  # (i, j) -> lags, unoriented claims
+    latent_loops = {}  # i -> lags of a latent node's self-link
+    latent_adj_loops = {}  # i -> lags of a latent node's unoriented self-claim
+    if latent:
+        touch = np.zeros(gt.shape, dtype=bool)
+        touch[latent, :, :] = touch[:, latent, :] = True
+        for i, j, tau in zip(*np.nonzero((gt | disc) & touch)):
+            if i == j:
+                if tau > 0:
+                    latent_loops.setdefault(int(i), []).append(int(tau))
+            else:
+                latent_edges.setdefault((int(i), int(j)), []).append(int(tau))
+        drawn = gt | disc
+        drawn[:, :, 0] |= drawn[:, :, 0].T  # lag-0 adjacency is canonical (upper)
+        for i, j, tau in zip(*np.nonzero(adjacency & touch & ~drawn)):
+            if i != j:
+                latent_adjacent.setdefault((int(i), int(j)), []).append(int(tau))
+            elif tau > 0:
+                latent_adj_loops.setdefault(int(i), []).append(int(tau))
+        gt, disc, adjacency = gt & ~touch, disc & ~touch, adjacency & ~touch
     net = np.any(union[:, :, :], axis=2)
     # For layout purposes use upper triangle for undirected positioning
     G = nx.Graph()
@@ -518,11 +988,20 @@ def compare_graphs(
         planned = {}
         arcs = [
             (i, j, _next_radius(planned, i, j, curved_radius))
-            for i, j in _stroke_plan(edge_info, adj_correct, adj_spurious)
+            for i, j in _stroke_plan(
+                edge_info,
+                adj_correct,
+                adj_spurious,
+                latent=list(latent_edges) + list(latent_adjacent),
+            )
         ]
         pos = auto_layout(G, seed=42, node_size=node_size, arcs=arcs)
     else:
         pos = compute_node_positions(G, layout=node_layout, seed=42)
+
+    highlight = Highlight(
+        highlight_nodes, highlight_edges, highlight_incident, var_names
+    )
 
     # ------------------------------------------------------------------
     # Set up figure
@@ -550,20 +1029,28 @@ def compare_graphs(
     # ------------------------------------------------------------------
     # Draw nodes
     # ------------------------------------------------------------------
+    fills = _node_fills(theme_color(node_color, "node_face"), var_names, N)
     node_patches = {}
+    node_texts = {}
     for n in range(N):
         c = Ellipse(
             pos[n],
             width=node_size,
             height=node_size,
             clip_on=False,
-            facecolor=node_color,
-            edgecolor=node_color,
+            facecolor=fills[n],
+            edgecolor=fills[n],
             zorder=2,
         )
+        if n in latent:
+            if not _explicit_fill(node_color, n, var_names):
+                c.set_facecolor(theme_color(None, "background"))
+            c.set_edgecolor(latent_color)
+            c.set_linestyle("--")
+            c.set_linewidth(1.5)
         ax.add_patch(c)
         node_patches[n] = c
-        ax.text(
+        node_texts[n] = ax.text(
             pos[n][0],
             pos[n][1],
             var_names[n],
@@ -571,6 +1058,7 @@ def compare_graphs(
             horizontalalignment="center",
             verticalalignment="center",
             zorder=5,
+            color=node_label_color(c.get_facecolor()),
         )
 
     # ------------------------------------------------------------------
@@ -578,8 +1066,31 @@ def compare_graphs(
     # ------------------------------------------------------------------
     seen = {}  # (i,j) -> list of rad values already used
 
-    def _draw_arrow(ax, i, j, color, linestyle, lw, label_text, zorder=0, arrow=True):
-        """Draw a curved arrow from node i to node j."""
+    label_records = []  # for avoid_label_overlap
+    curve_extremes = []  # arc extreme points, for a legend below the axes
+
+    def _draw_arrow(
+        ax,
+        i,
+        j,
+        color,
+        linestyle,
+        lw,
+        labels,
+        zorder=0,
+        arrow=True,
+        lags=(),
+        stroked=False,
+    ):
+        """Draw a curved arrow from node i to node j, with *labels* along it.
+
+        *lags* are the stroke's lags, for *highlight_edges*.
+        """
+        full = highlight.stroke(i, j, lags, either_way=not arrow)
+        stroke_alpha = 1.0 if full else fade_edge
+        label_alpha = 1.0 if full else fade_label
+        if not full and fade_color is not None:
+            color = fade_color
         n1 = node_patches[i]
         n2 = node_patches[j]
         coor1 = n1.center
@@ -590,17 +1101,23 @@ def compare_graphs(
         arrowstyle = (
             "Simple, head_width=2, head_length=2, tail_width=1" if arrow else "-"
         )
+        scale, line_width = lw, (
+            lw if not arrow else (0.0 if linestyle == "solid" else lw * 0.3)
+        )
+        if stroked:  # a line with an open head, so dashes show
+            arrowstyle = "-|>,head_length=0.5,head_width=0.25"
+            scale, line_width = 10, lw
         e_p = FancyArrowPatch(
             coor1,
             coor2,
             arrowstyle=arrowstyle,
             connectionstyle=f"arc3,rad={rad}",
-            mutation_scale=1 * lw,
+            mutation_scale=scale,
             # "Simple" arrows are filled (width from mutation_scale); a "-"
             # line has no fill and is drawn only by its stroke.
-            lw=lw if not arrow else (0.0 if linestyle == "solid" else lw * 0.3),
+            lw=line_width,
             aa=True,
-            alpha=1.0,
+            alpha=stroke_alpha,
             linestyle=linestyle,
             color=color,
             clip_on=False,
@@ -612,27 +1129,29 @@ def compare_graphs(
             capstyle="butt",
         )
         ax.add_artist(e_p)
-        if legend_below:
-            # Edges are added with add_artist, so autoscaling ignores them. Add
-            # the arc's extreme points so a curve bulging past the nodes stays
-            # clear of the legend under the axes. Only here: other plots keep
-            # node-only limits, so panels sharing node_pos share their scale.
-            p0, p2 = np.asarray(coor1, float), np.asarray(coor2, float)
-            d = p2 - p0
-            p1 = (p0 + p2) / 2 + rad * np.array([d[1], -d[0]])
-            denom = p0 - 2 * p1 + p2
-            with np.errstate(divide="ignore", invalid="ignore"):
-                t_ext = np.where(denom != 0, (p0 - p1) / denom, -1.0)
-            extremes = [
-                (1 - t) ** 2 * p0 + 2 * (1 - t) * t * p1 + t**2 * p2
-                for t in t_ext
-                if 0 < t < 1
-            ]
-            if extremes:
-                ax.update_datalim(extremes)
+        # Edges are added with add_artist, so autoscaling ignores them. Keep
+        # the arc's extreme points: with a legend below the axes (asked for,
+        # or the "best" fallback) they join the limits, so a curve bulging
+        # past the nodes stays clear of it. Only then: other plots keep
+        # node-only limits, so panels sharing node_pos share their scale.
+        p0, p2 = np.asarray(coor1, float), np.asarray(coor2, float)
+        d = p2 - p0
+        p1 = (p0 + p2) / 2 + rad * np.array([d[1], -d[0]])
+        denom = p0 - 2 * p1 + p2
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t_ext = np.where(denom != 0, (p0 - p1) / denom, -1.0)
+        extremes = [
+            (1 - t) ** 2 * p0 + 2 * (1 - t) * t * p1 + t**2 * p2
+            for t in t_ext
+            if 0 < t < 1
+        ]
+        curve_extremes.extend(extremes)
+        if legend_below and extremes:
+            ax.update_datalim(extremes)
 
         # Draw label at midpoint of the edge
-        if label_text and link_label_fontsize > 0:
+        labels = [t for t in labels or [] if t]
+        if labels and link_label_fontsize > 0:
             # Use an invisible marker arrow to find the midpoint
             e_marker = FancyArrowPatch(
                 coor1,
@@ -651,93 +1170,152 @@ def compare_graphs(
                 zorder=-10,
             )
             ax.add_artist(e_marker)
-            # Get rendered curve from the no-arrowhead marker (not the
-            # arrow patch, whose polygon includes the arrowhead outline).
-            # Then find the point on the rendered curve closest to the
-            # middle Bezier control point — same approach as _core.py.
-            ctrl = e_marker.get_path().vertices.copy()
-            ctrl_mid = ctrl[len(ctrl) // 2]
-            polys = e_marker.get_path().to_polygons(transform=None)
-            if polys and len(polys[0]) > 2:
-                rendered = np.asarray(polys[0])
-                dists = np.sum((rendered - ctrl_mid) ** 2, axis=1)
-                mid = rendered[np.argmin(dists)]
-            else:
-                mid = ctrl_mid
+            first_label = len(label_records)
+            for k, text in enumerate(labels):
+                rec = LabelRecord(_draw_label(ax, coor1, text, label_alpha))
+                rec.marker, rec.slot = e_marker, (k, len(labels))
+                label_records.append(rec)
+            # Placed on the curve now and again once the axes are final.
+            _place_edge_labels(label_records[first_label:])
+            if not full and fade_color is not None:
+                for rec in label_records[first_label:]:
+                    rec.text.set_color(fade_color)
 
-            _draw_label(ax, mid, label_text)
-
-    def _draw_label(ax, xy, label_text):
-        bg = ax.get_facecolor()  # RGBA tuple
-        luminance = 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2]
-        text_color = "black" if luminance > 0.5 else "white"
-        stroke_color = "white" if text_color == "black" else "black"
-        txt = ax.text(
-            xy[0],
-            xy[1],
+    def _draw_label(ax, xy, label_text, alpha=None):
+        # Same look as plot_graph's lag labels (dark text on a light halo).
+        # Free text from a callable is drawn at normal weight: a long bold
+        # label reads much heavier than the short lag lists.
+        return _draw_link_label(
+            ax,
+            xy,
             label_text,
-            fontsize=link_label_fontsize,
-            verticalalignment="center",
-            horizontalalignment="center",
-            color=text_color,
-            fontweight="bold",
-            zorder=3,
+            link_label_fontsize,
+            alpha=alpha,
+            weight="normal" if callable(link_labels) else None,
         )
-        txt.set_path_effects(
-            [PathEffects.withStroke(linewidth=3, foreground=stroke_color)]
-        )
+
+    def _labels(i, j, status, tp=(), fp=(), fn=()):
+        """Label texts for a stroke from i to j, per *link_labels*."""
+        tp, fp, fn = sorted(tp), sorted(fp), sorted(fn)
+
+        def join(lags):
+            return ",".join(str(t) for t in lags)
+
+        if status == "mixed":
+            marks = [f"{t}\u2713" if t in tp else f"{t}\u2717" for t in sorted(tp + fp)]
+            default = ",".join(marks)
+            parts = [f"{join(lags)}{m}" for lags, m in ((tp, "\u2713"), (fp, "\u2717"))]
+            parts = [p for p, lags in zip(parts, (tp, fp)) if lags]
+        else:
+            default = join(tp + fp + fn)
+            parts = [default]
+        if link_labels == "none":
+            return []
+        if callable(link_labels):
+            out = link_labels(
+                {
+                    "i": i,
+                    "j": j,
+                    "source": var_names[i],
+                    "target": var_names[j],
+                    "status": status,
+                    "tp_lags": tp,
+                    "fp_lags": fp,
+                    "fn_lags": fn,
+                    "true_lags": [
+                        int(t)
+                        for t in np.flatnonzero(gt_true[i, j])
+                        if not (i == j and t == 0)
+                    ],
+                    "label": default,
+                }
+            )
+            # None or "" means no label; a lag 0 is still a label.
+            if not isinstance(out, (list, tuple)):
+                out = [out]
+            return [str(o) for o in out if o is not None and o != ""]
+        if link_labels == "errors":
+            if status in ("tp", "adj", "latent"):
+                return []
+            if status == "mixed":
+                return [",".join(f"{t}\u2717" for t in fp)] if fp else []
+        if status == "mixed" and split_mixed_labels:
+            return parts
+        return [default]
 
     for (i, j), (lags_tp, lags_fp, lags_fn) in edge_info.items():
-        # Build label and decide color
         has_tp = len(lags_tp) > 0
         has_fp = len(lags_fp) > 0
         has_fn = len(lags_fn) > 0
 
         # Case 1: Only TP lags — solid green edge
         if has_tp and not has_fp and not has_fn:
-            label = ",".join(str(l) for l in sorted(lags_tp))  # noqa: E741
-            _draw_arrow(ax, i, j, tp_color, "solid", arrow_linewidth, label, zorder=0)
+            labels = _labels(i, j, "tp", tp=lags_tp)
+            _draw_arrow(
+                ax, i, j, tp_color, "solid", arrow_linewidth, labels, lags=lags_tp
+            )
 
         # Case 2: Only FP lags
         elif has_fp and not has_tp and not has_fn:
-            label = ",".join(str(l) for l in sorted(lags_fp))  # noqa: E741
-            _draw_arrow(ax, i, j, fp_color, fp_style, fp_linewidth, label, zorder=0)
+            labels = _labels(i, j, "fp", fp=lags_fp)
+            _draw_arrow(
+                ax, i, j, fp_color, fp_style, fp_linewidth, labels, lags=lags_fp
+            )
 
         # Case 3: Only FN lags — dashed red edge
         elif has_fn and not has_tp and not has_fp:
-            label = ",".join(str(l) for l in sorted(lags_fn))  # noqa: E741
-            _draw_arrow(ax, i, j, fn_color, fn_style, fn_linewidth, label, zorder=-1)
+            labels = _labels(i, j, "fn", fn=lags_fn)
+            _draw_arrow(
+                ax,
+                i,
+                j,
+                fn_color,
+                fn_style,
+                fn_linewidth,
+                labels,
+                zorder=-1,
+                lags=lags_fn,
+            )
 
-        # Case 4: Mixed — build per-lag annotated label
+        # Case 4: Mixed — one stroke for discovered lags, one for missed lags
         else:
-            disc_lags = sorted(lags_tp + lags_fp)
-            if disc_lags:
+            if lags_tp or lags_fp:
                 # When FP lags outnumber TP, use FP style/width for the combined edge
                 fp_dominant = len(lags_fp) > len(lags_tp)
                 edge_color = fp_color if fp_dominant else tp_color
                 edge_style = fp_style if fp_dominant else "solid"
                 edge_lw = fp_linewidth if fp_dominant else arrow_linewidth
-                # Build annotated label: lag✓ for TP, lag✗ for FP
-                parts = []
-                for l in disc_lags:  # noqa: E741
-                    if l in lags_tp:
-                        parts.append(f"{l}\u2713")
-                    else:
-                        parts.append(f"{l}\u2717")
-                label = ",".join(parts)
-                _draw_arrow(ax, i, j, edge_color, edge_style, edge_lw, label, zorder=0)
+                # Annotated label: lag✓ for TP, lag✗ for FP
+                labels = _labels(i, j, "mixed", tp=lags_tp, fp=lags_fp)
+                _draw_arrow(
+                    ax,
+                    i,
+                    j,
+                    edge_color,
+                    edge_style,
+                    edge_lw,
+                    labels,
+                    lags=lags_tp + lags_fp,
+                )
 
             # Draw FN part as separate dashed arrow
             if lags_fn:
-                fn_label = ",".join(str(l) for l in sorted(lags_fn))  # noqa: E741
+                labels = _labels(i, j, "fn", fn=lags_fn)
                 _draw_arrow(
-                    ax, i, j, fn_color, fn_style, fn_linewidth, fn_label, zorder=-1
+                    ax,
+                    i,
+                    j,
+                    fn_color,
+                    fn_style,
+                    fn_linewidth,
+                    labels,
+                    zorder=-1,
+                    lags=lags_fn,
                 )
 
     # Undirected adjacency claims: correct ones in their own colour, spurious
     # ones as false positives. No arrowhead, because orientation is unknown.
     for (i, j), lags in adj_correct.items():
-        label = ",".join(str(l) for l in sorted(lags))  # noqa: E741
         _draw_arrow(
             ax,
             i,
@@ -745,12 +1323,12 @@ def compare_graphs(
             adjacency_color,
             "solid",
             arrow_linewidth,
-            label,
+            _labels(i, j, "adj", tp=lags),
             zorder=0,
             arrow=False,
+            lags=lags,
         )
     for (i, j), lags in adj_spurious.items():
-        label = ",".join(str(l) for l in sorted(lags))  # noqa: E741
         _draw_arrow(
             ax,
             i,
@@ -758,10 +1336,55 @@ def compare_graphs(
             fp_color,
             fp_style,
             fp_linewidth,
-            label,
+            _labels(i, j, "adj_fp", fp=lags),
             zorder=0,
             arrow=False,
+            lags=lags,
         )
+
+    # Links of latent (unobserved) nodes: dashed, unscored.
+    for (i, j), lags in latent_edges.items():
+        _draw_arrow(
+            ax,
+            i,
+            j,
+            latent_color,
+            "dashed",
+            max(fn_linewidth, 1.0),
+            _labels(i, j, "latent", tp=lags),
+            zorder=-1,
+            lags=lags,
+            stroked=True,
+        )
+    for (i, j), lags in latent_adjacent.items():
+        _draw_arrow(
+            ax,
+            i,
+            j,
+            latent_color,
+            "dashed",
+            max(fn_linewidth, 1.0),
+            _labels(i, j, "latent", tp=lags),
+            zorder=-1,
+            arrow=False,
+            lags=lags,
+        )
+
+    def _loop_label(i, status, tp=(), fp=(), fn=()):
+        # A loop has room for one label; split parts share it.
+        return " ".join(_labels(i, i, status, tp=tp, fp=fp, fn=fn)) or None
+
+    def _draw_loop_label(ax, xy, text, alpha=None):
+        txt = _draw_label(ax, xy, text, alpha)
+        if alpha is not None and fade_color is not None:  # a faded loop
+            txt.set_color(fade_color)
+        label_records.append(LabelRecord(txt))
+
+    def _loop_fade(i, lags):
+        """``(alpha, colour)`` for node i's loops: (None, None) in full."""
+        if highlight.stroke(i, i, lags):
+            return None, None
+        return fade_edge, fade_color
 
     if show_self_loops:
         # Reserve the loop envelope around every node, drawn or not, so the
@@ -798,9 +1421,25 @@ def compare_graphs(
                 ),
                 "fn": (fn_color, fn_style, min(fn_linewidth, loop_lw)),
                 "adj": (adjacency_color, "solid", loop_lw),
+                "latent": (latent_color, "dashed", min(fn_linewidth, loop_lw)),
             },
-            draw_label=_draw_label if link_label_fontsize > 0 else None,
+            draw_label=_draw_loop_label if link_label_fontsize > 0 else None,
+            label_for=_loop_label,
+            fade=_loop_fade,
+            latent_loops=latent_loops,
+            latent_adj_loops=latent_adj_loops,
         )
+
+    for n in range(N):
+        if not highlight.node(n):
+            if fade_color is not None:
+                node_patches[n].set_color(fade_color)
+                # the label colour was picked for the old fill (dark theme)
+                label_color = node_label_color(node_patches[n].get_facecolor())
+                if label_color is not None:
+                    node_texts[n].set_color(label_color)
+            node_patches[n].set_alpha(fade_node)
+            node_texts[n].set_alpha(fade_label)
 
     if show_self_loops or legend_below:
         ax.autoscale_view()
@@ -809,58 +1448,86 @@ def compare_graphs(
     # ------------------------------------------------------------------
     # Legend
     # ------------------------------------------------------------------
-    if show_legend:
-        legend_handles = [
-            mpatches.Patch(
-                facecolor=tp_color, edgecolor=tp_color, label="TP (correct)"
-            ),
-            mpatches.Patch(
-                facecolor=fp_color, edgecolor=fp_color, label="FP (spurious)"
-            ),
-            mpatches.Patch(
-                facecolor=fn_color,
-                edgecolor=fn_color,
-                linestyle="dashed",
-                alpha=0.4,
-                label="FN (missed)",
-            ),
-        ]
-        if adj_correct or (show_self_loops and self_adj_correct):
-            legend_handles.append(
-                mpatches.Patch(
-                    facecolor=adjacency_color,
-                    edgecolor=adjacency_color,
-                    label="Adjacency (correct, unoriented)",
-                )
-            )
-        placement = {"loc": legend_loc}
-        if legend_below:
-            placement = {
-                "loc": "upper center",
-                "bbox_to_anchor": (0.5, 0.0),
-                "ncol": 2,
-            }
-        legend = ax.legend(
-            handles=legend_handles,
-            **placement,
-            fontsize=legend_fontsize,
-            framealpha=legend_framealpha,
-            markerscale=legend_markerscale,
+    entries = {
+        "tp": mpatches.Patch(
+            facecolor=tp_color, edgecolor=tp_color, label="TP (correct)"
+        ),
+        "fp": mpatches.Patch(
+            facecolor=fp_color, edgecolor=fp_color, label="FP (spurious)"
+        ),
+        "fn": mpatches.Patch(
+            facecolor=fn_color,
+            edgecolor=fn_color,
+            linestyle="dashed",
+            alpha=tweak("fn_legend_alpha", 0.4),
+            label="FN (missed)",
+        ),
+    }
+    if adj_correct or (show_self_loops and self_adj_correct):
+        entries["adj"] = mpatches.Patch(
+            facecolor=adjacency_color,
+            edgecolor=adjacency_color,
+            label="Adjacency (correct, unoriented)",
         )
+    if (
+        latent_edges
+        or latent_adjacent
+        or (show_self_loops and (latent_loops or latent_adj_loops))
+    ):
+        entries["latent"] = mpatches.Patch(
+            facecolor="none",
+            edgecolor=latent_color,
+            linestyle="dashed",
+            label="Latent (unobserved, not scored)",
+        )
+    if legend_entries == "present":
+        present = _present_categories(
+            edge_info, adj_spurious, self_adj_spurious if show_self_loops else {}
+        )
+        if show_self_loops:
+            present |= _present_categories(_self_loop_info(gt, disc, covered), {}, {})
+        entries = {
+            k: h for k, h in entries.items() if k in present or k in ("adj", "latent")
+        }
+    legend_handles = list(entries.values())
+
+    if show_legend and legend_handles:
+        legend_kw = {
+            "handles": legend_handles,
+            "fontsize": legend_fontsize,
+            "framealpha": legend_framealpha,
+            "markerscale": legend_markerscale,
+        }
+        if not legend_below:
+            legend = ax.legend(loc=legend_loc, **legend_kw)
+            if legend_loc == "best":
+                # "best" only sees the nodes: the edges and labels are added
+                # as artists. Find a spot clear of them; failing that, on
+                # its own figure, go below the axes. (With fig_ax a legend
+                # below could leave the figure or cover another panel.)
+                ax.apply_aspect()
+                _place_edge_labels(label_records)
+                clear = _move_legend_clear(
+                    legend, _drawn_obstacles(ax, node_patches.values(), label_records)
+                )
+                legend_below = not clear and own_figure
+                if legend_below:
+                    legend.remove()
+                    # As with legend_loc="below": the limits cover the
+                    # curves, so none runs under the legend.
+                    if curve_extremes:
+                        ax.update_datalim(curve_extremes)
+                    ax.autoscale_view()
         if legend_below:
+            placement = {"loc": "upper center", "bbox_to_anchor": (0.5, 0.0), "ncol": 2}
+            legend = ax.legend(**placement, **legend_kw)
             # Two columns only if they fit this panel's width; else stack them.
             # get_window_extent() without a renderer works on every backend;
             # apply_aspect() first so the width is the box actually drawn.
             ax.apply_aspect()
             if legend.get_window_extent().width > ax.get_window_extent().width:
                 placement["ncol"] = 1
-                ax.legend(
-                    handles=legend_handles,
-                    **placement,
-                    fontsize=legend_fontsize,
-                    framealpha=legend_framealpha,
-                    markerscale=legend_markerscale,
-                )
+                ax.legend(**placement, **legend_kw)
         if legend_below and own_figure:
             # The legend sits outside the axes; raise the bottom margin until
             # it fits. Measure after apply_aspect(): the equal-aspect box, not
@@ -874,6 +1541,19 @@ def compare_graphs(
                 sp = fig.subplotpars
                 fig.subplots_adjust(bottom=min(sp.bottom + short, sp.top - 0.05))
 
+    if avoid_label_overlap:
+        # Last, once the limits and margins are final; the nodes and their
+        # names are obstacles a label moves off its edge to avoid.
+        avoid = list(node_patches.values()) + list(node_texts.values())
+        if ax.get_legend() is not None and not legend_below:
+            avoid.append(ax.get_legend())  # inside the axes
+        _declutter_settled(ax, label_records, avoid)
+    else:
+        # The edges were sampled before the equal-aspect box was final;
+        # put the labels back on the curves as drawn.
+        ax.apply_aspect()
+        _place_edge_labels(label_records)
+
     # ------------------------------------------------------------------
     # Return
     # ------------------------------------------------------------------
@@ -882,9 +1562,12 @@ def compare_graphs(
         "y": np.array([pos[i][1] for i in range(N)]),
     }
 
+    out = (fig, ax)
     if return_pos:
-        return fig, ax, node_pos_out
-    return fig, ax
+        out += (node_pos_out,)
+    if return_legend_handles:
+        out += (legend_handles,)
+    return out
 
 
 # Re-export from canonical location (causalts.cdnots) for backwards compatibility
@@ -903,7 +1586,7 @@ def plot_metrics_summary(
     exclude_self_loops=False,
     fig_ax=None,
     figsize=None,
-    bar_color="steelblue",
+    bar_color=None,
     title=None,
 ):
     """Bar chart of graph evaluation metrics.
@@ -931,7 +1614,7 @@ def plot_metrics_summary(
     figsize : tuple, optional
         Figure size.
     bar_color : str, optional
-        Bar fill color. Default ``'steelblue'``.
+        Bar fill color. Default: the theme's ``metrics_bar`` colour (``'steelblue'`` in the light theme).
     title : str, optional
         Plot title.
 
@@ -979,7 +1662,13 @@ def plot_metrics_summary(
         fig, ax = fig_ax
 
     y_pos = np.arange(len(metrics))
-    bars = ax.barh(y_pos, values, color=bar_color, edgecolor="white", height=0.6)
+    bars = ax.barh(
+        y_pos,
+        values,
+        color=theme_color(bar_color, "metrics_bar"),
+        edgecolor=theme_color(None, "background"),
+        height=0.6,
+    )
 
     # Annotate bars
     for i, (bar, val) in enumerate(zip(bars, values)):
@@ -1017,7 +1706,7 @@ def plot_lag_metrics(
     metrics=None,
     fig_ax=None,
     figsize=None,
-    cmap="YlGn",
+    cmap=None,
     annotate=True,
     title=None,
     undirected="bidirected",
@@ -1063,7 +1752,8 @@ def plot_lag_metrics(
         Figure size.
     cmap : str, optional
         Colormap for the cells (all styles but ``'number'`` with
-        *scale_numbers*). Default ``'YlGn'``.
+        *scale_numbers*). Default: the theme's metrics map (``'YlGn'`` in the
+        light theme).
     annotate : bool, optional
         Show values in the heatmap cells (``style='heatmap'`` only).
         Default *True*.
@@ -1100,6 +1790,7 @@ def plot_lag_metrics(
     -------
     fig, ax
     """
+    cmap = theme_color(cmap, "metrics_cmap")
     if style not in _LAG_METRIC_STYLES:
         raise ValueError(
             f"Unknown style {style!r}; use one of {', '.join(_LAG_METRIC_STYLES)}"
@@ -1212,7 +1903,10 @@ def plot_lag_metrics(
         for mi in range(len(metrics)):
             for tau in range(tau_max + 1):
                 val = data[mi, tau]
-                color = "white" if val > 0.6 else "black"
+                if _contrast_mode():
+                    color = contrast_text(im.cmap(im.norm(val)))
+                else:
+                    color = "white" if val > 0.6 else "black"
                 ax.text(
                     tau,
                     mi,
@@ -1224,7 +1918,7 @@ def plot_lag_metrics(
                     fontweight="bold",
                 )
 
-    fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+    style_colorbar(fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04))
 
     if title:
         ax.set_title(title, fontsize=13)
@@ -1238,7 +1932,7 @@ def _plot_lag_metric_glyphs(
     style,
     fig_ax=None,
     figsize=None,
-    cmap="YlGn",
+    cmap=None,
     title=None,
     annotate_numbers=False,
     scale_numbers=True,
@@ -1249,7 +1943,7 @@ def _plot_lag_metric_glyphs(
     its `_NumberSizeFitter` can size the numbers from the drawn cell.
     """
     n_rows, n_cols = data.shape
-    cmap = plt.get_cmap(cmap)
+    cmap = plt.get_cmap(theme_color(cmap, "metrics_cmap"))
     norm = Normalize(vmin=0, vmax=1)
     if fig_ax is None:
         fig, ax = plt.subplots(
@@ -1272,9 +1966,9 @@ def _plot_lag_metric_glyphs(
     ax.set_yticklabels(metrics, fontsize=11)
     ax.tick_params(length=0)
     for edge in range(n_rows + 1):
-        ax.axhline(edge - 0.5, color=_LAG_GRID_COLOR, lw=0.5, zorder=0)
+        ax.axhline(edge - 0.5, color=theme_color(None, "grid"), lw=0.5, zorder=0)
     for edge in range(n_cols + 1):
-        ax.axvline(edge - 0.5, color=_LAG_GRID_COLOR, lw=0.5, zorder=0)
+        ax.axvline(edge - 0.5, color=theme_color(None, "grid"), lw=0.5, zorder=0)
 
     number_texts = {"number": [], "overlay": []}
     patches, values = [], []
@@ -1288,11 +1982,10 @@ def _plot_lag_metric_glyphs(
                 if scale_numbers:
                     # Every value is non-negative, so sign colours would say
                     # nothing: plain black, with the size showing the value.
-                    color, weight = "black", "normal"
+                    color, weight = theme_color(None, "foreground"), "normal"
                 else:
                     rgba = cmap(norm(val))
-                    lum = 0.299 * rgba[0] + 0.587 * rgba[1] + 0.114 * rgba[2]
-                    color, weight = ("black" if lum > 0.5 else rgba), "bold"
+                    color, weight = on_background(rgba), "bold"
                 artist = ax.text(
                     tau,
                     mi,
@@ -1323,7 +2016,7 @@ def _plot_lag_metric_glyphs(
                 on_color = (
                     _on_glyph_color(cmap(norm(val)))
                     if scale_numbers and side > 0
-                    else "black"
+                    else theme_color(None, "foreground")
                 )
                 artist = ax.text(
                     tau,
@@ -1338,7 +2031,7 @@ def _plot_lag_metric_glyphs(
                 if scale_numbers:
                     # The fitter keeps on_color on the glyph and switches to
                     # black when it moves the number below a small one.
-                    artist._corrplot_sign_color = "black"
+                    artist._corrplot_sign_color = theme_color(None, "foreground")
                     artist._corrplot_on_glyph_color = on_color
                 _track_number(
                     number_texts,
@@ -1361,7 +2054,7 @@ def _plot_lag_metric_glyphs(
         # Fixed-size numbers are coloured by the colormap: keep its scale.
         mappable = plt.cm.ScalarMappable(norm=norm, cmap=cmap)
     if mappable is not None:
-        fig.colorbar(mappable, ax=ax, fraction=0.046, pad=0.04)
+        style_colorbar(fig.colorbar(mappable, ax=ax, fraction=0.046, pad=0.04))
 
     if title:
         ax.set_title(title, fontsize=13)
@@ -1387,8 +2080,8 @@ def plot_pvalue_distribution(
     fig_ax=None,
     figsize=None,
     alpha_line=None,
-    true_edge_color="green",
-    non_edge_color="grey",
+    true_edge_color=None,
+    non_edge_color=None,
     log_scale=False,
     title=None,
     undirected="bidirected",
@@ -1431,9 +2124,9 @@ def plot_pvalue_distribution(
     alpha_line : float, optional
         If given, draw a vertical line at this significance level.
     true_edge_color : str, optional
-        Histogram color for true edges / TP. Default ``'green'``.
+        Histogram color for true edges / TP. Default: the theme's ``pvalue_true`` colour (``'green'`` in the light theme).
     non_edge_color : str, optional
-        Histogram color for non-edges / FP. Default ``'grey'``.
+        Histogram color for non-edges / FP. Default: the theme's ``pvalue_nonedge`` colour (``'grey'`` in the light theme).
     log_scale : bool, optional
         Use log10 scale for x-axis. Default *False*.
     title : str, optional
@@ -1521,17 +2214,17 @@ def plot_pvalue_distribution(
         pvals_non,
         bins=bin_edges,
         alpha=0.5,
-        color=non_edge_color,
+        color=theme_color(non_edge_color, "pvalue_nonedge"),
         label=label_neg,
-        edgecolor="white",
+        edgecolor=theme_color(None, "background"),
     )
     ax.hist(
         pvals_true,
         bins=bin_edges,
         alpha=0.7,
-        color=true_edge_color,
+        color=theme_color(true_edge_color, "pvalue_true"),
         label=label_pos,
-        edgecolor="white",
+        edgecolor=theme_color(None, "background"),
     )
 
     if log_scale:
@@ -1540,7 +2233,7 @@ def plot_pvalue_distribution(
     if alpha_line is not None:
         ax.axvline(
             alpha_line,
-            color="red",
+            color=theme_color(None, "pvalue_alpha"),
             linestyle="--",
             linewidth=1.5,
             label=f"α = {alpha_line}",
