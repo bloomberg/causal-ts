@@ -62,7 +62,7 @@ print(f"P-value matrix shape: {result.pvalue_matrix.shape}")
 # %% [markdown]
 # ## Themes: light and dark
 #
-# Every plot has a light theme (the default) and a dark theme. `tp.set_theme("dark")` switches for the rest of the session; `tp.plot_theme("dark")` themes one `with` block and restores the previous theme afterwards. Colours you pass explicitly always win. Both also take overrides (`colors={...}`, `rc={...}`) or a custom theme from `tp.get_theme("dark").derive(...)`. Create the figure inside the block, as below.
+# Every plot has a light theme (the default) and a dark theme. `tp.set_theme("dark")` switches for the rest of the session; `tp.plot_theme("dark")` themes one `with` block and restores the previous theme afterwards. Colours you pass explicitly always win. Both also take overrides (`colors={...}`, `rc={...}`) or a custom theme from `tp.get_theme("dark").derive(...)`. Create the figure inside the block, as below. A custom theme is one line, e.g. `tp.plot_theme("dark", colors={"tp": "#1B9E77", "fn": "#D81B60"})`.
 
 # %%
 for name in ("light", "dark"):
@@ -79,12 +79,6 @@ for name in ("light", "dark"):
         tp.corrplot(df1, method="circle", add_coef=True, fig_ax=(fig, axes[2]),
                     colorbar=False, title=f"corrplot ({name})")
         plt.show()
-
-# A custom theme is one line: override any colour (or managed rcParam)
-with tp.plot_theme("dark", colors={"tp": "#1B9E77", "fn": "#D81B60"}):
-    tp.compare_graphs(gt1, discovered, var_names=names1, figsize=(4.5, 4),
-                      title="dark, custom TP/FN colours", legend_fontsize=7)
-    plt.show()
 
 # %% [markdown]
 # ## 2. Basic `plot_graph`
@@ -900,18 +894,16 @@ plt.show()
 # %% [markdown]
 # ### Coefficient numbers: automatic size and colour
 #
-# Coefficient numbers (`method='number'` and the `add_coef` overlay) follow `pairs_panel`'s look by default:
+# Coefficient numbers (`method='number'` and the `add_coef` overlay) follow the look of `pairs_panel` (last section) by default:
 #
 # - the font size scales with |r|, so strong correlations stand out and weak ones shrink;
 # - numbers on white are coloured by sign (blue positive, vermilion negative) in regular weight;
 # - with `add_coef=True`, numbers centred on a glyph are black (white on a dark one); on circles, squares or pies, a number that would not fit inside a small glyph goes just below it, in its sign colour;
 # - the `diag='hist'` histograms get black bar outlines.
 #
-# The default figure size for plots that show numbers is also about an inch per cell, like `pairs_panel`.
+# The default figure size for plots that show numbers is also about an inch per cell.
 
 # %%
-from causalts.plotting import pairs_panel
-
 # Six variables with strong, weak, positive and negative correlations
 rng = np.random.default_rng(1)
 n = 300
@@ -931,10 +923,6 @@ corrplot(df_num, method='number', fig_ax=(fig, axes[0]), colorbar=False,
 corrplot(df_num, method='circle', add_coef=True, fig_ax=(fig, axes[1]),
          colorbar=False, title="method='circle', add_coef=True")
 plt.tight_layout()
-plt.show()
-
-# pairs_panel on the same data, for comparison
-fig, axes, _ = pairs_panel(df_num, figsize=(7, 7))
 plt.show()
 
 # %%
