@@ -11,6 +11,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import cbook
 
+from ._theme import style_colorbar, theme_color, tweak
+
 __all__ = [
     "phase_links_from_lags",
     "phase_links_from_table",
@@ -87,7 +89,7 @@ def plot_phase_links(
     order=None,
     source_label: str = "Cause",
     target_label: str = "Effect",
-    color: str = "#2c5d8a",
+    color: str | None = None,
     ax=None,
     figsize=None,
     layout: str = "rows",
@@ -136,7 +138,8 @@ def plot_phase_links(
         to the strongest link (for example ``|corr|`` from
         :func:`phase_links_from_table`).
     cmap : str or Colormap, optional
-        Color the links by the scaled weight; default one color (``color``) with
+        Color the links by the scaled weight; default one color (``color``,
+        default the theme's line colour, dark blue in the light theme) with
         opacity rising with the weight.
     colorbar : bool
         Add a color bar (with ``cmap``).
@@ -168,6 +171,7 @@ def plot_phase_links(
     -------
     fig, ax
     """
+    color = theme_color(color, "line")
     links = np.asarray(links, dtype=float)
     period = links.shape[0]
     if links.ndim != 2 or links.shape != (period, period):
@@ -228,7 +232,8 @@ def plot_phase_links(
 
     def style(v):
         if cm is None:
-            return color, 0.15 + 0.65 * v
+            lo, hi = tweak("phase_alpha", (0.15, 0.80))
+            return color, lo + (hi - lo) * v
         return (
             cm(0.25 + 0.75 * v),
             1.0,
@@ -244,6 +249,7 @@ def plot_phase_links(
             norm=plt.Normalize(0, 1),
         )
         cb = fig.colorbar(sm, ax=ax, shrink=0.7, pad=0.02)
+        style_colorbar(cb)
         cb.set_label(
             (
                 "share of the source's weight"
@@ -288,8 +294,20 @@ def plot_phase_links(
                     zorder=2,
                 )
             )
-        ax.scatter(range(period), np.full(period, 0.9), color="#bf616a", zorder=3)
-        ax.scatter(range(period), np.zeros(period), color="#5e81ac", zorder=3)
+        ax.scatter(
+            range(period),
+            np.full(period, 0.9),
+            color="#bf616a",
+            zorder=3,
+            alpha=tweak("phase_dot_alpha"),
+        )
+        ax.scatter(
+            range(period),
+            np.zeros(period),
+            color="#5e81ac",
+            zorder=3,
+            alpha=tweak("phase_dot_alpha"),
+        )
         ticks = list(range(period))[::label_every]
         tick_kw = {} if fontsize is None else {"fontsize": fontsize}
         ax.set_xticks(ticks, [labels[order[i]] for i in ticks], **tick_kw)
@@ -406,7 +424,13 @@ def _draw_rings(
     gap = (np.sqrt(dot) / 2 + 1.5) / ppd
     circle = np.linspace(0, 2 * np.pi, 361)
     for r in (r_out, r_in):
-        ax.plot(r * np.cos(circle), r * np.sin(circle), color="0.88", lw=1, zorder=1)
+        ax.plot(
+            r * np.cos(circle),
+            r * np.sin(circle),
+            color=theme_color(None, "faint"),
+            lw=1,
+            zorder=1,
+        )
     for v, s, t in entries:
         sweep = (pos[t] - pos[s]) % period
         u = np.linspace(0, 1, 60 + int(np.ceil(240 * sweep / period)))
@@ -446,8 +470,22 @@ def _draw_rings(
         )
     idx = np.arange(period)
     a = angle(idx)
-    ax.scatter(r_out * np.cos(a), r_out * np.sin(a), s=dot, color="#bf616a", zorder=3)
-    ax.scatter(r_in * np.cos(a), r_in * np.sin(a), s=dot, color="#5e81ac", zorder=3)
+    ax.scatter(
+        r_out * np.cos(a),
+        r_out * np.sin(a),
+        s=dot,
+        color="#bf616a",
+        zorder=3,
+        alpha=tweak("phase_dot_alpha"),
+    )
+    ax.scatter(
+        r_in * np.cos(a),
+        r_in * np.sin(a),
+        s=dot,
+        color="#5e81ac",
+        zorder=3,
+        alpha=tweak("phase_dot_alpha"),
+    )
     for i in idx[::label_every]:
         ax.text(
             1.2 * np.cos(a[i]),
@@ -590,7 +628,14 @@ def plot_lag_path(
     else:
         fig = ax.figure
     shown = np.where(path >= 0, path, np.nan)
-    ax.step(x, shown, where="post", color="#2c5d8a", linewidth=1.6, label="estimated")
+    ax.step(
+        x,
+        shown,
+        where="post",
+        color=theme_color(None, "line"),
+        linewidth=1.6,
+        label="estimated",
+    )
     if true is not None:
         ax.step(
             x,
@@ -635,7 +680,8 @@ def plot_lag_probability(
         :func:`causalts.experimental.leadlag.tv_distributed_lag` or the lag columns of
         ``posterior`` from :func:`causalts.experimental.leadlag.sticky_hmm_lags`.
     lags : array-like, shape (K,)
-        Lag value of each column.
+        Lag value of each column, strictly increasing; need not be evenly
+        spaced (each heatmap row spans halfway to its neighbouring lags).
     index : array-like, optional
         x-axis values; default ``arange(T)``.
     path : array-like, shape (T,), optional
@@ -644,7 +690,8 @@ def plot_lag_probability(
         The known delay, drawn dashed; a number is a constant delay.
     band : tuple of array-like, optional
         ``(low, high)`` per time step, drawn as a shaded orange band (for example
-        ``LagProfile.plausible_lags``).
+        ``LagProfile.plausible_lags``) that covers the heatmap rows of ``low``
+        and ``high``.
     vmax : float
         Upper end of the color scale (1 for weights; the largest value for raw
         evidence).
@@ -671,30 +718,41 @@ def plot_lag_probability(
     gaps = np.diff(lags)
     if np.any(gaps <= 0):
         raise ValueError("lags must be strictly increasing")
+    # row k spans halfway to its neighbouring lags (half a step at either end)
+    end_gaps = gaps[[0, -1]] if gaps.size else np.ones(2)
+    y_edges = np.concatenate(
+        [
+            [lags[0] - end_gaps[0] / 2],
+            (lags[:-1] + lags[1:]) / 2,
+            [lags[-1] + end_gaps[1] / 2],
+        ]
+    )
     if gaps.size == 0 or np.allclose(gaps, gaps[0]):
-        step = gaps[0] if gaps.size else 1.0
         mesh = ax.imshow(
             prob.T,
             aspect="auto",
             origin="lower",
-            extent=(x_edges[0], x_edges[-1], lags[0] - step / 2, lags[-1] + step / 2),
-            cmap="Blues",
+            extent=(x_edges[0], x_edges[-1], y_edges[0], y_edges[-1]),
+            cmap=theme_color(None, "probability_cmap"),
             vmin=0.0,
             vmax=vmax,
         )
-    else:  # uneven lags: each row spans halfway to its neighbours
-        mid = (lags[:-1] + lags[1:]) / 2
-        y_edges = np.concatenate(
-            [[lags[0] - gaps[0] / 2], mid, [lags[-1] + gaps[-1] / 2]]
-        )
+    else:  # uneven lags: imshow would space the rows evenly
         mesh = ax.pcolormesh(
-            x_edges, y_edges, prob.T, cmap="Blues", vmin=0.0, vmax=vmax
+            x_edges,
+            y_edges,
+            prob.T,
+            cmap=theme_color(None, "probability_cmap"),
+            vmin=0.0,
+            vmax=vmax,
         )
     if band is not None:
         lo, hi = (np.asarray(b, dtype=float) for b in band)
-        ax.fill_between(
-            xs, lo - 0.5, hi + 0.5, step="post", color="#d08c2f", alpha=0.18, lw=0
-        )
+        # widen the band to the heatmap cells of its end lags, so it covers
+        # whole rows whatever the lag spacing (half a step between grid lags)
+        lo = lo - np.interp(lo, lags, lags - y_edges[:-1])
+        hi = hi + np.interp(hi, lags, y_edges[1:] - lags)
+        ax.fill_between(xs, lo, hi, step="post", color="#d08c2f", alpha=0.18, lw=0)
     if path is not None:
         p = np.asarray(path, dtype=float)
         ax.step(
@@ -719,7 +777,7 @@ def plot_lag_probability(
         ax.set_xticklabels([str(x[i])[:10] for i in ticks])
     ax.set_ylabel(f"lag ({unit})")
     ax.set_xlabel("time")
-    fig.colorbar(mesh, ax=ax, pad=0.01, label=label)
+    style_colorbar(fig.colorbar(mesh, ax=ax, pad=0.01, label=label))
     if title:
         ax.set_title(title)
     return fig, ax

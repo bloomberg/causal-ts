@@ -267,13 +267,17 @@ def _parse_comma_list(value, cast=str):
     return [cast(x.strip()) for x in value.split(",") if x.strip()]
 
 
-def _check_var_names(names, n_vars):
-    """Validate a ``--var-names`` list against ``n_vars`` variables."""
+def _check_var_names(names, n_vars, hint=None):
+    """Validate a ``--var-names`` list against ``n_vars`` variables.
+
+    ``hint`` is appended to the count-mismatch message.
+    """
     if not names:
         return
     if len(names) != n_vars:
         raise click.BadParameter(
-            f"got {len(names)} names for {n_vars} variables.",
+            f"got {len(names)} names for {n_vars} variables."
+            + (f" {hint}" if hint else ""),
             param_hint="--var-names",
         )
     if len(set(names)) != len(names):
@@ -388,6 +392,57 @@ def _apply_var_names(df, names):
     df.columns = names
 
 
+def _load_positions(path, var_names, n):
+    """``node_pos`` for plot_graph from a JSON ``{node: [x, y]}`` file.
+
+    Nodes are named as in *var_names*, or by index ("0", "1", ...). The
+    coordinates may use any units; they are rescaled to about -1..1.
+    """
+    try:
+        with open(path) as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise click.BadParameter(f"cannot read {path}: {exc}", param_hint="--positions")
+    if not isinstance(raw, dict):
+        raise click.BadParameter(
+            "must be a JSON object mapping nodes to [x, y].", param_hint="--positions"
+        )
+    names = [str(v) for v in var_names] if var_names else [str(i) for i in range(n)]
+    xs, ys = [], []
+    for i, name in enumerate(names):
+        xy = raw.get(name, raw.get(str(i)))
+        if xy is None:
+            raise click.BadParameter(
+                f"no position for node {name!r}.", param_hint="--positions"
+            )
+        try:
+            if not isinstance(xy, (list, tuple)) or any(
+                isinstance(v, bool) for v in xy
+            ):
+                raise TypeError(xy)
+            x, y = (float(v) for v in xy)
+            # json accepts NaN / Infinity; one would make every position NaN
+            if not (np.isfinite(x) and np.isfinite(y)):
+                raise ValueError(xy)
+        except (TypeError, ValueError):
+            raise click.BadParameter(
+                f"position of {name!r} must be [x, y] with finite numbers, "
+                f"got {xy!r}.",
+                param_hint="--positions",
+            )
+        xs.append(x)
+        ys.append(y)
+    from .plotting._core import normalize_positions_to_unit_square
+
+    # Node sizes are in layout units (positions span about -1..1); rescale,
+    # keeping the aspect, so any coordinate scale gives the same picture.
+    pos = normalize_positions_to_unit_square(dict(enumerate(zip(xs, ys))))
+    return {
+        "x": np.array([pos[i][0] for i in range(n)]),
+        "y": np.array([pos[i][1] for i in range(n)]),
+    }
+
+
 def _parse_figsize(value):
     if value is None:
         return None
@@ -483,11 +538,56 @@ def _discover_summary(graph_path):
             summary = json.load(f)
     except (OSError, ValueError):
         return None
-    graph_file = summary.get("output_files", {}).get("graph")
+    if not isinstance(summary, dict) or not isinstance(
+        summary.get("output_files"), dict
+    ):
+        return None
+    graph_file = summary["output_files"].get("graph")
     var_names = summary.get("var_names")
     if graph_file != os.path.basename(graph_path) or not isinstance(var_names, list):
         return None
     return summary
+
+
+def _plot_var_names(graph_path, n_rows, names):
+    """Node labels for ``plot``: ``--var-names`` or the names ``discover`` saved.
+
+    The ``summary.json`` next to the graph gives the observed variables and, when
+    its ``include_C`` is true and the graph has more rows than variables, the
+    number of C-node rows after them. Explicit names cover every graph row or, with
+    such C rows, just the observed variables (C labels are appended). Without
+    usable metadata the plot keeps its numeric default labels.
+    """
+    from .inspection import c_node_labels
+
+    found = _discover_summary(graph_path)
+    saved, n_c = None, 0
+    if found is not None:
+        observed = [str(v) for v in found["var_names"]]
+        extra = n_rows - len(observed)
+        if observed and len(set(observed)) == len(observed):
+            if extra == 0:
+                saved = observed
+            elif extra > 0 and found.get("include_C") is True:
+                saved, n_c = observed, extra
+    if not names:
+        if saved is None:
+            return None
+        return saved + c_node_labels(saved, n_c)
+    if n_c and len(names) == len(saved):
+        _check_var_names(names, len(names))
+        return names + c_node_labels(names, n_c)
+    hint = None
+    if len(names) < n_rows:
+        hint = (
+            "The graph may include time-index (C) nodes after the data variables; "
+            "name those rows too"
+        )
+        if n_c:
+            hint += f", or give just the {len(saved)} observed variables"
+        hint += "."
+    _check_var_names(names, n_rows, hint=hint)
+    return names
 
 
 def _log(ctx, msg):
@@ -2531,8 +2631,40 @@ def evaluate(
     default=None,
     help="Custom output filename (without extension).",
 )
+@click.option(
+    "--node-size",
+    type=click.FloatRange(min=0, min_open=True),
+    default=None,
+    help="Node diameter in layout units (positions span about -1..1). "
+    "Default: fit the longest variable name (network); 0.1 for time-series.",
+)
+@click.option(
+    "--positions",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help="JSON file mapping each node (name, or index) to [x, y], in any "
+    "units (rescaled to -1..1, keeping the aspect), e.g. "
+    '{"X": [0, 0], "Y": [1, 0.5]}. Network plots only.',
+)
+@click.option(
+    "--self-loops/--no-self-loops",
+    default=False,
+    help="Draw lagged self-links as loops on the nodes. Network plots only.",
+)
 @click.pass_context
-def plot(ctx, graph, plot_type, val_matrix, var_names, figsize, plot_format, save_name):
+def plot(
+    ctx,
+    graph,
+    plot_type,
+    val_matrix,
+    var_names,
+    figsize,
+    plot_format,
+    save_name,
+    node_size,
+    positions,
+    self_loops,
+):
     """Plot a saved causal graph."""
     from matplotlib import pyplot as plt
 
@@ -2544,7 +2676,7 @@ def plot(ctx, graph, plot_type, val_matrix, var_names, figsize, plot_format, sav
     g = np.load(graph, allow_pickle=True)
     vm = np.load(val_matrix) if val_matrix else None
 
-    _check_var_names(var_name_list, g.shape[0])
+    var_name_list = _plot_var_names(graph, g.shape[0], var_name_list)
     outdir = _make_output_dir(ctx.obj["output_dir"], "plot")
 
     _log(ctx, f"Graph shape: {g.shape}")
@@ -2559,6 +2691,18 @@ def plot(ctx, graph, plot_type, val_matrix, var_names, figsize, plot_format, sav
         kwargs["figsize"] = figsize_parsed
     if vm is not None:
         kwargs["val_matrix"] = vm
+    if node_size is not None:
+        kwargs["node_size"] = node_size
+    if plot_type != "network":
+        for flag, used in (("--positions", positions), ("--self-loops", self_loops)):
+            if used:
+                raise click.BadParameter(
+                    "applies to --type network only.", param_hint=flag
+                )
+    if positions:
+        kwargs["node_pos"] = _load_positions(positions, var_name_list, g.shape[0])
+    if self_loops:
+        kwargs["show_self_loops"] = True
 
     if plot_type == "network":
         result = plot_graph(g, **kwargs)

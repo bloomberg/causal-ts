@@ -454,6 +454,9 @@ causal-ts plot GRAPH [options]
 | `--figsize` | — | Figure size as `W,H` (e.g. `10,8`) |
 | `--plot-format` | `png` | Output format: `png`, `pdf`, or `svg` |
 | `--save-name` | — | Custom output filename (without extension) |
+| `--node-size` | fit the names / `0.1` | Node diameter in layout units (positions span about -1 to 1); by default sized to fit the longest variable name for `network`, `0.1` for `time-series` |
+| `--positions` | — | JSON file mapping each node (name, or index) to `[x, y]`, in any units (rescaled to -1..1, keeping the aspect), e.g. `{"X": [0, 0], "Y": [1, 0.5]}`; `network` only |
+| `--self-loops` / `--no-self-loops` | off | Draw lagged self-links as loops on the nodes; `network` only |
 
 ## `install-skill`
 

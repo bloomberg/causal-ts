@@ -48,7 +48,8 @@ from causalts.ci_tests import RCOTGPU
 
 # ex1_nl has nonlinear dependencies (x^2 terms) — use RCOTGPU which
 # handles nonlinearity well and is fast (Random Fourier Features).
-ci_test = RCOTGPU(df1.values, num_f=100, num_f2=10)
+# seed fixes the random features, so the discovered graph is reproducible.
+ci_test = RCOTGPU(df1.values, num_f=100, num_f2=10, seed=42)
 result = run_cdnots_plus(
     df1, ci_test, num_lags=data1["max_lag"],
     alpha=0.05, include_C=False, verbose=0,
@@ -57,6 +58,27 @@ result = run_cdnots_plus(
 discovered = result.cg_tig
 print(f"Discovered graph shape: {discovered.shape}")
 print(f"P-value matrix shape: {result.pvalue_matrix.shape}")
+
+# %% [markdown]
+# ## Themes: light and dark
+#
+# Every plot has a light theme (the default) and a dark theme. `tp.set_theme("dark")` switches for the rest of the session; `tp.plot_theme("dark")` themes one `with` block and restores the previous theme afterwards. Colours you pass explicitly always win. Both also take overrides (`colors={...}`, `rc={...}`) or a custom theme from `tp.get_theme("dark").derive(...)`. Create the figure inside the block, as below. A custom theme is one line, e.g. `tp.plot_theme("dark", colors={"tp": "#1B9E77", "fn": "#D81B60"})`.
+
+# %%
+for name in ("light", "dark"):
+    with tp.plot_theme(name):
+        fig, axes = plt.subplots(1, 3, figsize=(13, 4))
+        tp.plot_graph(
+            gt1, var_names=names1, fig_ax=(fig, axes[0]),
+            show_colorbar=False, title=f"plot_graph ({name})",
+        )
+        tp.compare_graphs(
+            gt1, discovered, var_names=names1, fig_ax=(fig, axes[1]),
+            title=f"compare_graphs ({name})", legend_fontsize=7,
+        )
+        tp.corrplot(df1, method="circle", add_coef=True, fig_ax=(fig, axes[2]),
+                    colorbar=False, title=f"corrplot ({name})")
+        plt.show()
 
 # %% [markdown]
 # ## 2. Basic `plot_graph`
@@ -177,20 +199,34 @@ tp.plot_time_series_graph(
 plt.show()
 
 # %%
-# order='auto' uses barycenter heuristic to reduce edge crossings
-fig, axes = plt.subplots(1, 2, figsize=(16, 4))
-tp.plot_time_series_graph(
-    gt1, var_names=names1,
-    arrow_linewidth=3, node_size=0.06,
-    fig_ax=(fig, axes[0]),
-)
-axes[0].set_title("Original order")
-tp.plot_time_series_graph(
-    gt1, var_names=names1,
-    arrow_linewidth=3, node_size=0.06,
-    order="auto", fig_ax=(fig, axes[1]),
-)
-axes[1].set_title("order='auto' (barycenter)")
+# order='auto' (the default) sorts the rows with the barycenter heuristic to
+# cut edge crossings. Shuffle the 11 variables of ex3 to see it at work;
+# pass order=list(range(N)) to keep the given order.
+from causalts.plotting._core import _barycenter_order
+
+perm = np.random.default_rng(2).permutation(len(names3))
+gt_shuf = gt3[np.ix_(perm, perm, range(gt3.shape[2]))]
+names_shuf = [names3[k] for k in perm]
+
+
+def crossings(g, order):
+    # pairs of same-lag edges whose rows cross
+    row = {v: r for r, v in enumerate(order)}
+    e = [(row[i], row[j], t) for i, j, t in zip(*np.nonzero(g)) if t > 0 and i != j]
+    return sum(t1 == t2 and (i1 - i2) * (j1 - j2) < 0
+               for k, (i1, j1, t1) in enumerate(e) for i2, j2, t2 in e[k + 1:])
+
+
+given, auto = list(range(len(names3))), _barycenter_order(gt_shuf)
+print("auto order:", [names_shuf[k] for k in auto])
+print(f"crossings: {crossings(gt_shuf, given)} given -> {crossings(gt_shuf, auto)} auto")
+
+fig, axes = plt.subplots(1, 2, figsize=(14, 6))
+for ax, order, title in [(axes[0], given, "Given (shuffled) order"),
+                         (axes[1], "auto", "order='auto' (barycenter)")]:
+    tp.plot_time_series_graph(gt_shuf, var_names=names_shuf, order=order,
+                              arrow_linewidth=2, node_size=0.05, fig_ax=(fig, ax))
+    ax.set_title(title)
 plt.tight_layout()
 plt.show()
 
@@ -398,6 +434,103 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
+# ### Readable labels, label modes, highlighting and latent nodes
+#
+# The next cells use a small synthetic 8-variable graph with crowded, multi-lag edges, and a hidden-confounder example. `plot_graph` draws lag labels as bold black text on a white halo above the edges, the same style as `compare_graphs` (`link_label_style="outline"` gives the old white-on-black look). By default it sizes the nodes to fit the longest name; `node_size=0.2` gives the old fixed size.
+
+# %%
+names8 = ["Temp", "Demand", "Price", "Supply", "Inventory", "Rate", "FX", "C"]
+gt8 = np.zeros((8, 8, 4), dtype=int)
+for i, j, t in [(0, 1, 1), (0, 1, 2), (1, 2, 1), (2, 3, 1), (3, 4, 2), (4, 2, 1),
+                (5, 6, 1), (6, 2, 3), (7, 0, 1), (7, 5, 1), (1, 4, 0), (5, 2, 2),
+                (2, 6, 1), (3, 1, 3)]:
+    gt8[i, j, t] = 1
+disc8 = gt8.copy()
+disc8[0, 1, 2], disc8[0, 1, 3] = 0, 1   # Temp -> Demand: lag 2 missed, lag 3 spurious
+disc8[6, 2, 3], disc8[6, 2, 1] = 0, 1   # FX -> Price: wrong lag
+disc8[3, 4, 2], disc8[3, 4, 1] = 0, 1   # Supply -> Inventory: wrong lag
+disc8[4, 5, 1] = disc8[7, 6, 2] = 1      # spurious edges
+
+fig, axes = plt.subplots(1, 2, figsize=(10, 5))
+_, _, pos8 = tp.plot_graph(gt8, var_names=names8, node_layout="auto", fig_ax=(fig, axes[0]), return_pos=True)
+axes[0].set_title("default: halo labels, nodes fit the names")
+tp.plot_graph(gt8, var_names=names8, node_pos=pos8, fig_ax=(fig, axes[1]),
+              link_label_style="outline", node_size=0.2)
+axes[1].set_title('link_label_style="outline", node_size=0.2')
+plt.show()
+
+
+# %% [markdown]
+# `compare_graphs` label options: `link_labels="errors"` labels only FP/FN edges, `link_labels="none"` hides labels, and a callable formats each label from a dict with the edge's default `label` and its lags (`tp_lags`, `fp_lags`, `fn_lags`, `true_lags`, ...). `split_mixed_labels=True` draws `1✓,3✗` as two labels, and `avoid_label_overlap=True` moves labels that would overlap another label or a node, first along their edge, then sideways. Labels from a callable are drawn at normal weight. The third panel's `hide_lag0` keeps the default labels but drops lag 0, so contemporaneous edges show no lag.
+
+# %%
+def hide_lag0(e):  # the default label without its lag-0 part
+    parts = [p for p in e["label"].split(",") if p.rstrip("✓✗") != "0"]
+    return ",".join(parts) or None  # None: a lag-0-only edge gets no label
+
+fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+tp.compare_graphs(gt8, disc8, var_names=names8, node_pos=pos8, fig_ax=(fig, axes[0]),
+                  split_mixed_labels=True, avoid_label_overlap=True, show_legend=False,
+                  title="split_mixed_labels + avoid_label_overlap")
+tp.compare_graphs(gt8, disc8, var_names=names8, node_pos=pos8, fig_ax=(fig, axes[1]),
+                  link_labels="errors", avoid_label_overlap=True, show_legend=False,
+                  title='link_labels="errors"')
+tp.compare_graphs(gt8, disc8, var_names=names8, node_pos=pos8, fig_ax=(fig, axes[2]),
+                  link_labels=hide_lag0, avoid_label_overlap=True, show_legend=False,
+                  title="link_labels=hide_lag0 (no lag 0)")
+plt.show()
+
+# %% [markdown]
+# `legend_entries="present"` lists only the categories drawn in a panel; with `return_legend_handles=True` side-by-side panels can share one figure legend. `node_color` also takes a dict (or a list) for per-node colours, here to mark the time node C.
+
+# %%
+fig, axes = plt.subplots(1, 2, figsize=(10, 5.5))
+handles = []
+for ax, graph, title in zip(axes, (gt8, disc8), ("truth vs truth", "truth vs discovered")):
+    *_, h = tp.compare_graphs(gt8, graph, var_names=names8, node_pos=pos8, fig_ax=(fig, ax),
+                              show_legend=False, legend_entries="present",
+                              return_legend_handles=True, node_color={"C": "gold"}, title=title)
+    handles += h
+fig.legend(handles=list({h.get_label(): h for h in handles}.values()), loc="lower center", ncol=3)
+plt.show()
+
+# %% [markdown]
+# Highlight and fade: `highlight_nodes`, `highlight_edges` (`(i, j)` or `(i, j, lag)`) and `highlight_incident=True` keep the chosen elements in full and fade the rest (`fade_alpha`, optional `fade_color`). In `plot_graph`, `target_node` with `highlight_incident=True` fades everything not linked to the target and keeps the target colours.
+
+# %%
+fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+tp.plot_graph(gt8, var_names=names8, node_pos=pos8, fig_ax=(fig, axes[0]),
+              target_node="Price", highlight_incident=True)
+axes[0].set_title('target_node="Price", highlight_incident=True')
+tp.plot_graph(gt8, var_names=names8, node_pos=pos8, fig_ax=(fig, axes[1]),
+              highlight_edges=[("C", "Temp"), ("Temp", "Demand", 2), ("Demand", "Price")],
+              fade_color="lightgrey", fade_alpha=1.0)
+axes[1].set_title("highlight_edges, fade_color")
+tp.compare_graphs(gt8, disc8, var_names=names8, node_pos=pos8, fig_ax=(fig, axes[2]),
+                  highlight_nodes=["FX"], highlight_incident=True, show_legend=False,
+                  title='compare_graphs: highlight_nodes=["FX"]')
+plt.show()
+
+# %% [markdown]
+# Latent nodes: a hidden variable is an extra row and column of the graph, named in `var_names` and listed in `latent_nodes`. It is drawn with a dashed outline and its links as dashed lines; `compare_graphs` does not score those links, and accepts a discovered graph without the latent rows when they come last. Here a hidden factor H drives X and Y, and discovery reports a spurious X → Y instead.
+
+# %%
+truth_h = np.zeros((3, 3, 2), dtype=int)
+truth_h[2, 0, 1] = truth_h[2, 1, 1] = 1      # H(t-1) -> X(t), H(t-1) -> Y(t)
+found_h = np.zeros((2, 2, 2), dtype=int)
+found_h[0, 1, 1] = 1                         # X(t-1) -> Y(t), no H
+pos_h = {"x": [-1, 1, 0], "y": [-0.5, -0.5, 0.7]}
+
+fig, axes = plt.subplots(1, 2, figsize=(9, 4.5))
+tp.plot_graph(truth_h, var_names=["X", "Y", "H"], node_pos=pos_h,
+              latent_nodes=["H"], fig_ax=(fig, axes[0]))
+axes[0].set_title("plot_graph(latent_nodes=['H'])")
+tp.compare_graphs(truth_h, found_h, var_names=["X", "Y", "H"], node_pos=pos_h,
+                  latent_nodes=["H"], legend_entries="present", legend_loc="below",
+                  fig_ax=(fig, axes[1]), title="compare_graphs(latent_nodes=['H'])")
+plt.show()
+
+# %% [markdown]
 # ## 8. `plot_metrics_summary` — Evaluation Bar Chart
 #
 # Horizontal bar chart of Precision, Recall, F1, and SHD. Supports `level='lag'` (default) and `level='pair'`.
@@ -414,15 +547,18 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ## 9. `plot_lag_metrics` — Per-Lag Heatmap
+# ## 9. `plot_lag_metrics` — Per-Lag Metrics
 #
-# Heatmap of precision / recall / F1 broken down by lag.
+# Precision / recall / F1 broken down by lag. `style=` picks how each cell shows its value: `'heatmap'` (the default), or `corrplot`-style cells. With `'circle'` and `'square'`, the glyph's *area* is proportional to the value on the same fixed [0, 1] colour scale, so a value of 1 fills 90% of the cell and 0 draws nothing. With `'number'`, the font size grows with the value and stays inside the cell. `annotate_numbers=True` writes the value on each circle or square, and `scale_numbers=False` switches back to fixed font sizes.
 
 # %%
-tp.plot_lag_metrics(
-    gt1, discovered,
-    title="Per-Lag Breakdown", figsize=(4,3),
-)
+fig, axes = plt.subplots(1, 4, figsize=(16, 3.2))
+for ax, style in zip(axes, ["heatmap", "circle", "square", "number"]):
+    tp.plot_lag_metrics(
+        gt1, discovered, fig_ax=(fig, ax), style=style,
+        annotate_numbers=style in ("circle", "square"),
+        title=f"style={style!r}",
+    )
 plt.tight_layout()
 plt.show()
 
@@ -754,6 +890,55 @@ fig.suptitle('All 7 Glyph Methods', fontsize=14, y=1.02)
 plt.tight_layout()
 plt.show()
 
+
+# %% [markdown]
+# ### Coefficient numbers: automatic size and colour
+#
+# Coefficient numbers (`method='number'` and the `add_coef` overlay) follow the look of `pairs_panel` (last section) by default:
+#
+# - the font size scales with |r|, so strong correlations stand out and weak ones shrink;
+# - numbers on white are coloured by sign (blue positive, vermilion negative) in regular weight;
+# - with `add_coef=True`, numbers centred on a glyph are black (white on a dark one); on circles, squares or pies, a number that would not fit inside a small glyph goes just below it, in its sign colour;
+# - the `diag='hist'` histograms get black bar outlines.
+#
+# The default figure size for plots that show numbers is also about an inch per cell.
+
+# %%
+# Six variables with strong, weak, positive and negative correlations
+rng = np.random.default_rng(1)
+n = 300
+z = rng.standard_normal((n, 2))
+df_num = pd.DataFrame({
+    "X1": z[:, 0] + 0.3 * rng.standard_normal(n),
+    "X2": 0.8 * z[:, 0] + 0.6 * rng.standard_normal(n),
+    "X3": -0.7 * z[:, 0] + 0.8 * rng.standard_normal(n),
+    "X4": z[:, 1] + 0.5 * rng.standard_normal(n),
+    "X5": -0.4 * z[:, 1] + rng.standard_normal(n),
+    "X6": 0.15 * z[:, 0] + rng.standard_normal(n),
+})
+
+fig, axes = plt.subplots(1, 2, figsize=(14, 6.5))
+corrplot(df_num, method='number', fig_ax=(fig, axes[0]), colorbar=False,
+         title="method='number'")
+corrplot(df_num, method='circle', add_coef=True, fig_ax=(fig, axes[1]),
+         colorbar=False, title="method='circle', add_coef=True")
+plt.tight_layout()
+plt.show()
+
+# %%
+fig, axes = plt.subplots(1, 3, figsize=(18, 6))
+# Old look: fixed 10 pt / 8 pt bold numbers, black overlays, no histogram outlines
+corrplot(df_num, method='number', scale_numbers=False, fig_ax=(fig, axes[0]),
+         colorbar=False, title='scale_numbers=False')
+corrplot(df_num, method='circle', add_coef=True, scale_numbers=False,
+         fig_ax=(fig, axes[1]), colorbar=False,
+         title='add_coef=True, scale_numbers=False')
+# Keep the scaled sizes but fix the overlay colour
+corrplot(df_num, method='circle', add_coef=True, add_coef_col='black',
+         fig_ax=(fig, axes[2]), colorbar=False,
+         title="add_coef=True, add_coef_col='black'")
+plt.tight_layout()
+plt.show()
 
 # %% [markdown]
 # ### Upper / Lower Triangle Split

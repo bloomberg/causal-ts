@@ -760,3 +760,135 @@ def test_corr_table_pvalues_frame_aligned_by_label():
     frame = corr_table(df, pvalues=pv).to_frame()
     assert frame.loc["2. v", 1].endswith("***")
     assert not frame.loc["3. w", 1].endswith("*")
+
+
+# --------------------------------------------------------------------------
+# corrplot: tl_pos / cl_pos / type validation, diagonal labels, tl_offset
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "kwargs, match",
+    [
+        ({"tl_pos": "typo"}, "Unknown tl_pos"),
+        ({"cl_pos": "right"}, "Unknown cl_pos"),
+        ({"type": "top"}, "Unknown type"),
+        ({"tl_pos": "ld"}, "type='upper' or type='lower'"),
+        ({"tl_pos": "d", "upper": "circle", "lower": "number"}, "no upper/lower"),
+        ({"tl_pos": "ld", "type": "upper"}, "tl_pos='ld' needs type='lower'"),
+    ],
+)
+def test_corrplot_rejects_invalid_label_and_layout_options(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        _plot(**kwargs)
+
+
+def test_corrplot_rejects_unknown_keyword():
+    with pytest.raises(TypeError, match="cmpa"):
+        _plot(cmpa="viridis")
+
+
+def _diag_texts(ax):
+    return [t for t in ax.texts if t.get_text() in LABELS]
+
+
+@pytest.mark.parametrize("type_", ["lower", "upper"])
+def test_corrplot_diagonal_labels(type_):
+    _, ax, _ = _plot(type=type_, tl_pos="d")
+    assert list(ax.get_xticks()) == [] and list(ax.get_yticks()) == []
+    texts = _diag_texts(ax)
+    assert [t.get_text() for t in texts] == LABELS
+    for i, t in enumerate(texts):
+        # beside diagonal cell i, on the empty side of the triangle: above it
+        # for a lower triangle, left of it for an upper one
+        assert t.xy == ((i, i - 0.5) if type_ == "lower" else (i - 0.5, i))
+
+
+def test_corrplot_left_and_diagonal_labels():
+    # 'ld' is lower-triangle only (an upper one would repeat the left labels)
+    _, ax, _ = _plot(type="lower", tl_pos="ld")
+    assert _tick_texts(ax.get_yticklabels()) == LABELS
+    assert list(ax.get_xticks()) == []
+    assert [t.get_text() for t in _diag_texts(ax)] == LABELS
+
+
+@pytest.mark.parametrize("tl_pos", ["lt", "lb", "td", "l", "ld", "d"])
+def test_corrplot_every_documented_tl_pos_draws_labels(tl_pos):
+    _, ax, _ = _plot(type="lower", tl_pos=tl_pos)
+    drawn = (
+        _tick_texts(ax.get_xticklabels())
+        + _tick_texts(ax.get_yticklabels())
+        + [t.get_text() for t in _diag_texts(ax)]
+    )
+    assert set(LABELS) <= set(drawn)
+
+
+def test_corrplot_tl_offset_sets_label_gap():
+    _, ax, _ = _plot()  # default 0.4 keeps the former 4 pt gap
+    assert ax.yaxis.get_major_ticks()[0].get_pad() == pytest.approx(4)
+    assert ax.xaxis.get_major_ticks()[0].get_pad() == pytest.approx(4)
+    _, ax, _ = _plot(tl_offset=1.5)
+    assert ax.yaxis.get_major_ticks()[0].get_pad() == pytest.approx(15)
+    assert ax.xaxis.get_major_ticks()[0].get_pad() == pytest.approx(15)
+    _, ax, _ = _plot(type="lower", tl_pos="d", tl_offset=1.5)
+    assert _diag_texts(ax)[0].xyann == pytest.approx((0, 15))
+    _, ax, _ = _plot(type="upper", tl_pos="d", tl_offset=1.5)
+    assert _diag_texts(ax)[0].xyann == pytest.approx((-15, 0))
+
+
+LONG_NAMES = ["temperature_2m", "wind_speed_10m", "pressure_msl", "cloud_cover_total"]
+
+
+def _long_name_corr():
+    data = np.random.default_rng(0).normal(size=(50, len(LONG_NAMES)))
+    return pd.DataFrame(data, columns=LONG_NAMES).corr()
+
+
+def _diag_label_overlaps(fig, ax):
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    others = [ax.title.get_window_extent(renderer)] + [
+        a.get_window_extent(renderer) for a in fig.axes if a is not ax
+    ]
+    return [
+        t.get_text()
+        for t in ax.texts
+        if t.get_text() in LONG_NAMES
+        and any(t.get_window_extent(renderer).overlaps(o) for o in others)
+    ]
+
+
+@pytest.mark.parametrize("tl_pos", ["ld", "d"])
+def test_corrplot_lower_diagonal_labels_clear_colorbar_and_title(tl_pos):
+    # lower-triangle diagonal labels rise to the right: the auto colour bar
+    # goes below, and the title is lifted above the labels
+    fig, ax, _ = corrplot(
+        _long_name_corr(), type="lower", tl_pos=tl_pos, diag="blank", title="Title"
+    )
+    cbar = fig.axes[1].get_position()
+    assert cbar.width > cbar.height  # horizontal, i.e. cl_pos='b'
+    assert _diag_label_overlaps(fig, ax) == []
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 5))
+    for a in axes:
+        corrplot(
+            _long_name_corr(),
+            type="lower",
+            tl_pos=tl_pos,
+            title="Panel",
+            diag="blank",
+            fig_ax=(fig, a),
+        )
+    fig.tight_layout()
+    assert _diag_label_overlaps(fig, axes[0]) == []
+    plt.close("all")
+
+
+def test_corrplot_diagonal_labels_respect_explicit_cl_pos():
+    fig, _, _ = corrplot(_long_name_corr(), type="lower", tl_pos="d", cl_pos="r")
+    cbar = fig.axes[1].get_position()
+    assert cbar.height > cbar.width
+    fig, _, _ = corrplot(_long_name_corr(), type="upper", tl_pos="d")
+    cbar = fig.axes[1].get_position()
+    assert cbar.height > cbar.width  # upper-triangle labels sit on the left
+    plt.close("all")

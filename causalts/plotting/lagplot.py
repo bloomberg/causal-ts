@@ -20,6 +20,7 @@ from ._lag_adjust import (
     parent_adjusted_scores,
     smallest_outer_train,
 )
+from ._theme import theme_color, tweak
 
 _METHODS = ("dcor", "dcor_biased", "pearson", "partial_dcor", "lasso")
 # compute_lag_pvalues tests dependence with distance correlation: the t-test
@@ -261,14 +262,28 @@ def _draw_truth(
             k - 0.35,
             k + 0.35,
             color=miss_c if missed[i, j, k] else true_c,
-            alpha=0.18,
+            alpha=tweak("lag_shade_alpha", 0.18),
             lw=0,
             zorder=0,
         )
+        if tweak("lag_shade_edge"):  # a full-opacity rim (dark theme)
+            matrix.axes_dict[(i, j)].axvspan(
+                k - 0.35,
+                k + 0.35,
+                fill=False,
+                edgecolor=miss_c if missed[i, j, k] else true_c,
+                lw=tweak("lag_shade_edge"),
+                zorder=0,
+            )
     # Crosses only where the point is drawn; counts include hidden ones.
     for i, j, k in zip(*np.nonzero(false & np.isfinite(shown))):
         matrix.axes_dict[(i, j)].plot(
-            k, shown[i, j, k], marker="x", color="black", markersize=6, zorder=5
+            k,
+            shown[i, j, k],
+            marker="x",
+            color=theme_color(None, "foreground"),
+            markersize=6,
+            zorder=5,
         )
     n_found = int((G & cross).sum() - missed.sum())
     entries = [
@@ -280,7 +295,13 @@ def _draw_truth(
         matrix.labels.append((label, c, "s", 8, 0.35))
     if sig is not None:
         matrix.labels.append(
-            (f"false positive ({int(false.sum())})", "black", "x", 6, 1)
+            (
+                f"false positive ({int(false.sum())})",
+                theme_color(None, "foreground"),
+                "x",
+                6,
+                1,
+            )
         )
 
 
@@ -310,16 +331,16 @@ def plot_lag_dependence(
     x_base=1,
     y_base=None,
     show_gridlines=True,
-    color="black",
-    sig_color="#D55E00",
-    self_color="#999999",
+    color=None,
+    sig_color=None,
+    self_color=None,
     fig_name=None,
     adjust=None,
     wrap_labels=None,
     true_graph=None,
     min_score=None,
-    true_color="#0072B2",
-    missed_color="#CC3311",
+    true_color=None,
+    missed_color=None,
 ):
     """Plot the lag dependence of every variable pair as a grid of lag functions.
 
@@ -393,17 +414,23 @@ def plot_lag_dependence(
     y_base : float, optional
         Y-tick spacing; chosen automatically by default.
     show_gridlines : bool, default True
-    color : str, default "black"
-        Marker colour for the scores.
-    sig_color : str, default "#D55E00"
-        Marker colour for significant lags (when ``alpha`` is set).
-    self_color : str, default "#999999"
+    color : str, optional
+        Marker colour for the scores. Default: the theme's foreground (black
+        in the light theme).
+    sig_color : str, optional
+        Marker colour for significant lags (when ``alpha`` is set). Default:
+        the theme's ``lag_sig`` colour (``"#D55E00"`` in the light theme).
+    self_color : str, optional
         Marker colour for the diagonal (a variable's own lags) when ``alpha``
         is set; the tests cover cross pairs only, so these are not tested.
+        Default: the theme's ``lag_self`` colour (``"#999999"`` in the light
+        theme).
     fig_name : str, optional
         If given, save the figure to this path.
-    true_color, missed_color : str
-        Shading of true lags, and of true lags without a marker.
+    true_color, missed_color : str, optional
+        Shading of true lags, and of true lags without a marker. Default: the
+        theme's ``lag_true`` / ``lag_missed`` colours (``"#0072B2"`` /
+        ``"#CC3311"`` in the light theme).
     min_score : float, optional
         With ``alpha``, mark only lags whose score is also at least this
         value: a practical-relevance filter on top of significance (at large
@@ -435,6 +462,11 @@ def plot_lag_dependence(
     -------
     matplotlib.figure.Figure
     """
+    color = theme_color(color, "foreground")
+    sig_color = theme_color(sig_color, "lag_sig")
+    self_color = theme_color(self_color, "lag_self")
+    true_color = theme_color(true_color, "lag_true")
+    missed_color = theme_color(missed_color, "lag_missed")
     _check_args(method, max_lag, adjust, include_lag0)
     if alpha is None and min_score is not None:
         raise ValueError("min_score filters significance markers; set alpha too.")
@@ -608,6 +640,7 @@ def plot_lag_dependence(
         matrix.add_lagfuncs(
             val_matrix=np.where(sig & ~self_pair, shown, np.nan),
             color=sig_color,
+            markersize=tweak("lag_sig_markersize", 5),
             label=f"significant, p < {alpha:g}"
             + ("" if min_score is None else f", score >= {min_score:g}"),
         )

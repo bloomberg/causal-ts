@@ -304,6 +304,255 @@ def test_plot_rejects_a_bad_figsize(tmp_path, files):
     assert "figsize must be two numbers" in res.output
 
 
+def _spy_plot_graph(monkeypatch):
+    """Record plot_graph's kwargs while still drawing the figure."""
+    import causalts.plotting._core as core
+
+    calls = []
+    real = core.plot_graph
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(core, "plot_graph", spy)
+    return calls
+
+
+def test_plot_node_size_positions_and_self_loops_reach_plot_graph(
+    tmp_path, files, monkeypatch
+):
+    calls = _spy_plot_graph(monkeypatch)
+    pos = tmp_path / "pos.json"
+    pos.write_text(json.dumps({"A": [0, 0], "B": [1, 0.5], "2": [2, 0]}))
+    res = _invoke(
+        tmp_path,
+        [
+            "plot",
+            files["graph"],
+            "--var-names",
+            "A,B,C",
+            "--node-size",
+            "0.3",
+            "--positions",
+            str(pos),
+            "--self-loops",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    (kw,) = calls
+    assert kw["node_size"] == 0.3
+    assert kw["show_self_loops"] is True
+    # Rescaled to -1..1 with the aspect kept.
+    np.testing.assert_allclose(kw["node_pos"]["x"], [-1, 0, 1])
+    np.testing.assert_allclose(kw["node_pos"]["y"], [-0.25, 0.25, -0.25])
+
+
+def test_plot_positions_in_any_units_give_the_same_layout(tmp_path, files, monkeypatch):
+    calls = _spy_plot_graph(monkeypatch)
+    for scale, name in ((1, "a.json"), (250, "b.json")):
+        pos = tmp_path / name
+        pos.write_text(
+            json.dumps(
+                {
+                    k: [scale * x, scale * y]
+                    for k, (x, y) in {"0": (0, 0), "1": (1, 0.5), "2": (2, 0)}.items()
+                }
+            )
+        )
+        res = _invoke(tmp_path, ["plot", files["graph"], "--positions", str(pos)])
+        assert res.exit_code == 0, res.output
+    a, b = (c["node_pos"] for c in calls)
+    np.testing.assert_allclose(a["x"], b["x"])
+    np.testing.assert_allclose(a["y"], b["y"])
+
+
+def test_plot_defaults_leave_node_size_and_loops_to_plot_graph(
+    tmp_path, files, monkeypatch
+):
+    calls = _spy_plot_graph(monkeypatch)
+    res = _invoke(tmp_path, ["plot", files["graph"], "--no-self-loops"])
+    assert res.exit_code == 0, res.output
+    (kw,) = calls
+    assert not {"node_size", "node_pos", "show_self_loops"} & set(kw)
+
+
+@pytest.mark.parametrize(
+    "content, message",
+    [
+        ({"0": [0, 0], "1": [1, 1]}, "no position for node '2'"),
+        ({"0": [0, 0], "1": [1, 1], "2": "far"}, "must be [x, y]"),
+        ({"0": [0, 0], "1": [1, 1], "2": "12"}, "must be [x, y]"),
+        ({"0": [0, 0], "1": [1, 1], "2": {"x": 1, "y": 2}}, "must be [x, y]"),
+        ({"0": [0, 0], "1": [1, 1], "2": [float("nan"), 0]}, "finite numbers"),
+        ({"0": [0, 0], "1": [1, 1], "2": [0, float("inf")]}, "finite numbers"),
+        ({"0": [0, 0], "1": [1, 1], "2": [True, 0]}, "must be [x, y]"),
+        ([[0, 0]], "JSON object"),
+    ],
+)
+def test_plot_rejects_bad_positions(tmp_path, files, content, message):
+    pos = tmp_path / "pos.json"
+    pos.write_text(json.dumps(content))
+    res = _invoke(tmp_path, ["plot", files["graph"], "--positions", str(pos)])
+    assert res.exit_code != 0
+    assert message in res.output
+
+
+def test_plot_node_size_help_names_both_defaults(tmp_path):
+    res = _invoke(tmp_path, ["plot", "--help"])
+    assert res.exit_code == 0
+    text = " ".join(res.output.split())
+    assert "(network); 0.1 for time-series" in text
+
+
+def test_plot_network_only_flags_reject_time_series(tmp_path, files):
+    res = _invoke(
+        tmp_path, ["plot", files["graph"], "--type", "time-series", "--self-loops"]
+    )
+    assert res.exit_code != 0
+    assert "network only" in res.output
+    res = _invoke(
+        tmp_path,
+        ["plot", files["graph"], "--type", "time-series", "--node-size", "0.05"],
+    )
+    assert res.exit_code == 0, res.output
+
+
+@pytest.fixture
+def plotted_labels(monkeypatch):
+    """Record the ``var_names`` ``plot`` hands to ``plot_graph``."""
+    from matplotlib import pyplot as plt
+
+    from causalts.plotting import _core
+
+    seen = {}
+
+    def fake_plot_graph(graph, **kwargs):
+        seen["var_names"] = kwargs.get("var_names")
+        return plt.figure()
+
+    monkeypatch.setattr(_core, "plot_graph", fake_plot_graph)
+    return seen
+
+
+@pytest.fixture(scope="module")
+def discovered_graph(tmp_path_factory, files):
+    """A ``discover`` run with its default C node on the 3-column chain."""
+    out = tmp_path_factory.mktemp("discovered")
+    res = _invoke(
+        out,
+        ["-q", "discover", files["csv"], "--max-lag", "1", "--no-plot"],
+    )
+    assert res.exit_code == 0, res.output
+    graph = _outdir(out, "discover") / "estimated_graph.npy"
+    assert np.load(graph).shape[0] == 4
+    return str(graph)
+
+
+@pytest.mark.parametrize("names", [[], ["--var-names", "X0,X1,X2"]])
+def test_plot_labels_a_discovered_graph_with_the_saved_names(
+    tmp_path, discovered_graph, plotted_labels, names
+):
+    res = _invoke(tmp_path, ["plot", discovered_graph, *names])
+    assert res.exit_code == 0, res.output
+    assert plotted_labels["var_names"] == ["X0", "X1", "X2", "C"]
+
+
+def test_plot_rejects_a_wrong_name_count_with_a_c_node_hint(
+    tmp_path, discovered_graph, plotted_labels
+):
+    res = _invoke(tmp_path, ["plot", discovered_graph, "--var-names", "a,b"])
+    assert res.exit_code == 2
+    assert "got 2 names for 4 variables" in res.output
+    assert "time-index (C) nodes" in res.output
+    assert "just the 3 observed variables" in res.output
+    assert "var_names" not in plotted_labels
+
+
+def _saved_run(tmp_path, n_rows, summary):
+    """A graph with ``n_rows`` rows and, unless None, a summary.json beside it."""
+    run = tmp_path / "run"
+    run.mkdir()
+    np.save(run / "estimated_graph.npy", np.zeros((n_rows, n_rows, 2), dtype=int))
+    if summary is not None:
+        text = summary if isinstance(summary, str) else json.dumps(summary)
+        (run / "summary.json").write_text(text)
+    return str(run / "estimated_graph.npy")
+
+
+def _summary(var_names=("X0", "X1", "X2"), include_c=True, graph="estimated_graph.npy"):
+    return {
+        "var_names": list(var_names),
+        "include_C": include_c,
+        "output_files": {"graph": graph},
+    }
+
+
+@pytest.mark.parametrize(
+    "n_rows, summary, names, expected",
+    [
+        # One name per graph row is always accepted.
+        (4, None, "a,b,c,d", ["a", "b", "c", "d"]),
+        (4, _summary(), "a,b,c,d", ["a", "b", "c", "d"]),
+        # Several C nodes follow the observed names.
+        (5, _summary(), None, ["X0", "X1", "X2", "C1", "C2"]),
+        (5, _summary(), "a,b,c", ["a", "b", "c", "C1", "C2"]),
+        # A summary without C rows (e.g. GRACE, which records include_C but
+        # saves the observed variables only) labels them directly.
+        (3, _summary(), None, ["X0", "X1", "X2"]),
+        (3, _summary(include_c=False), None, ["X0", "X1", "X2"]),
+        # No usable metadata: numeric default labels, no invented C nodes.
+        (4, None, None, None),
+        (4, _summary(include_c=False), None, None),
+        (4, _summary(include_c="yes"), None, None),
+        (4, _summary(graph="other_graph.npy"), None, None),
+        (4, _summary(var_names=("X0", "X0", "X1")), None, None),
+        (2, _summary(), None, None),
+        (4, "{not json", None, None),
+        (4, "[1, 2, 3]", None, None),
+        (4, json.dumps({"var_names": ["X0"], "output_files": []}), None, None),
+    ],
+)
+def test_plot_reads_names_from_matching_metadata_only(
+    tmp_path, plotted_labels, n_rows, summary, names, expected
+):
+    graph = _saved_run(tmp_path, n_rows, summary)
+    args = ["plot", graph] + (["--var-names", names] if names else [])
+    res = _invoke(tmp_path, args)
+    assert res.exit_code == 0, res.output
+    assert plotted_labels["var_names"] == expected
+
+
+@pytest.mark.parametrize(
+    "summary, names, observed_hint",
+    [
+        (None, "a,b,c", False),
+        (_summary(include_c=False), "a,b,c", False),
+        (_summary(graph="other_graph.npy"), "a,b,c", False),
+        (_summary(), "a,b", True),
+        (_summary(), "a,b,c,d,e", False),
+    ],
+)
+def test_plot_rejects_other_name_counts(
+    tmp_path, plotted_labels, summary, names, observed_hint
+):
+    graph = _saved_run(tmp_path, 4, summary)
+    res = _invoke(tmp_path, ["plot", graph, "--var-names", names])
+    assert res.exit_code == 2
+    assert f"got {len(names.split(','))} names for 4 variables" in res.output
+    # Only a list shorter than the graph can be missing C-node names.
+    assert ("time-index (C) nodes" in res.output) == (len(names.split(",")) < 4)
+    assert ("just the 3 observed variables" in res.output) == observed_hint
+    assert "var_names" not in plotted_labels
+
+
+def test_plot_rejects_duplicate_observed_names(tmp_path, plotted_labels):
+    graph = _saved_run(tmp_path, 4, _summary())
+    res = _invoke(tmp_path, ["plot", graph, "--var-names", "a,a,b"])
+    assert res.exit_code == 2
+    assert "duplicate names are not allowed" in res.output
+
+
 def test_generate_random_scp_writes_matching_files(tmp_path):
     res = _invoke(
         tmp_path,
