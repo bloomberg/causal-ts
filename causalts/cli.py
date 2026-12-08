@@ -1791,7 +1791,10 @@ def discover(
             summary["output_files"]["edge_marks"] = "edge_marks.npy"
         summary["include_C"] = False
         summary["contemporaneous"] = base_res.contemporaneous
-        summary["method_params"] = baseline_kw
+        # knowledge is recorded as plain data in summary["knowledge"].
+        summary["method_params"] = {
+            k: v for k, v in baseline_kw.items() if k != "knowledge"
+        }
         score = base_res.info.get("score")
         if score is not None and np.isfinite(score):
             summary["score"] = float(score)  # BIC score (LGES, TGES, GES)
@@ -2148,7 +2151,12 @@ def discover(
 
     if kn is not None:
         summary["knowledge"] = kn.to_dict()
-        summary["knowledge_check"] = _knowledge_check_summary(_audited, kn)
+        try:
+            summary["knowledge_check"] = _knowledge_check_summary(_audited, kn)
+        except (TypeError, ValueError) as err:
+            # An audit failure must not lose the summary of a finished run.
+            _log(ctx, f"Warning: could not check the result against --knowledge: {err}")
+            summary["knowledge_check"] = {"error": str(err)}
 
     _save_json(summary, os.path.join(outdir, "summary.json"))
     _log(ctx, f"Results saved to {outdir}")

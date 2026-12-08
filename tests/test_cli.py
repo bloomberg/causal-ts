@@ -1703,6 +1703,7 @@ def test_discover_knowledge_orients_rain_to_river(tmp_path, algorithm):
     assert summary["knowledge"] == {
         "forbid": [{"cause": "river", "effect": "rain", "lags": None}]
     }
+    assert "knowledge" not in summary.get("method_params", {})
     check = summary["knowledge_check"]
     assert set(check) == {
         "satisfied",
