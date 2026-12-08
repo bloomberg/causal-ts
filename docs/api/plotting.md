@@ -87,6 +87,7 @@ Bar chart of Precision, Recall, F1, and SHD for one or more results.
 ### `plot_lag_metrics`
 
 Heatmap of per-lag Precision, Recall, and F1 — useful for spotting which lags are hardest.
+`style='circle'`, `'square'` or `'number'` draws `corrplot`-style cells instead (glyph area or font size grows with the value).
 
 ```{eval-rst}
 .. autofunction:: causalts.plotting.compare.plot_lag_metrics
@@ -107,6 +108,8 @@ Histogram of CI test p-values split by true edges vs. non-edges.
 R-corrplot-style association matrix — 7 glyph methods (circle, square, ellipse,
 number, color, shade, pie), significance overlays, confidence intervals, and
 hierarchical variable ordering.
+Coefficient numbers are sized by magnitude and cell size by default
+(`scale_numbers=False` keeps a fixed size).
 
 ```{eval-rst}
 .. autofunction:: causalts.plotting.corrplot.corrplot

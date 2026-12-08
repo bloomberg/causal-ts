@@ -1721,6 +1721,935 @@ def test_corrplot_grid_border_is_closed():
     plt.close(fig)
 
 
+def test_corrplot_square_raw_ndarray_not_treated_as_precomputed():
+    # a non-symmetric square raw matrix (n_samples == n_features) must be
+    # correlation-computed, not misread as a precomputed association matrix
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    rng = np.random.default_rng(0)
+    raw = rng.standard_normal((5, 5))  # square but not symmetric
+    fig, ax, matrix = corrplot(raw)
+    # association matrix has unit diagonal; the raw matrix does not
+    assert np.allclose(np.diag(matrix.values), 1.0)
+    plt.close(fig)
+
+
+def test_corrplot_precomputed_with_pvalues_and_coefs():
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import compute_association_matrix, corrplot
+
+    df = _make_frame()
+    m = compute_association_matrix(df, metric="pearson")
+    pvals = np.full(m.shape, 0.01)
+    np.fill_diagonal(pvals, 0.0)
+    fig, ax, _ = corrplot(
+        m, is_corr=True, method="color", pvalues=pvals, add_coef=True, order="hclust"
+    )
+    plt.close(fig)
+
+
+@pytest.fixture
+def fixed_number_max(monkeypatch):
+    """Pin the cell rule to 6 + 4 * magnitude (10 pt at magnitude 1).
+
+    The real rule depends on the drawn cell size; pinning it lets the
+    magnitude tests below check exact sizes independent of figure geometry.
+    """
+    import importlib
+
+    mod = importlib.import_module("causalts.plotting.corrplot")
+    monkeypatch.setattr(
+        mod, "_cell_rule_fontsize", lambda mag, cell_pt: 6.0 + 4.0 * mag
+    )
+
+
+def _corrplot_number_sizes(matrix, **kwargs):
+    """Font size of each coefficient text in a corrplot, keyed by its label."""
+    import matplotlib.pyplot as plt
+    import pandas as pd
+
+    from causalts.plotting import corrplot
+
+    names = [f"V{k}" for k in range(len(matrix))]
+    frame = pd.DataFrame(matrix, index=names, columns=names)
+    fig, ax, _ = corrplot(frame, diag="names", colorbar=False, **kwargs)
+    sizes = {t.get_text(): t.get_fontsize() for t in ax.texts}
+    plt.close(fig)
+    return sizes
+
+
+_SCALE_CORR = np.array([[1.0, 0.9, -0.1], [0.9, 1.0, 0.5], [-0.1, 0.5, 1.0]])
+# The overlay mode uses "color" (no glyph size), so both modes follow the cell
+# rule that the fixed_number_max fixture pins; circle overlays, which fit their
+# glyph instead, are tested separately.
+_SCALE_MODES = [{"method": "number"}, {"method": "color", "add_coef": True}]
+
+
+@pytest.mark.parametrize("mode", _SCALE_MODES)
+@pytest.mark.usefixtures("fixed_number_max")
+def test_corrplot_numbers_scale_with_magnitude_by_default(mode):
+    sizes = _corrplot_number_sizes(_SCALE_CORR, **mode)
+    assert sizes["0.90"] > sizes["0.50"] > sizes["-0.10"]
+
+
+@pytest.mark.parametrize("mode, fixed", list(zip(_SCALE_MODES, (10.0, 8.0))))
+def test_corrplot_scale_numbers_false_gives_old_fixed_size(mode, fixed):
+    sizes = _corrplot_number_sizes(_SCALE_CORR, scale_numbers=False, **mode)
+    assert sizes["0.90"] == sizes["0.50"] == sizes["-0.10"] == fixed
+
+
+@pytest.mark.parametrize("mode", _SCALE_MODES)
+@pytest.mark.usefixtures("fixed_number_max")
+def test_corrplot_scaled_numbers_non_corr_relative_to_max(mode):
+    # A covariance-like matrix outside [-1, 1] scales by |value| / max |value|,
+    # so the same matrix times 10 gets the same sizes, and the largest cell
+    # gets the largest size.
+    cov = _SCALE_CORR * 4.0
+    np.fill_diagonal(cov, 0.0)
+    cov[0, 1] = cov[1, 0] = 8.0
+    small = _corrplot_number_sizes(cov, number_fmt=".3f", **mode)
+    big = _corrplot_number_sizes(cov * 10, number_fmt=".3f", **mode)
+    for lo, hi in (("8.000", "80.000"), ("2.000", "20.000"), ("-0.400", "-4.000")):
+        assert small[lo] == pytest.approx(big[hi])
+    assert small["8.000"] > small["2.000"] > small["-0.400"]
+    # the largest cell gets the size a perfect correlation would get
+    perfect = _corrplot_number_sizes(np.array([[1.0, 1.0], [1.0, 1.0]]), **mode)
+    assert small["8.000"] == pytest.approx(perfect["1.00"])
+
+
+@pytest.mark.parametrize("mode", _SCALE_MODES)
+@pytest.mark.usefixtures("fixed_number_max")
+def test_corrplot_scaled_numbers_ignore_hidden_diagonal(mode):
+    # A real covariance matrix: large variances on the diagonal (not drawn)
+    # must not shrink every covariance; the largest covariance gets the
+    # largest size and strong-vs-weak contrast survives.
+    cov = np.array([[100.0, 5.0, -1.0], [5.0, 90.0, 2.5], [-1.0, 2.5, 110.0]])
+    sizes = _corrplot_number_sizes(cov, **mode)
+    perfect = _corrplot_number_sizes(np.array([[1.0, 1.0], [1.0, 1.0]]), **mode)
+    assert sizes["5.00"] == pytest.approx(perfect["1.00"])
+    assert sizes["5.00"] > sizes["2.50"] > sizes["-1.00"]
+    # a col_lim wider than the data doesn't shrink the numbers either
+    wide = _corrplot_number_sizes(cov, col_lim=(-500, 500), **mode)
+    assert wide["5.00"] == pytest.approx(sizes["5.00"])
+
+
+@pytest.mark.usefixtures("fixed_number_max")
+def test_corrplot_scaled_numbers_include_diagonal_with_diag_glyph():
+    # diag="glyph" draws numbers on the diagonal too, so it sets the scale.
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    cov = np.array([[10.0, 5.0], [5.0, 4.0]])
+    fig, ax, _ = corrplot(cov, method="number", diag="glyph", colorbar=False)
+    sizes = {t.get_text(): t.get_fontsize() for t in ax.texts}
+    plt.close(fig)
+    assert sizes["10.00"] == pytest.approx(10.0)
+    assert sizes["5.00"] == pytest.approx(6.0 + 4.0 * 0.5)
+
+
+@pytest.mark.parametrize("mode", _SCALE_MODES)
+@pytest.mark.usefixtures("fixed_number_max")
+def test_corrplot_scaled_numbers_small_non_corr_relative_to_max(mode):
+    # A covariance of returns (~1e-4) lies inside [-1, 1] but is not a
+    # correlation matrix (diagonal != 1): it scales by its own maximum, the
+    # same as after multiplying by 1e4 (crossing the old [-1, 1] boundary).
+    cov = np.array([[4e-4, 2e-4, -5e-5], [2e-4, 3e-4, 1e-4], [-5e-5, 1e-4, 5e-4]])
+    small = _corrplot_number_sizes(cov * 1e4, **mode)
+    tiny = _corrplot_number_sizes(cov, number_fmt=".5f", **mode)
+    perfect = _corrplot_number_sizes(np.array([[1.0, 1.0], [1.0, 1.0]]), **mode)
+    assert tiny["0.00020"] == pytest.approx(perfect["1.00"])
+    for lo, hi in (("0.00020", "2.00"), ("0.00010", "1.00"), ("-0.00005", "-0.50")):
+        assert tiny[lo] == pytest.approx(small[hi])
+
+
+@pytest.mark.parametrize("mode", _SCALE_MODES)
+@pytest.mark.usefixtures("fixed_number_max")
+def test_corrplot_scaled_numbers_is_corr_false_relative_to_max(mode):
+    # is_corr=False (e.g. MI or dcor scores) opts out of the |value| shortcut
+    # even with a unit diagonal.
+    scores = np.array([[1.0, 0.2, 0.05], [0.2, 1.0, 0.1], [0.05, 0.1, 1.0]])
+    sizes = _corrplot_number_sizes(scores, is_corr=False, **mode)
+    perfect = _corrplot_number_sizes(np.array([[1.0, 1.0], [1.0, 1.0]]), **mode)
+    assert sizes["0.20"] == pytest.approx(perfect["1.00"])
+    # auto-detected (unit diagonal, inside [-1, 1]) keeps raw |value| sizing
+    auto = _corrplot_number_sizes(scores, **mode)
+    assert auto["0.20"] < perfect["1.00"]
+
+
+@pytest.mark.parametrize("mode", _SCALE_MODES)
+@pytest.mark.usefixtures("fixed_number_max")
+def test_corrplot_scaled_numbers_peak_ignores_hidden_triangle(mode):
+    # Asymmetric (directed) scores: the largest value sits in the lower
+    # triangle, which type="upper" hides, so it must not set the scale.
+    m = np.array([[0.0, 2.0, 1.0], [9.0, 0.0, 0.5], [9.0, 9.0, 0.0]])
+    sizes = _corrplot_number_sizes(m, type="upper", **mode)
+    perfect = _corrplot_number_sizes(np.array([[1.0, 1.0], [1.0, 1.0]]), **mode)
+    assert "9.00" not in sizes
+    assert sizes["2.00"] == pytest.approx(perfect["1.00"])
+
+
+@pytest.mark.usefixtures("fixed_number_max")
+def test_corrplot_scaled_numbers_peak_ignores_insig_blank_cells():
+    # insig="blank" drops the largest cell, so the next largest sets the scale.
+    m = np.array([[0.0, 8.0, 2.0], [8.0, 0.0, 4.0], [2.0, 4.0, 0.0]])
+    pvals = np.array([[0.0, 0.5, 0.01], [0.5, 0.0, 0.01], [0.01, 0.01, 0.0]])
+    sizes = _corrplot_number_sizes(m, method="number", pvalues=pvals, insig="blank")
+    assert "8.00" not in sizes
+    assert sizes["4.00"] == pytest.approx(10.0)
+    assert sizes["2.00"] == pytest.approx(8.0)
+
+
+@pytest.mark.parametrize("mode", _SCALE_MODES)
+@pytest.mark.usefixtures("fixed_number_max")
+def test_corrplot_scaled_numbers_nan_diagonal_is_still_corr(mode):
+    # A correlation matrix with its diagonal masked to NaN keeps raw |r|
+    # sizing: a weak peak (0.3) must not be drawn at the |r| = 1 size.
+    corr = np.array([[np.nan, 0.3, -0.1], [0.3, np.nan, 0.2], [-0.1, 0.2, np.nan]])
+    sizes = _corrplot_number_sizes(corr, **mode)
+    ref = _corrplot_number_sizes(
+        np.array([[1.0, 0.3, -0.1], [0.3, 1.0, 0.2], [-0.1, 0.2, 1.0]]), **mode
+    )
+    for label in ("0.30", "0.20", "-0.10"):
+        assert sizes[label] == pytest.approx(ref[label])
+
+
+@pytest.mark.parametrize(
+    "diag_value", [0.0, 1.0 + 2e-16], ids=["zero-diagonal", "rounded-diagonal"]
+)
+@pytest.mark.usefixtures("fixed_number_max")
+def test_corrplot_scaled_numbers_corr_variants_keep_raw_sizing(diag_value):
+    # A zeroed-out diagonal, or a diagonal rounded just past 1, still counts as
+    # a correlation matrix, so a weak peak keeps its raw |r| size.
+    base = np.array([[1.0, 0.3, -0.1], [0.3, 1.0, 0.2], [-0.1, 0.2, 1.0]])
+    ref = _corrplot_number_sizes(base, method="number")
+    corr = base.copy()
+    np.fill_diagonal(corr, diag_value)
+    sizes = _corrplot_number_sizes(corr, method="number")
+    for label in ("0.30", "0.20", "-0.10"):
+        assert sizes[label] == pytest.approx(ref[label])
+
+
+@pytest.mark.parametrize(
+    "scores",
+    [
+        # small non-negative scores with a zeroed diagonal (MI, dcor, |cov|)
+        np.array([[0.0, 0.08, 0.02], [0.08, 0.0, 0.04], [0.02, 0.04, 0.0]]),
+        # directed edge strengths: asymmetric, signed, zero diagonal
+        np.array([[0.0, 0.08, -0.02], [0.0, 0.0, 0.04], [0.01, 0.0, 0.0]]),
+    ],
+    ids=["nonneg-zero-diag", "asymmetric"],
+)
+@pytest.mark.usefixtures("fixed_number_max")
+def test_corrplot_scaled_numbers_small_score_matrix_relative_to_max(scores):
+    # Small score matrices with a zero diagonal are not correlation matrices:
+    # the largest shown value gets the largest font instead of ~6 pt.
+    sizes = _corrplot_number_sizes(scores, method="number", number_fmt=".3f")
+    assert sizes["0.080"] == pytest.approx(10.0)
+    assert sizes["0.080"] > sizes["0.040"]
+
+
+@pytest.mark.usefixtures("fixed_number_max")
+@pytest.mark.parametrize("fill", [np.nan, 0.0], ids=["nan", "zero"])
+@pytest.mark.parametrize("masked", ["lower", "upper"])
+def test_corrplot_scaled_numbers_masked_triangle_is_still_corr(masked, fill):
+    # A correlation matrix with one triangle masked to NaN or zero-filled
+    # (np.triu / np.tril) keeps raw |r| sizing: its weak peak (0.3) must not
+    # get the |r| = 1 size.
+    base = np.array([[1.0, 0.3, -0.1], [0.3, 1.0, 0.2], [-0.1, 0.2, 1.0]])
+    corr = base.copy()
+    hide = np.tril_indices(3, -1) if masked == "lower" else np.triu_indices(3, 1)
+    corr[hide] = fill
+    shown = "upper" if masked == "lower" else "lower"
+    ref = _corrplot_number_sizes(base, method="number", type=shown)
+    sizes = _corrplot_number_sizes(corr, method="number", type=shown)
+    for label in ("0.30", "0.20", "-0.10"):
+        assert sizes[label] == pytest.approx(ref[label])
+
+
+@pytest.mark.usefixtures("fixed_number_max")
+def test_corrplot_scaled_numbers_is_corr_false_applies_to_raw_data():
+    # Raw data with a preset metric and is_corr=False scales like the
+    # equivalent precomputed matrix with is_corr=False.
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import compute_association_matrix, corrplot
+
+    df = _make_frame()
+    sizes = []
+    for data in (df, compute_association_matrix(df, metric="pearson")):
+        fig, ax, _ = corrplot(data, method="number", is_corr=False, colorbar=False)
+        sizes.append(sorted(t.get_fontsize() for t in ax.texts))
+        plt.close(fig)
+    assert sizes[0] == pytest.approx(sizes[1])
+    assert max(sizes[0]) == pytest.approx(10.0)
+
+
+@pytest.mark.usefixtures("fixed_number_max")
+def test_corrplot_empty_sig_level_still_plots():
+    # sig_level=[] falls back to 0.05 in _draw_significance; number scaling
+    # must not evaluate max([]) and crash.
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    pvals = np.full((3, 3), 0.5)
+    fig, _, _ = corrplot(
+        _SCALE_CORR, method="number", pvalues=pvals, sig_level=[], colorbar=False
+    )
+    plt.close(fig)
+
+
+@pytest.mark.parametrize("scale", [True, False])
+def test_corrplot_insig_blank_empty_sig_level_still_plots(scale):
+    # insig="blank" with sig_level=[] used to crash on max([]) in the glyph
+    # loop; it now falls back to 0.05 like _draw_significance.
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    pvals = np.array([[0.0, 0.5, 0.01], [0.5, 0.0, 0.01], [0.01, 0.01, 0.0]])
+    fig, ax, _ = corrplot(
+        _SCALE_CORR,
+        method="number",
+        pvalues=pvals,
+        insig="blank",
+        sig_level=[],
+        scale_numbers=scale,
+        colorbar=False,
+    )
+    shown = {t.get_text() for t in ax.texts}
+    plt.close(fig)
+    assert "0.90" not in shown  # p=0.5 > 0.05: blanked
+    assert {"0.50", "-0.10"} <= shown
+
+
+_MIN_FONT = 6.0  # corrplot's floor for scaled numbers
+
+
+def _corrplot_fit_report(n, figsize=None, fig_ax=None, **kwargs):
+    """Max number font size and widest text/cell ratio for a perfect-|r| plot."""
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    m = -np.ones((n, n))  # "-1.00" everywhere: the widest correlation label
+    np.fill_diagonal(m, 1.0)
+    kwargs.setdefault("diag", "blank")
+    kwargs.setdefault("colorbar", False)
+    fig, ax, _ = corrplot(m, figsize=figsize, fig_ax=fig_ax, **kwargs)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    cell_px = abs(ax.transData.transform((1, 0))[0] - ax.transData.transform((0, 0))[0])
+    texts = [t for t in ax.texts if t.get_text() == "-1.00"]
+    assert texts
+    max_size = max(t.get_fontsize() for t in texts)
+    ratio = max(t.get_window_extent(renderer).width for t in texts) / cell_px
+    plt.close(fig)
+    return max_size, ratio
+
+
+def _frame_with_pair_corr(d=6, r=0.5, n=4000, seed=0):
+    """Raw data whose X0-X1 correlation is close to `r`; the rest are weak."""
+    import pandas as pd
+
+    rng = np.random.default_rng(seed)
+    cols = rng.standard_normal((n, d))
+    cols[:, 1] = r * cols[:, 0] + np.sqrt(1 - r * r) * cols[:, 1]
+    return pd.DataFrame(cols, columns=[f"X{i}" for i in range(d)])
+
+
+@pytest.mark.parametrize("d", [6, 15])
+def test_corrplot_number_mode_matches_pairs_panel_rule(d):
+    # method="number" at the default size follows pairs_panel's rule on the
+    # equivalent panel: for the same data the |r| ~ 0.5 number takes the same
+    # share of its cell (font size / drawn cell width) as pairs_panel's text
+    # does of its panel, within 10%.
+    import warnings
+
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot, pairs_panel
+
+    df = _frame_with_pair_corr(d=d)
+    fig, ax, matrix = corrplot(df, method="number")
+    fig.canvas.draw()
+    label = format(matrix.iloc[0, 1], ".2f")
+    cell_px = abs(ax.transData.transform((1, 0))[0] - ax.transData.transform((0, 0))[0])
+    text = [t for t in ax.texts if t.get_text() == label][0]
+    ours = text.get_fontsize() * fig.dpi / 72 / cell_px
+    plt.close(fig)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # pairs_panel's wide-data warning
+        fig, axes, _ = pairs_panel(df)
+    fig.canvas.draw()
+    panel = axes[0][1]
+    theirs = panel.texts[0].get_fontsize() * fig.dpi / 72 / panel.bbox.width
+    plt.close(fig)
+    assert abs(float(label)) == pytest.approx(0.5, abs=0.05)
+    assert ours == pytest.approx(theirs, rel=0.1)
+
+
+@pytest.mark.parametrize(
+    "n, kwargs",
+    [
+        (6, {}),
+        (15, {}),
+        (15, {"figsize": (8, 8)}),  # small cells: the 95% cap is active
+        (6, {"number_cex": 2.0}),
+    ],
+)
+def test_corrplot_number_mode_never_overflows_the_cell(n, kwargs):
+    size, ratio = _corrplot_fit_report(n, method="number", **kwargs)
+    assert size >= _MIN_FONT
+    assert ratio <= 1.0
+
+
+def test_corrplot_number_cex_enlarges_up_to_the_cell():
+    # "-1.00" at number_cex=1 already reaches the 90% cap, so compare 0.5 -> 1.
+    base, _ = _corrplot_fit_report(
+        15, method="number", figsize=(14, 14), number_cex=0.5
+    )
+    big, ratio = _corrplot_fit_report(15, method="number", figsize=(14, 14))
+    assert big > base
+    assert ratio <= 1.0
+
+
+@pytest.mark.parametrize("d", [6, 15])
+def test_corrplot_overlay_numbers_fit_inside_their_circles(d):
+    # add_coef on circles: each number fits inside its own circle (about 75%
+    # of the drawn diameter) when the circle is large enough (|r| >= 0.5).
+    # Where that would be under the 6 pt floor (15 small cells), the number
+    # keeps 6 pt and runs past the dot; at 6 variables every |r| >= 0.5 fits.
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    rng = np.random.default_rng(1)
+    f = rng.standard_normal((300, 3))
+    data = f @ rng.uniform(-1.2, 1.2, (3, d)) + 0.6 * rng.standard_normal((300, d))
+    shrink = 0.9
+    fig, ax, matrix = corrplot(data, method="circle", add_coef=True, shrink=shrink)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    to_px = ax.transData.transform
+    cell_px = abs(to_px((1, 0))[0] - to_px((0, 0))[0])
+    overlay = [t for t in ax.texts if t.get_zorder() == 6]
+    assert overlay
+    checked = 0
+    for t in overlay:
+        j, i = t.get_position()
+        r = abs(matrix.iloc[int(round(i)), int(round(j))])
+        at_floor = t.get_fontsize() == pytest.approx(_MIN_FONT)
+        if r >= 0.5 and not (d > 6 and at_floor):
+            cx, cy = to_px((j, i))
+            radius_px = max(0.05, r) * shrink / 2 * cell_px
+            bb = t.get_window_extent(renderer)
+            for x, y in (
+                (bb.x0, bb.y0),
+                (bb.x0, bb.y1),
+                (bb.x1, bb.y0),
+                (bb.x1, bb.y1),
+            ):
+                assert np.hypot(x - cx, y - cy) <= radius_px
+            checked += 1
+        elif r < 0.1:
+            assert at_floor
+    plt.close(fig)
+    assert checked
+
+
+@pytest.mark.parametrize("glyph", ["ellipse", "square", "pie"])
+def test_corrplot_overlay_numbers_grow_with_r_on_other_glyphs(glyph):
+    # Overlays on ellipses (cell rule), squares and pies (glyph size) still
+    # give stronger correlations the larger number, never the reverse.
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    corr = np.array([[1.0, 0.95, 0.5], [0.95, 1.0, 0.1], [0.5, 0.1, 1.0]])
+    fig, ax, _ = corrplot(corr, method=glyph, add_coef=True, colorbar=False)
+    sizes = {t.get_text(): t.get_fontsize() for t in ax.texts if t.get_zorder() == 6}
+    plt.close(fig)
+    assert sizes["0.95"] > sizes["0.50"] > sizes["0.10"]
+
+
+def test_corrplot_number_default_figure_grows_with_n():
+    # With scale_numbers, plots that show numbers (number-only, or add_coef on
+    # glyphs) default to about an inch per cell; glyph plots without numbers
+    # and scale_numbers=False keep max(6, 0.6 n).
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    def size(d, **kw):
+        fig, _, _ = corrplot(_make_frame(d=d), **kw)
+        w, h = fig.get_size_inches()
+        plt.close(fig)
+        return w, h
+
+    small, big = size(6, method="number"), size(15, method="number")
+    assert big[0] - small[0] == pytest.approx(9.0)
+    assert small[0] > 6
+    for kw in (
+        {"upper": "number", "lower": "number"},
+        {"method": "circle", "add_coef": True},
+        {"method": "color", "add_coef": True},
+        {"upper": "number", "lower": "circle", "add_coef": True},
+    ):
+        assert size(6, **kw) == pytest.approx(small)
+    assert size(15, method="circle", add_coef=True) == pytest.approx(big)
+    # The side is capped at 20 inches (+ pad) for big matrices.
+    assert size(30, method="circle", add_coef=True) == pytest.approx(
+        (20 + small[0] - 6, 20 + small[1] - 6)
+    )
+    for kw in (
+        {"method": "circle"},
+        {"upper": "number", "lower": "circle"},
+        {"method": "number", "scale_numbers": False},
+        {"method": "circle", "add_coef": True, "scale_numbers": False},
+    ):
+        assert size(6, **kw) == pytest.approx((6, 6))
+        assert size(15, **kw) == pytest.approx((9, 9))
+
+
+def test_corrplot_scaled_numbers_fit_user_axes():
+    # With fig_ax the fit uses the supplied axes, e.g. one of two subplots.
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 5))
+    size, ratio = _corrplot_fit_report(6, fig_ax=(fig, axes[0]), method="number")
+    assert size > _MIN_FONT and ratio <= 1.0
+
+
+@pytest.mark.parametrize("layout", ["tight", "constrained"])
+def test_corrplot_scaled_numbers_refit_after_later_layout(layout):
+    # The common multi-panel pattern: corrplot into fig_ax subplots, then
+    # tight_layout() (or a constrained-layout figure). The numbers are refit
+    # at draw time to the final cells, and redrawing is stable.
+    import io
+
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    m = np.full((6, 6), -0.5)
+    np.fill_diagonal(m, 1.0)
+    kw = {"layout": "constrained"} if layout == "constrained" else {}
+    fig, axes = plt.subplots(1, 3, figsize=(12, 4), **kw)
+    for ax in axes:
+        corrplot(m, method="number", fig_ax=(fig, ax), title="t", tl_cex=0.8)
+    at_call = axes[0].texts[0].get_fontsize()
+    if layout == "tight":
+        fig.tight_layout()
+    fig.canvas.draw()
+    ax = axes[0]
+    cell_pt = (
+        abs(ax.transData.transform((1, 0))[0] - ax.transData.transform((0, 0))[0])
+        * 72.0
+        / fig.dpi
+    )
+    texts = [t for t in ax.texts if t.get_text() == "-0.50"]
+    refit = texts[0].get_fontsize()
+    assert refit != pytest.approx(at_call)  # the layout changed the cells
+    assert refit == pytest.approx((6 + 14 * 0.5) * cell_pt / 56, rel=0.02)
+    assert not fig.stale  # the draw-time refit doesn't leave the figure stale
+    fig.canvas.draw()
+    assert texts[0].get_fontsize() == pytest.approx(refit)
+    assert not fig.stale  # a second draw settles: no redraw loop
+    fig.savefig(io.BytesIO(), format="png", bbox_inches="tight")
+    plt.close(fig)
+
+
+def test_corrplot_scaled_numbers_keep_locator_axes_bounds():
+    # A locator-managed axes (make_axes_locatable) keeps its bounds: the
+    # draw-time refit must not reset them via apply_aspect().
+    import matplotlib.pyplot as plt
+    from mpl_toolkits.axes_grid1 import make_axes_locatable
+
+    from causalts.plotting import corrplot
+
+    bounds = []
+    for scale in (True, False):
+        fig, parent = plt.subplots(figsize=(6, 6))
+        ax = make_axes_locatable(parent).append_axes("right", size="30%", pad=0.1)
+        corrplot(
+            _SCALE_CORR,
+            method="number",
+            fig_ax=(fig, ax),
+            colorbar=False,
+            scale_numbers=scale,
+        )
+        fig.canvas.draw()
+        bounds.append(ax.bbox.bounds)
+        plt.close(fig)
+    assert bounds[0] == pytest.approx(bounds[1])
+
+
+@pytest.mark.parametrize("relayout", [False, True])
+def test_corrplot_scaled_numbers_respect_caller_font_sizes(relayout):
+    # A size the caller sets on a returned number survives later draws
+    # (savefig, tight_layout); the refit only updates sizes it set itself.
+    import io
+
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    fig, ax, _ = corrplot(_SCALE_CORR, method="number", colorbar=False)
+    numbers = [t for t in ax.texts if t.get_text()[-1].isdigit()]
+    numbers[0].set_fontsize(14)
+    untouched = numbers[1].get_fontsize()
+    if relayout:
+        fig.set_size_inches(12, 12)
+        fig.tight_layout()
+    fig.savefig(io.BytesIO(), format="png")
+    assert numbers[0].get_fontsize() == pytest.approx(14)
+    if relayout:
+        assert numbers[1].get_fontsize() != pytest.approx(untouched)  # refit
+    plt.close(fig)
+
+
+def test_corrplot_scaled_numbers_measure_label_widths_once(monkeypatch):
+    # Label widths don't depend on the cell size, so redraws don't remeasure.
+    import importlib
+
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    mod = importlib.import_module("causalts.plotting.corrplot")
+    fig, ax, _ = corrplot(_SCALE_CORR, method="circle", add_coef=True)
+    calls = []
+    monkeypatch.setattr(mod, "_text_ems", lambda artist: calls.append(1) or 2.0)
+    fig.canvas.draw()
+    fig.canvas.draw()
+    plt.close(fig)
+    assert calls == []
+
+
+def test_corrplot_scaled_numbers_keep_min_size_in_tiny_cells():
+    # Many variables in a small figure: numbers never drop below the floor.
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    fig, ax, _ = corrplot(
+        _make_frame(d=15), method="number", figsize=(3, 3), colorbar=False
+    )
+    sizes = [t.get_fontsize() for t in ax.texts if t.get_text()[-1].isdigit()]
+    plt.close(fig)
+    assert sizes and min(sizes) >= _MIN_FONT - 1e-9
+
+
+def test_corrplot_scale_numbers_keeps_positional_bindings():
+    # scale_numbers is keyword-only, so callers that pass addshade (or later
+    # options) positionally keep their old bindings.
+    import inspect
+
+    from causalts.plotting import corrplot
+
+    params = inspect.signature(corrplot).parameters
+    assert params["scale_numbers"].kind is inspect.Parameter.KEYWORD_ONLY
+    positional = [
+        name
+        for name, p in params.items()
+        if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    ]
+    assert "scale_numbers" not in positional
+    assert positional.index("addshade") == positional.index("number_fmt") + 1
+    assert positional[-1] == "fig_ax"
+
+
+@pytest.mark.parametrize("scale", [True, False])
+@pytest.mark.parametrize("mode", _SCALE_MODES)
+@pytest.mark.usefixtures("fixed_number_max")
+def test_corrplot_number_cex_multiplies_number_size(mode, scale):
+    base = _corrplot_number_sizes(_SCALE_CORR, scale_numbers=scale, **mode)
+    double = _corrplot_number_sizes(
+        _SCALE_CORR, scale_numbers=scale, number_cex=2.0, **mode
+    )
+    for label in ("0.90", "0.50", "-0.10"):
+        assert double[label] == pytest.approx(2 * base[label])
+
+
+@pytest.mark.parametrize(
+    "mode", [{"method": "number"}, {"method": "circle", "add_coef": True}]
+)
+def test_corrplot_scaled_numbers_use_pairs_panel_colours_and_weight(mode):
+    # Scaled numbers look like pairs_panel's: blue / vermilion by sign, regular
+    # weight. scale_numbers=False keeps the old bold / black look.
+    import matplotlib.colors as mcolors
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot, pairs
+
+    def numbers(**kw):
+        fig, ax, _ = corrplot(_SCALE_CORR, colorbar=False, diag="blank", **mode, **kw)
+        out = {t.get_text(): t for t in ax.texts}
+        plt.close(fig)
+        return out
+
+    texts = numbers()
+    if mode["method"] == "number":
+        assert mcolors.to_hex(texts["0.90"].get_color()) == pairs._POS_COLOR.lower()
+        assert mcolors.to_hex(texts["0.50"].get_color()) == pairs._POS_COLOR.lower()
+    else:
+        # Centred on its coloured circle: black, not the sign colour, or
+        # white on a dark circle like 0.90's.
+        assert texts["0.50"].get_verticalalignment() == "center"
+        assert mcolors.to_hex(texts["0.50"].get_color()) == "#000000"
+        assert texts["0.90"].get_verticalalignment() == "center"
+        assert mcolors.to_hex(texts["0.90"].get_color()) == "#ffffff"
+    # -0.10 is on white: in the number cell, or below its small circle.
+    assert mcolors.to_hex(texts["-0.10"].get_color()) == pairs._NEG_COLOR.lower()
+    assert all(t.get_fontweight() == "normal" for t in texts.values())
+    old = numbers(scale_numbers=False)
+    if mode["method"] == "number":
+        assert all(t.get_fontweight() == "bold" for t in old.values())
+    else:
+        assert all(mcolors.to_hex(t.get_color()) == "#000000" for t in old.values())
+
+
+def test_corrplot_explicit_add_coef_col_wins_over_sign_colours():
+    import matplotlib.colors as mcolors
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    fig, ax, _ = corrplot(
+        _SCALE_CORR, method="circle", add_coef=True, add_coef_col="green"
+    )
+    colours = {mcolors.to_hex(t.get_color()) for t in ax.texts if t.get_zorder() == 6}
+    plt.close(fig)
+    assert colours == {mcolors.to_hex("green")}
+
+
+@pytest.mark.parametrize("glyph", ["circle", "square"])
+def test_corrplot_overlay_numbers_go_beside_small_glyphs(glyph):
+    # A number too wide for its glyph is drawn just below it: its box stays
+    # inside the cell and clear of the glyph, while large glyphs keep their
+    # number centred inside.
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    corr = np.array([[1.0, 0.95, 0.06], [0.95, 1.0, -0.15], [0.06, -0.15, 1.0]])
+    shrink = 0.9
+    fig, ax, _ = corrplot(corr, method=glyph, add_coef=True, shrink=shrink)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    to_px = ax.transData.transform
+    cell = abs(to_px((1, 0))[0] - to_px((0, 0))[0])
+    texts = {}
+    for t in ax.texts:
+        if t.get_zorder() == 6:
+            texts.setdefault(t.get_text(), []).append(t)
+    for label, r in (("0.06", 0.06), ("-0.15", 0.15)):
+        for t in texts[label]:
+            bb = t.get_window_extent(renderer)
+            j, i = (round(v) for v in t.get_position())
+            cx, cy = to_px((j, i))
+            # inside the cell (pixel y grows upwards; the data y axis is inverted)
+            assert cx - cell / 2 <= bb.x0 and bb.x1 <= cx + cell / 2
+            assert cy - cell / 2 <= bb.y0 and bb.y1 <= cy + cell / 2
+            # clear of the glyph: entirely below its lowest point
+            half = max(0.05, r) * shrink / 2 * cell
+            assert bb.y1 < cy - half
+    for t in texts["0.95"]:
+        bb = t.get_window_extent(renderer)
+        cx, cy = to_px(t.get_position())
+        assert t.get_verticalalignment() == "center"
+        assert bb.x0 < cx < bb.x1 and bb.y0 < cy < bb.y1
+    plt.close(fig)
+
+
+def test_corrplot_diagonal_histograms_have_pairs_panel_edges():
+    import matplotlib.colors as mcolors
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot, pairs_panel
+
+    df = _make_frame()
+    fig, ax, _ = corrplot(df, diag="hist")
+    bars = [p for inset in ax.child_axes for p in inset.patches]
+    plt.close(fig)
+    fig, axes, _ = pairs_panel(df)
+    ref = axes[0][0].patches[0]
+    plt.close(fig)
+    assert bars
+    for bar in bars:
+        assert mcolors.to_rgba(bar.get_edgecolor()) == mcolors.to_rgba(
+            ref.get_edgecolor()
+        )
+        assert bar.get_linewidth() == pytest.approx(ref.get_linewidth())
+
+
+def test_corrplot_diagonal_histograms_unoutlined_without_scale_numbers():
+    # scale_numbers=False restores the old look, bars without outlines included.
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    fig, ax, _ = corrplot(_make_frame(), diag="hist", scale_numbers=False)
+    bars = [p for inset in ax.child_axes for p in inset.patches]
+    plt.close(fig)
+    assert bars
+    for bar in bars:
+        assert bar.get_edgecolor()[3] == 0
+
+
+def _overlay_texts(ax):
+    return [t for t in ax.texts if t.get_zorder() == 6]
+
+
+def test_corrplot_overlay_stays_centred_when_no_room_below():
+    # 15 variables of 0.6 in a 6-inch figure: the circles leave no room for a
+    # 6 pt number below them, so it stays centred and inside its own cell.
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    n = 15
+    corr = np.full((n, n), 0.6)
+    np.fill_diagonal(corr, 1.0)
+    fig, ax, _ = corrplot(
+        corr, is_corr=True, add_coef=True, figsize=(6, 6), colorbar=False
+    )
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    to_px = ax.transData.transform
+    cell = abs(to_px((1, 0))[0] - to_px((0, 0))[0])
+    texts = _overlay_texts(ax)
+    assert texts
+    for t in texts:
+        j, i = (round(v) for v in t.get_position())
+        assert tuple(t.get_position()) == (j, i)
+        assert t.get_verticalalignment() == "center"
+        bb = t.get_window_extent(renderer)
+        cx, cy = to_px((j, i))
+        assert cy - cell / 2 <= bb.y0 and bb.y1 <= cy + cell / 2
+    plt.close(fig)
+
+
+def test_corrplot_explicit_overlay_colour_stays_on_glyph():
+    # An explicit add_coef_col (white here) may not show on the background,
+    # so a number too big for its glyph stays centred on it.
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    corr = np.array([[1.0, 0.15, 0.9], [0.15, 1.0, 0.9], [0.9, 0.9, 1.0]])
+    fig, ax, _ = corrplot(
+        corr,
+        is_corr=True,
+        add_coef=True,
+        add_coef_col="white",
+        figsize=(5, 5),
+        number_cex=0.5,
+    )
+    fig.canvas.draw()
+    small = [t for t in _overlay_texts(ax) if t.get_text() == "0.15"]
+    assert small
+    for t in small:
+        j, i = (round(v) for v in t.get_position())
+        assert tuple(t.get_position()) == (j, i)
+        assert t.get_verticalalignment() == "center"
+    # Automatic colours still move below the small glyph.
+    plt.close(fig)
+    fig, ax, _ = corrplot(
+        corr, is_corr=True, add_coef=True, figsize=(5, 5), number_cex=0.5
+    )
+    fig.canvas.draw()
+    small = [t for t in _overlay_texts(ax) if t.get_text() == "0.15"]
+    assert small and all(t.get_verticalalignment() == "top" for t in small)
+    plt.close(fig)
+
+
+def test_corrplot_dark_explicit_overlay_colour_moves_below_small_glyph():
+    # A dark explicit colour shows on white, so like the automatic colours it
+    # moves below a small glyph, and keeps its colour there and on the glyph.
+    import matplotlib.colors as mcolors
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    corr = np.array([[1.0, 0.15, 0.9], [0.15, 1.0, 0.9], [0.9, 0.9, 1.0]])
+    fig, ax, _ = corrplot(
+        corr,
+        is_corr=True,
+        add_coef=True,
+        add_coef_col="navy",
+        figsize=(5, 5),
+        number_cex=0.5,
+    )
+    fig.canvas.draw()
+    texts = _overlay_texts(ax)
+    small = [t for t in texts if t.get_text() == "0.15"]
+    assert small and all(t.get_verticalalignment() == "top" for t in small)
+    assert {mcolors.to_hex(t.get_color()) for t in texts} == {mcolors.to_hex("navy")}
+    plt.close(fig)
+
+
+def test_corrplot_auto_overlay_colour_follows_placement():
+    # Automatic numbers are black (white on 0.9's dark circle, no outline)
+    # while centred on a glyph and take their sign colour once moved below one.
+    import matplotlib.colors as mcolors
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot, pairs
+
+    corr = np.array([[1.0, -0.15, 0.9], [-0.15, 1.0, 0.9], [0.9, 0.9, 1.0]])
+    fig, ax, _ = corrplot(
+        corr, is_corr=True, add_coef=True, figsize=(5, 5), number_cex=0.5
+    )
+    fig.canvas.draw()
+    for t in _overlay_texts(ax):
+        assert not t.get_path_effects()
+        if t.get_verticalalignment() == "center":
+            expected = "#ffffff" if t.get_text() == "0.90" else "#000000"
+            assert mcolors.to_hex(t.get_color()) == expected
+        else:
+            assert t.get_text() == "-0.15"
+            assert mcolors.to_hex(t.get_color()) == pairs._NEG_COLOR.lower()
+    assert any(t.get_verticalalignment() == "top" for t in _overlay_texts(ax))
+    plt.close(fig)
+
+
+def _corrplot_extra_axes(**kwargs):
+    """Axes added to a fresh figure by one corrplot call (1 = colorbar drawn)."""
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import corrplot
+
+    fig, ax = plt.subplots()
+    before = len(fig.axes)
+    corrplot(_make_frame(), fig_ax=(fig, ax), **kwargs)
+    added = len(fig.axes) - before
+    plt.close(fig)
+    return added
+
+
+def test_corrplot_colorbar_false_suppresses_for_every_method():
+    # 'color' and 'shade' encode magnitude in the fill alone, and still draw no
+    # colorbar when the caller passes colorbar=False.
+    for method in ("circle", "square", "ellipse", "number", "color", "shade", "pie"):
+        assert _corrplot_extra_axes(method=method, colorbar=False) == 0, method
+
+
+def test_corrplot_colorbar_default_still_draws():
+    for method in ("circle", "color", "shade"):
+        assert _corrplot_extra_axes(method=method) == 1, method
+
+
+def test_corrplot_colorbar_false_with_color_only_half():
+    assert _corrplot_extra_axes(upper="color", lower="number", colorbar=False) == 0
+
+
+# ── corr_table / pairs_panel ────────────────────────────────────────────────
 def test_corr_table_smoke():
     from causalts.plotting import corr_table
 
@@ -2254,3 +3183,196 @@ def test_plot_graph_target_node_with_index_or_ndarray_var_names(
         assert _node_label_texts(ax) == set(names)
     finally:
         plt.close(fig)
+
+
+# ---- plot_lag_metrics styles -------------------------------------------------
+
+
+def _lag_style_graphs():
+    rng = np.random.default_rng(1)
+    gt = (rng.random((6, 6, 4)) < 0.25).astype(int)
+    disc = gt.copy()
+    flip = rng.random(gt.shape) < 0.15
+    disc[flip] = 1 - disc[flip]
+    return gt, disc
+
+
+# Values 0.1 .. 1.0 plus a NaN cell (row 1, lag 2) and a zero (row 0, lag 0).
+_LAG_GRID = np.array([[0.0, 0.1, 0.2, 0.3], [0.4, 0.6, np.nan, 1.0]])
+
+
+def _glyph_grid(style, **kwargs):
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting.compare import _plot_lag_metric_glyphs
+
+    fig, ax = plt.subplots(figsize=(6, 4))
+    _plot_lag_metric_glyphs(_LAG_GRID, ["a", "b"], style, fig_ax=(fig, ax), **kwargs)
+    fig.canvas.draw()
+    return fig, ax
+
+
+def _cell_texts(ax):
+    """{(row, lag): text artist} for the value labels on a glyph grid."""
+    return {
+        (round(t.get_position()[1]), round(t.get_position()[0])): t for t in ax.texts
+    }
+
+
+def test_plot_lag_metrics_default_is_the_heatmap():
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import plot_lag_metrics
+
+    gt, disc = _lag_style_graphs()
+    _, ax = plot_lag_metrics(gt, disc)
+    _, ax_explicit = plot_lag_metrics(gt, disc, style="heatmap")
+    for a in (ax, ax_explicit):
+        # The heatmap path is unchanged: one image, fixed bold labels, no glyphs.
+        assert len(a.images) == 1
+        assert not a.collections and not a.patches
+        assert len(a.texts) == 3 * 4
+        assert {t.get_fontsize() for t in a.texts} == {10}
+        assert {t.get_fontweight() for t in a.texts} == {"bold"}
+    np.testing.assert_array_equal(
+        ax.images[0].get_array(), ax_explicit.images[0].get_array()
+    )
+    plt.close("all")
+
+
+def test_plot_lag_metrics_rejects_unknown_style():
+    from causalts.plotting import plot_lag_metrics
+
+    gt, disc = _lag_style_graphs()
+    with pytest.raises(ValueError, match="style"):
+        plot_lag_metrics(gt, disc, style="ellipse")
+
+
+@pytest.mark.parametrize("style", ["circle", "square", "number"])
+def test_plot_lag_metrics_styles_show_the_heatmap_values(style):
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting import plot_lag_metrics
+
+    gt, disc = _lag_style_graphs()
+    _, heat = plot_lag_metrics(gt, disc)
+    expected = heat.images[0].get_array()
+    _, ax = plot_lag_metrics(gt, disc, style=style, annotate_numbers=True)
+    assert not ax.images
+    assert ax.get_aspect() == 1.0
+    labels = [t.get_text() for t in ax.get_yticklabels()]
+    assert labels == ["Precision", "Recall", "F1"]
+    texts = _cell_texts(ax)
+    for (row, lag), t in texts.items():
+        assert t.get_text() == f"{expected[row, lag]:.2f}"
+    if style != "number":
+        (collection,) = ax.collections
+        colored = expected[expected > 0]
+        np.testing.assert_allclose(np.sort(collection.get_array()), np.sort(colored))
+    plt.close("all")
+
+
+@pytest.mark.parametrize("style", ["circle", "square"])
+def test_plot_lag_metrics_glyph_area_is_proportional_to_value(style):
+    import matplotlib.pyplot as plt
+
+    _, ax = _glyph_grid(style)
+    (collection,) = ax.collections
+    values = np.asarray(collection.get_array())
+    # Zero and NaN cells draw nothing.
+    finite = _LAG_GRID[np.isfinite(_LAG_GRID)]
+    np.testing.assert_allclose(np.sort(values), np.sort(finite[finite > 0]))
+    widths = []
+    for path in collection.get_paths():
+        ext = path.get_extents()
+        widths.append(ext.width)
+    widths = np.asarray(widths)
+    np.testing.assert_allclose(widths, 0.9 * np.sqrt(values), rtol=1e-6)
+    # Colour scale is fixed to [0, 1], as in the heatmap.
+    assert collection.norm.vmin == 0 and collection.norm.vmax == 1
+    assert not ax.texts
+    plt.close("all")
+
+
+def test_plot_lag_metrics_number_sizes_grow_with_value():
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting.corrplot import _MAX_NUMBER_FILL, _cell_width_points
+
+    fig, ax = _glyph_grid("number")
+    texts = _cell_texts(ax)
+    assert (1, 2) not in texts  # NaN cell blank
+    order = sorted(texts, key=lambda k: _LAG_GRID[k])
+    sizes = [texts[k].get_fontsize() for k in order]
+    assert all(b >= a for a, b in zip(sizes, sizes[1:]))
+    assert sizes[-1] > sizes[0]
+    # Every number keeps a margin to the cell edge.
+    renderer = fig.canvas.get_renderer()
+    cell_px = _cell_width_points(ax) * fig.dpi / 72.0
+    for t in texts.values():
+        assert t.get_window_extent(renderer).width <= _MAX_NUMBER_FILL * cell_px + 0.5
+    assert len(fig.axes) == 1  # sign-coloured numbers: no colormap colorbar
+    plt.close("all")
+
+
+def test_plot_lag_metrics_number_scale_opt_out():
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting.corrplot import _NUMBER_FONTSIZE_FIXED
+
+    fig, ax = _glyph_grid("number", scale_numbers=False)
+    texts = _cell_texts(ax)
+    assert len(texts) == np.isfinite(_LAG_GRID).sum()
+    assert {t.get_fontsize() for t in texts.values()} == {_NUMBER_FONTSIZE_FIXED}
+    assert len(fig.axes) == 2  # coloured by the colormap: colorbar kept
+    plt.close("all")
+
+
+@pytest.mark.parametrize("style", ["circle", "square"])
+def test_plot_lag_metrics_annotate_numbers(style):
+    import matplotlib.pyplot as plt
+
+    from causalts.plotting.corrplot import _COEF_FONTSIZE_FIXED
+
+    _, ax = _glyph_grid(style, annotate_numbers=True)
+    texts = _cell_texts(ax)
+    assert (1, 2) not in texts
+    assert len(texts) == np.isfinite(_LAG_GRID).sum()
+    # Numbers centred on a glyph grow with it (small dots get theirs below).
+    centred = sorted(
+        (k for k, t in texts.items() if t.get_verticalalignment() == "center"),
+        key=lambda k: _LAG_GRID[k],
+    )
+    assert len(centred) >= 3
+    sizes = [texts[k].get_fontsize() for k in centred]
+    assert all(b >= a for a, b in zip(sizes, sizes[1:]))
+    assert sizes[-1] > sizes[0]
+    plt.close("all")
+
+    _, ax = _glyph_grid(style, annotate_numbers=True, scale_numbers=False)
+    texts = _cell_texts(ax)
+    assert {t.get_fontsize() for t in texts.values()} == {_COEF_FONTSIZE_FIXED}
+    plt.close("all")
+
+
+@pytest.mark.parametrize(
+    "style, kwargs", [("number", {}), ("circle", {"annotate_numbers": True})]
+)
+def test_plot_lag_metrics_scaled_numbers_are_plain_black(style, kwargs):
+    # Values are never negative, so no sign colours, and no white outline on
+    # the glyphs: black numbers at regular weight, on a glyph or beside it,
+    # except white on the darkest glyph (1.0).
+    import matplotlib.colors as mcolors
+    import matplotlib.pyplot as plt
+
+    _, ax = _glyph_grid(style, **kwargs)
+    cells = _cell_texts(ax)
+    texts = cells.values()
+    assert texts
+    dark = {(1, 3)} if style != "number" else set()
+    for k, t in cells.items():
+        expected = "#ffffff" if k in dark else "#000000"
+        assert mcolors.to_hex(t.get_color()) == expected
+    assert all(t.get_fontweight() == "normal" for t in texts)
+    assert not any(t.get_path_effects() for t in texts)
+    plt.close("all")

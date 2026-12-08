@@ -7,7 +7,8 @@ Visual comparison and analysis of discovered causal graphs against ground truth.
 Functions:
   - ``compare_graphs`` — overlay discovered vs true graph with TP/FP/FN coloring
   - ``plot_metrics_summary`` — bar chart of Precision / Recall / F1 / SHD
-  - ``plot_lag_metrics`` — heatmap of per-lag precision / recall / F1
+  - ``plot_lag_metrics`` — heatmap (or circles / squares / numbers) of per-lag
+    precision / recall / F1
   - ``plot_pvalue_distribution`` — histogram of p-values split by true vs non-edges
 """
 
@@ -16,14 +17,29 @@ import matplotlib.patheffects as PathEffects
 import networkx as nx
 import numpy as np
 from matplotlib import pyplot as plt
-from matplotlib.patches import Ellipse, FancyArrowPatch
+from matplotlib.collections import PatchCollection
+from matplotlib.colors import Normalize
+from matplotlib.patches import Circle, Ellipse, FancyArrowPatch, Rectangle
 
 from ._core import compute_node_positions
 from ._self_loops import _self_loop_angle, draw_loops
+from .corrplot import (
+    _COEF_FONTSIZE_FIXED,
+    _NUMBER_FONTSIZE_FIXED,
+    _glyph_text_width,
+    _NumberSizeFitter,
+    _on_glyph_color,
+    _track_number,
+)
 
 _LATENT_MARK = "<->"
 _DAG_MARKS = ("", "-->", "<--")
 _POLICIES = ("drop", "bidirected", "adjacency")
+_LAG_METRIC_STYLES = ("heatmap", "circle", "square", "number")
+# plot_lag_metrics glyph styles: a value of 1 fills this share of the cell width.
+_LAG_GLYPH_SHRINK = 0.9
+_LAG_GLYPH_INCH = 0.9  # default figure inches per cell for the glyph styles
+_LAG_GRID_COLOR = "#d0d0d0"
 
 
 def _validate_policies(undirected, conflict):
@@ -1006,8 +1022,11 @@ def plot_lag_metrics(
     title=None,
     undirected="bidirected",
     conflict="bidirected",
+    style="heatmap",
+    annotate_numbers=False,
+    scale_numbers=True,
 ):
-    """Heatmap of precision / recall / F1 broken down by lag.
+    """Heatmap (or corrplot-style grid) of precision / recall / F1 by lag.
 
     Parameters
     ----------
@@ -1043,16 +1062,48 @@ def plot_lag_metrics(
     figsize : tuple, optional
         Figure size.
     cmap : str, optional
-        Colormap for the heatmap. Default ``'YlGn'``.
+        Colormap for the cells (all styles but ``'number'`` with
+        *scale_numbers*). Default ``'YlGn'``.
     annotate : bool, optional
-        Show values in cells. Default *True*.
+        Show values in the heatmap cells (``style='heatmap'`` only).
+        Default *True*.
     title : str, optional
         Plot title.
+    style : {'heatmap', 'circle', 'square', 'number'}, optional
+        How each cell shows its value, as in :func:`corrplot`:
+
+        - ``'heatmap'`` (default): a coloured cell, as before.
+        - ``'circle'`` / ``'square'``: a glyph coloured like the heatmap whose
+          *area* is proportional to the value on the colour scale: its
+          diameter (side) is ``0.9 * sqrt(v)`` of a cell, with *v* clipped to
+          [0, 1], so a value of 1 fills 90% of the cell width and 0 draws
+          nothing. Count metrics saturate at 1, as in colour.
+        - ``'number'``: the value alone, its font size growing with the value
+          on the same [0, 1] scale by :func:`corrplot`'s rule, kept inside
+          the cell with a margin.
+
+        NaN cells are left blank in every style. The glyph and number styles
+        draw square cells.
+    annotate_numbers : bool, optional
+        Also write the value on each circle or square, like
+        :func:`corrplot`'s *add_coef*: centred on the glyph, or just below a
+        glyph too small to hold it. Ignored by the other styles.
+        Default *False*.
+    scale_numbers : bool, optional
+        For ``style='number'`` and *annotate_numbers*: size each number by its
+        value, in regular-weight black (white on a dark glyph; every value
+        here is non-negative, so corrplot's sign colours would carry nothing). *False* uses corrplot's
+        fixed sizes instead (for ``'number'``, bold in the colormap colour,
+        so the colorbar is kept). Default *True*.
 
     Returns
     -------
     fig, ax
     """
+    if style not in _LAG_METRIC_STYLES:
+        raise ValueError(
+            f"Unknown style {style!r}; use one of {', '.join(_LAG_METRIC_STYLES)}"
+        )
     gt = _to_bool(graph_true, ground_truth=True)
     disc, adjacency = _resolve_graph(
         graph_discovered, undirected=undirected, conflict=conflict
@@ -1129,6 +1180,19 @@ def plot_lag_metrics(
         for mi, m in enumerate(metrics):
             data[mi, tau] = metric_map.get(m, 0)
 
+    if style != "heatmap":
+        return _plot_lag_metric_glyphs(
+            data,
+            metrics,
+            style,
+            fig_ax=fig_ax,
+            figsize=figsize,
+            cmap=cmap,
+            title=title,
+            annotate_numbers=annotate_numbers,
+            scale_numbers=scale_numbers,
+        )
+
     if fig_ax is None:
         fig, ax = plt.subplots(
             figsize=figsize or (max(4, 1.2 * (tau_max + 1)), max(2, 0.8 * len(metrics)))
@@ -1165,6 +1229,148 @@ def plot_lag_metrics(
     if title:
         ax.set_title(title, fontsize=13)
 
+    return fig, ax
+
+
+def _plot_lag_metric_glyphs(
+    data,
+    metrics,
+    style,
+    fig_ax=None,
+    figsize=None,
+    cmap="YlGn",
+    title=None,
+    annotate_numbers=False,
+    scale_numbers=True,
+):
+    """Draw a (metrics x lags) value grid as circles, squares or numbers.
+
+    Cells are one data unit wide with equal aspect, like :func:`corrplot`, so
+    its `_NumberSizeFitter` can size the numbers from the drawn cell.
+    """
+    n_rows, n_cols = data.shape
+    cmap = plt.get_cmap(cmap)
+    norm = Normalize(vmin=0, vmax=1)
+    if fig_ax is None:
+        fig, ax = plt.subplots(
+            figsize=figsize
+            or (
+                max(4.0, _LAG_GLYPH_INCH * n_cols + 2.5),
+                max(2.5, _LAG_GLYPH_INCH * n_rows + 1.0),
+            )
+        )
+    else:
+        fig, ax = fig_ax
+
+    ax.set_aspect("equal")
+    ax.set_xlim(-0.5, n_cols - 0.5)
+    ax.set_ylim(n_rows - 0.5, -0.5)  # first metric on top, as in the heatmap
+    ax.set_xticks(range(n_cols))
+    ax.set_xticklabels([str(t) for t in range(n_cols)])
+    ax.set_xlabel("Lag", fontsize=11)
+    ax.set_yticks(range(n_rows))
+    ax.set_yticklabels(metrics, fontsize=11)
+    ax.tick_params(length=0)
+    for edge in range(n_rows + 1):
+        ax.axhline(edge - 0.5, color=_LAG_GRID_COLOR, lw=0.5, zorder=0)
+    for edge in range(n_cols + 1):
+        ax.axvline(edge - 0.5, color=_LAG_GRID_COLOR, lw=0.5, zorder=0)
+
+    number_texts = {"number": [], "overlay": []}
+    patches, values = [], []
+    for mi in range(n_rows):
+        for tau in range(n_cols):
+            val = data[mi, tau]
+            if not np.isfinite(val):
+                continue  # blank cell
+            mag = float(np.clip(norm(val), 0.0, 1.0))
+            if style == "number":
+                if scale_numbers:
+                    # Every value is non-negative, so sign colours would say
+                    # nothing: plain black, with the size showing the value.
+                    color, weight = "black", "normal"
+                else:
+                    rgba = cmap(norm(val))
+                    lum = 0.299 * rgba[0] + 0.587 * rgba[1] + 0.114 * rgba[2]
+                    color, weight = ("black" if lum > 0.5 else rgba), "bold"
+                artist = ax.text(
+                    tau,
+                    mi,
+                    f"{val:.2f}",
+                    ha="center",
+                    va="center",
+                    fontsize=_NUMBER_FONTSIZE_FIXED,
+                    color=color,
+                    fontweight=weight,
+                )
+                _track_number(
+                    number_texts, "number", artist, mag, 1.0 if scale_numbers else None
+                )
+                continue
+
+            # Area proportional to the value: the side scales with sqrt(v).
+            side = np.sqrt(mag) * _LAG_GLYPH_SHRINK
+            if side > 0:
+                if style == "circle":
+                    patches.append(Circle((tau, mi), radius=side / 2))
+                else:
+                    patches.append(
+                        Rectangle((tau - side / 2, mi - side / 2), side, side)
+                    )
+                values.append(val)
+            if annotate_numbers:
+                # Black, or white on a dark glyph.
+                on_color = (
+                    _on_glyph_color(cmap(norm(val)))
+                    if scale_numbers and side > 0
+                    else "black"
+                )
+                artist = ax.text(
+                    tau,
+                    mi,
+                    f"{val:.2f}",
+                    ha="center",
+                    va="center",
+                    fontsize=_COEF_FONTSIZE_FIXED,
+                    color=on_color,
+                    zorder=6,
+                )
+                if scale_numbers:
+                    # The fitter keeps on_color on the glyph and switches to
+                    # black when it moves the number below a small one.
+                    artist._corrplot_sign_color = "black"
+                    artist._corrplot_on_glyph_color = on_color
+                _track_number(
+                    number_texts,
+                    "overlay",
+                    artist,
+                    mag,
+                    1.0 if scale_numbers else None,
+                    _glyph_text_width(style, np.sqrt(mag), _LAG_GLYPH_SHRINK),
+                )
+
+    mappable = None
+    if style != "number":
+        collection = PatchCollection(
+            patches, cmap=cmap, norm=norm, edgecolor="none", zorder=2
+        )
+        collection.set_array(np.asarray(values, dtype=float))
+        ax.add_collection(collection)
+        mappable = collection
+    elif not scale_numbers:
+        # Fixed-size numbers are coloured by the colormap: keep its scale.
+        mappable = plt.cm.ScalarMappable(norm=norm, cmap=cmap)
+    if mappable is not None:
+        fig.colorbar(mappable, ax=ax, fraction=0.046, pad=0.04)
+
+    if title:
+        ax.set_title(title, fontsize=13)
+
+    if any(number_texts.values()):
+        # Fit now and again at every draw, after any later layout change.
+        fitter = _NumberSizeFitter(number_texts, 1.0)
+        fitter.fit(ax)
+        ax.add_artist(fitter)
     return fig, ax
 
 
