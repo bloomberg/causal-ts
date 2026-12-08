@@ -120,6 +120,25 @@ it is slower, and checkpoint first when `d` is large); keep `--impute var_em` wh
 the lagged edges from the GRACE run and the lag-0 edges from the CDNOTS run
 (in Python, `causalts.inspection.merge_lag0(refined, cdnots_result)`).
 
+If the user states domain knowledge (a direction that cannot happen, an edge
+that must exist, a variable nothing causes, a causal ordering), write it to a
+JSON file and pass `--knowledge <file>`; ask before adding knowledge they did
+not state. The shape is what `CausalKnowledge.from_dict` reads:
+
+```json
+{"forbid": [{"cause": "river", "effect": "rain", "lags": null}],
+ "require": [{"cause": "rain", "effect": "river", "lags": {"min": 1, "max": 3}}],
+ "exogenous": ["temp"], "tiers": [["temp"], ["rain", "river"]]}
+```
+
+`lags` is null (every searched lag), an integer, a list or `{"min", "max"}`.
+`granger`, `lasso-var`, `varlingam`, `grace-ss` and `lpcmci` take no
+knowledge, and an
+algorithm that does not enforce a constraint kind (e.g. Cedar and
+`require_ancestor`) exits 2 with the algorithms that do. `summary.json` records
+the knowledge and `knowledge_check`: counts of satisfied, violated,
+unresolved and not-evaluated constraints; report any violations.
+
 `-o` is a **global** option and must come *before* `discover` (same for other
 `causal-ts` commands). `--json` echoes the summary (including a named **edge
 list**) to stdout — parse that directly. Artifacts (`estimated_graph.npy`,

@@ -226,6 +226,47 @@ values, `pcmci` and `pcmciplus` take `--impute pairwise_complete`, `mi` or
   the binary graph: `o->` counts as directed, and lag-0 `o-o` / `x-x`, `<->`
   and conflict links are not covered.
 
+### Background knowledge
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--knowledge PATH` | — | JSON file of background knowledge, read with `CausalKnowledge.from_dict`. For `cdnots`, `cdnots+`, `cedar`, `grace`, `reap`, `lges`, `tges`, `ges`, `pcmci` and `pcmciplus` |
+
+The file holds any of these keys; unknown keys, at the top or in an entry, are
+an error:
+
+```json
+{
+  "forbid": [{"cause": "river", "effect": "rain", "lags": [0, 1]}],
+  "require": [{"cause": "rain", "effect": "river", "lags": {"min": 1, "max": 3}, "quantifier": "any"}],
+  "exogenous": ["temp"],
+  "sink": ["river"],
+  "tiers": [["temp"], ["rain", "river"]],
+  "tiers_contemporaneous_only": false,
+  "require_ancestor": [{"ancestor": "temp", "descendant": "river"}],
+  "forbid_ancestor": []
+}
+```
+
+Each `forbid` / `require` entry is one `forbid_edge` / `require_edge` call:
+`lags` is omitted or `null` for every searched lag, an integer, a list, or
+`{"min": a, "max": b}` (inclusive); `quantifier` (`"any"` or `"all"`) defaults
+to `"any"`. `exogenous`, `sink` and `tiers` are one call each.
+
+- `granger`, `lasso-var`, `varlingam`, `grace-ss`, `lpcmci` and third-party
+  algorithms
+  take no knowledge: `--knowledge` with them exits 2.
+- A constraint kind the algorithm does not enforce (for example
+  `require_ancestor` with `cedar`) exits 2 with the message from
+  `causalts.knowledge_support.check_supported`.
+- A variable the data does not have exits 2 before the output directory is
+  made.
+- The knowledge also applies to every `--validate` window.
+- `summary.json` gets `knowledge` (the file in canonical form: `lags` as a
+  sorted list or `null`) and `knowledge_check`: the counts of satisfied,
+  violated, unresolved and not-evaluated constraints from
+  `result.check_knowledge`, and the violated constraints as text.
+
 ### Missing data
 
 | Flag | Default | Description |

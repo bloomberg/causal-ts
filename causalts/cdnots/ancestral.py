@@ -1567,6 +1567,255 @@ class CausalKnowledge:
                 )
         return issues
 
+    # ------------------------------------------------------------------
+    # Plain-data form (a knowledge file, summary.json)
+    # ------------------------------------------------------------------
+
+    _DICT_KEYS = (
+        "forbid",
+        "require",
+        "exogenous",
+        "sink",
+        "tiers",
+        "tiers_contemporaneous_only",
+        "require_ancestor",
+        "forbid_ancestor",
+    )
+    _EDGE_KEYS = {
+        "forbid": ("cause", "effect", "lags"),
+        "require": ("cause", "effect", "lags", "quantifier"),
+    }
+    _ANCESTOR_KEYS = ("ancestor", "descendant")
+
+    @staticmethod
+    def _dict_lags(lags, where):
+        """A ``lags`` value of a knowledge dict: None (every searched lag), an
+        int, a list of ints, or ``{"min": a, "max": b}`` (inclusive). The lag
+        values are checked by :func:`strict_lag_domain` when the constraint is
+        added."""
+        if lags is None or isinstance(lags, (int, list)):
+            return lags
+        if isinstance(lags, dict):
+            if set(lags) != {"min", "max"}:
+                raise ValueError(
+                    f"{where}: a lag range is {{'min': a, 'max': b}}, got keys "
+                    f"{sorted(lags)}"
+                )
+            lo, hi = lags["min"], lags["max"]
+            for v in (lo, hi):
+                if isinstance(v, bool) or not isinstance(v, int):
+                    raise ValueError(
+                        f"{where}: lag range bounds must be integers, got {v!r}"
+                    )
+            if lo > hi:
+                raise ValueError(f"{where}: lag range min {lo} is above max {hi}")
+            return range(lo, hi + 1)
+        raise ValueError(
+            f"{where}: lags must be null, an integer, a list of integers or "
+            f"{{'min': a, 'max': b}}, got {lags!r}"
+        )
+
+    @staticmethod
+    def _dict_list(data, key, item):
+        """``data[key]`` as a list (empty when absent); ``item`` names one entry
+        in messages."""
+        value = data.get(key, [])
+        if not isinstance(value, list):
+            raise ValueError(f"{key} must be a list of {item}, got {value!r}")
+        return value
+
+    @staticmethod
+    def _dict_entry(entry, allowed, required, where):
+        if not isinstance(entry, dict):
+            raise ValueError(f"{where} must be an object, got {entry!r}")
+        unknown = sorted(set(entry) - set(allowed))
+        if unknown:
+            raise ValueError(
+                f"{where}: unknown key(s) {unknown}; allowed: {list(allowed)}"
+            )
+        missing = [k for k in required if k not in entry]
+        if missing:
+            raise ValueError(f"{where}: missing key(s) {missing}")
+        for k in required:
+            if not isinstance(entry[k], str):
+                raise ValueError(
+                    f"{where}: {k} must be a variable name (a string), got "
+                    f"{entry[k]!r}"
+                )
+        return entry
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "CausalKnowledge":
+        """Build a :class:`CausalKnowledge` from plain data, such as a JSON file.
+
+        Keys, all optional::
+
+            {
+              "forbid": [{"cause": "river", "effect": "rain", "lags": [0, 1]}],
+              "require": [{"cause": "rain", "effect": "river",
+                           "lags": {"min": 1, "max": 3}, "quantifier": "any"}],
+              "exogenous": ["temp"],
+              "sink": ["river"],
+              "tiers": [["temp"], ["rain", "river"]],
+              "tiers_contemporaneous_only": false,
+              "require_ancestor": [{"ancestor": "temp", "descendant": "river"}],
+              "forbid_ancestor": []
+            }
+
+        Each ``forbid`` / ``require`` entry is one :meth:`forbid_edge` /
+        :meth:`require_edge` call. ``lags`` is omitted or null for every searched
+        lag, an int, a list of ints, or ``{"min": a, "max": b}`` (inclusive);
+        ``quantifier`` defaults to ``"any"``. ``exogenous`` and ``sink`` are one
+        :meth:`exogenous` / :meth:`sink` call each, ``tiers`` one :meth:`tiers`
+        call. Unknown keys, at the top or in an entry, raise ``ValueError``, as do
+        values the methods reject. :meth:`to_dict` writes the same shape.
+        """
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"knowledge must be an object with keys {list(cls._DICT_KEYS)}, "
+                f"got {type(data).__name__}"
+            )
+        unknown = sorted(set(data) - set(cls._DICT_KEYS))
+        if unknown:
+            raise ValueError(
+                f"unknown knowledge key(s) {unknown}; allowed: {list(cls._DICT_KEYS)}"
+            )
+        kn = cls()
+        for key, method in (("forbid", kn.forbid_edge), ("require", kn.require_edge)):
+            allowed = cls._EDGE_KEYS[key]
+            for k, entry in enumerate(cls._dict_list(data, key, "edge objects")):
+                where = f"{key}[{k}]"
+                e = cls._dict_entry(entry, allowed, ("cause", "effect"), where)
+                kw = {"lags": cls._dict_lags(e.get("lags"), where)}
+                if "quantifier" in e:
+                    kw["quantifier"] = e["quantifier"]
+                try:
+                    method(e["cause"], e["effect"], **kw)
+                except (TypeError, ValueError) as err:
+                    raise ValueError(f"{where}: {err}") from None
+        for key, method in (("exogenous", kn.exogenous), ("sink", kn.sink)):
+            names = cls._dict_list(data, key, "variable names")
+            if names:
+                if not all(isinstance(v, str) for v in names):
+                    raise ValueError(f"{key} must be a list of variable names")
+                try:
+                    method(*names)
+                except (TypeError, ValueError) as err:
+                    raise ValueError(f"{key}: {err}") from None
+        flag = data.get("tiers_contemporaneous_only", False)
+        if not isinstance(flag, bool):
+            raise ValueError(
+                f"tiers_contemporaneous_only must be true or false, got {flag!r}"
+            )
+        tiers = cls._dict_list(data, "tiers", "tiers")
+        if tiers:
+            if not all(
+                isinstance(t, list) and all(isinstance(v, str) for v in t)
+                for t in tiers
+            ):
+                raise ValueError(
+                    "tiers must be a list of tiers, each a list of variable names"
+                )
+            try:
+                kn.tiers(tiers, contemporaneous_only=flag)
+            except (TypeError, ValueError) as err:
+                raise ValueError(f"tiers: {err}") from None
+        elif flag:
+            raise ValueError("tiers_contemporaneous_only is set but tiers is empty")
+        for key, method in (
+            ("require_ancestor", kn.require_ancestor),
+            ("forbid_ancestor", kn.forbid_ancestor),
+        ):
+            for k, entry in enumerate(cls._dict_list(data, key, "ancestor objects")):
+                where = f"{key}[{k}]"
+                e = cls._dict_entry(
+                    entry, cls._ANCESTOR_KEYS, cls._ANCESTOR_KEYS, where
+                )
+                try:
+                    method(e["ancestor"], e["descendant"])
+                except (TypeError, ValueError) as err:
+                    raise ValueError(f"{where}: {err}") from None
+        return kn
+
+    def to_dict(self) -> dict:
+        """This knowledge as plain data, in the shape :meth:`from_dict` reads.
+
+        One canonical form: ``lags`` is a sorted list or null, every
+        ``require`` entry has its ``quantifier``, ``exogenous`` / ``sink`` list
+        each name once, and empty keys are left out. Raises ``ValueError`` for
+        what the file format cannot hold: the deprecated ``add_forbidden_edge``
+        / ``add_required_edge`` constraints, more than one :meth:`tiers`
+        call, or a variable name that is not a string.
+        """
+        bad = [v for v in self.variable_names() if not isinstance(v, str)]
+        if bad:
+            raise ValueError(
+                f"variable names must be strings to have a plain-data form; got {bad!r}"
+            )
+        if self._forbidden_edges or self._required_edges:
+            raise ValueError(
+                "add_forbidden_edge / add_required_edge constraints have no "
+                "plain-data form; use forbid_edge / require_edge"
+            )
+        tiers_calls = [
+            (sp, lags) for kind, sp, lags in self._forbid_sugar if kind == "tiers"
+        ]
+        if len(tiers_calls) > 1:
+            raise ValueError(
+                "more than one tiers() call has no plain-data form; merge them "
+                "into one call"
+            )
+
+        def lags_out(lags):
+            return None if lags is None else list(lags)
+
+        out = {}
+        if self._lag_forbidden:
+            out["forbid"] = [
+                {"cause": c, "effect": e, "lags": lags_out(lags)}
+                for c, e, lags in self._lag_forbidden
+            ]
+        if self._lag_required:
+            out["require"] = [
+                {"cause": c, "effect": e, "lags": lags_out(lags), "quantifier": q}
+                for c, e, lags, q in self._lag_required
+            ]
+        for key in ("exogenous", "sink"):
+            names = [v for kind, sp, _ in self._forbid_sugar if kind == key for v in sp]
+            if names:
+                out[key] = list(dict.fromkeys(names))
+        if tiers_calls:
+            spec, lags = tiers_calls[0]
+            out["tiers"] = [list(t) for t in spec]
+            out["tiers_contemporaneous_only"] = lags is not None
+        if self._required_ancestors:
+            out["require_ancestor"] = [
+                {"ancestor": a, "descendant": d} for a, d in self._required_ancestors
+            ]
+        if self._forbidden_ancestors:
+            out["forbid_ancestor"] = [
+                {"ancestor": a, "descendant": d} for a, d in self._forbidden_ancestors
+            ]
+        return out
+
+    def variable_names(self) -> list:
+        """Every variable name the constraints mention, in first-seen order
+        (ancestor constraints included), for checking them against the data's
+        columns before a run."""
+        names = []
+        for c, e, *_ in self._lag_forbidden + self._lag_required:
+            names += [c, e]
+        for c, e, *_ in self._forbidden_edges + self._required_edges:
+            names += [c, e]
+        for kind, spec, _ in self._forbid_sugar:
+            if kind == "tiers":
+                names += [v for tier in spec for v in tier]
+            else:
+                names += list(spec)
+        for a, d in self._required_ancestors + self._forbidden_ancestors:
+            names += [a, d]
+        return list(dict.fromkeys(names))
+
     def __repr__(self) -> str:
         parts = []
         if self._forbidden_edges:

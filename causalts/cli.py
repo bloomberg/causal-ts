@@ -287,6 +287,103 @@ def _check_var_names(names, n_vars, hint=None):
         )
 
 
+#: ``discover --algorithm`` ids that take ``--knowledge``, mapped to their
+#: ``causalts.knowledge_support.SUPPORTS`` key.
+_KNOWLEDGE_ALGORITHMS = {
+    "cdnots": "CDNOTS",
+    "cdnots+": "CDNOTS+",
+    "cedar": "Cedar",
+    "pcmci": "PCMCI",
+    "pcmciplus": "PCMCI+",
+    "lges": "LGES / TGES / GES",
+    "tges": "LGES / TGES / GES",
+    "ges": "LGES / TGES / GES",
+    "grace": "GRACE",
+    "reap": "REAP",
+}
+
+
+def _load_knowledge(path, algorithm):
+    """The ``CausalKnowledge`` in the JSON file at ``path`` (None without one),
+    refused before any data is read when ``algorithm`` takes no knowledge or
+    does not enforce one of its constraint kinds."""
+    if path is None:
+        return None
+    if algorithm not in _KNOWLEDGE_ALGORITHMS:
+        raise click.BadParameter(
+            f"--algorithm {algorithm} does not take background knowledge; "
+            f"use one of {', '.join(_KNOWLEDGE_ALGORITHMS)}.",
+            param_hint="--knowledge",
+        )
+    from .cdnots.ancestral import CausalKnowledge
+    from .knowledge_support import check_supported
+
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as err:
+        raise click.BadParameter(
+            f"cannot read {path} as JSON: {err}", param_hint="--knowledge"
+        ) from None
+    try:
+        kn = CausalKnowledge.from_dict(data)
+    except (TypeError, ValueError) as err:
+        raise click.BadParameter(f"{path}: {err}", param_hint="--knowledge") from None
+    try:
+        check_supported(kn, _KNOWLEDGE_ALGORITHMS[algorithm])
+    except NotImplementedError as err:
+        raise click.UsageError(str(err)) from None
+    return kn
+
+
+def _check_knowledge_names(kn, columns, lags=None, algorithm=None, include_lag0=True):
+    """Refuse knowledge naming a variable the data does not have, or that the
+    chosen algorithm would reject (a lag outside the searched ``lags``,
+    contradictory constraints, or what PCMCI cannot express at lag 0), before
+    any output is written."""
+    if kn is None:
+        return
+    known = set(map(str, columns))
+    unknown = [v for v in kn.variable_names() if v not in known]
+    if unknown:
+        raise click.BadParameter(
+            f"unknown variable(s) {unknown}; the data has {list(map(str, columns))}",
+            param_hint="--knowledge",
+        )
+    if lags is None:
+        return
+    names = [str(c) for c in columns]
+    try:
+        if algorithm in ("pcmci", "pcmciplus"):
+            # The engine's own translation, with the CLI's settings (tau_min=0,
+            # default fdr_method), so its lag-0 refusals surface here.
+            from .tigramite_discovery import _knowledge_link_assumptions
+
+            _knowledge_link_assumptions(
+                kn, names, 0, max(lags), algorithm == "pcmciplus", {}, "none"
+            )
+        else:
+            any_lag0 = True
+            if algorithm == "cedar" and not include_lag0:
+                # Cedar searches lag 0 only with --include-lag0.
+                any_lag0, lags = False, [lag for lag in lags if lag > 0]
+            kn.compile(names, lags, any_lag0=any_lag0)
+    except ValueError as err:
+        raise click.BadParameter(str(err), param_hint="--knowledge") from None
+
+
+def _knowledge_check_summary(result, kn):
+    """Counts of ``result.check_knowledge(kn)`` and the violated constraints,
+    for summary.json."""
+    check = result.check_knowledge(kn)
+    out = {
+        key: len(getattr(check, key))
+        for key in ("satisfied", "violated", "unresolved", "not_evaluated")
+    }
+    out["violations"] = [str(c) for c in check.violated]
+    return out
+
+
 def _apply_var_names(df, names):
     """Assign ``--var-names`` to a dataframe's columns, validating them first."""
     if not names:
@@ -949,6 +1046,20 @@ def inspect(data, var_names, index_col, max_lag):
     default=0.6,
     help="Window size as a fraction of T for --validate (default 0.6).",
 )
+@click.option(
+    "--knowledge",
+    "knowledge_path",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help=(
+        "JSON file of background knowledge (forbidden/required edges, "
+        "exogenous/sink variables, tiers, ancestor constraints), read with "
+        "CausalKnowledge.from_dict. Supported by cdnots, cdnots+, cedar, pcmci, "
+        "pcmciplus, lges, tges, ges, grace and reap; constraint kinds an "
+        "algorithm does not enforce are refused. Recorded in summary.json with a "
+        "check of the result against it."
+    ),
+)
 @click.pass_context
 def discover(
     ctx,
@@ -1004,6 +1115,7 @@ def discover(
     do_validate,
     n_bootstrap,
     window_frac,
+    knowledge_path,
 ):
     """Run causal discovery on a time series file (CSV, TSV, parquet, or feather)."""
     json_stdout = _json_only_stdout(ctx) if output_json else None
@@ -1019,6 +1131,7 @@ def discover(
     elif refine is None:
         refine = "gates"
     is_grace = algorithm in ("grace", "reap")
+    kn = _load_knowledge(knowledge_path, algorithm)
     if impute == "mi" and algorithm not in (
         "cdnots",
         "cdnots+",
@@ -1278,10 +1391,23 @@ def discover(
         except (TypeError, ValueError) as err:
             raise click.BadParameter(str(err), param_hint="--lag-list") from None
 
+    if kn is not None:
+        if is_baseline:
+            baseline_kw["knowledge"] = kn
+        elif is_tigramite:
+            tigramite_kw["knowledge"] = kn
+
     _log(ctx, f"Reading data from {data}")
     # Checked before the output directory exists, so a bad file leaves nothing.
     df = _read_numeric_data(data, index_col)
     _apply_var_names(df, var_name_list)
+    _check_knowledge_names(
+        kn,
+        df.columns,
+        sorted({0, *lag_list_parsed}) if lag_list_parsed else range(max_lag + 1),
+        algorithm=algorithm,
+        include_lag0=include_lag0,
+    )
     outdir = _make_output_dir(ctx.obj["output_dir"], f"discover_{algorithm}")
     var_name_list = list(df.columns)
 
@@ -1368,6 +1494,7 @@ def discover(
         # The global --seed seeds the imputation too, unless overridden.
         _impute_kwargs = {**_impute_kwargs, "seed": ctx.obj["seed"]}
 
+    _audited = None  # the result checked against --knowledge
     summary = {
         "algorithm": algorithm,
         "ci_test": None if is_baseline else ci_test,
@@ -1436,8 +1563,10 @@ def discover(
             show_progress=not ctx.obj["quiet"],
             impute=impute,
             impute_kwargs=_impute_kwargs,
+            knowledge=kn,
             **extra_kwargs,
         )
+        _audited = res
 
         np.save(os.path.join(outdir, "estimated_graph.npy"), res.cg_tig)
         summary["output_files"]["graph"] = "estimated_graph.npy"
@@ -1492,6 +1621,7 @@ def discover(
         cedar_result = run_cedar(
             df=df,
             ci_test=ci,
+            knowledge=kn,
             max_lag=max_lag,
             alpha_cond1=alpha_cond1,
             alpha_cond2=alpha_cond2,
@@ -1513,6 +1643,7 @@ def discover(
             include_autoreg=include_autoreg,
             assume_ar1=assume_ar1,
         )
+        _audited = cedar_result
 
         graph = cedar_result.cg_tig
         np.save(os.path.join(outdir, "estimated_graph.npy"), graph)
@@ -1590,6 +1721,7 @@ def discover(
 
         grace_res = run_cdnots_gated(
             df=df,
+            knowledge=kn,
             max_lag=max_lag,
             alpha=alpha,
             include_C=include_c,
@@ -1616,6 +1748,7 @@ def discover(
             impute_kwargs=_impute_kwargs,
             **grace_ci_kw,
         )
+        _audited = grace_res
 
         np.save(os.path.join(outdir, "estimated_graph.npy"), grace_res.cg_tig)
         summary["output_files"]["graph"] = "estimated_graph.npy"
@@ -1743,6 +1876,7 @@ def discover(
         summary["impute_kwargs"] = _impute_kwargs
         try:
             base_res = run_baseline(algorithm, df, max_lag, **baseline_kw)
+            _audited = base_res
         except ValueError as e:
             raise click.ClickException(str(e))
         np.save(os.path.join(outdir, "estimated_graph.npy"), base_res.cg_tig)
@@ -1757,7 +1891,10 @@ def discover(
             summary["output_files"]["edge_marks"] = "edge_marks.npy"
         summary["include_C"] = False
         summary["contemporaneous"] = base_res.contemporaneous
-        summary["method_params"] = baseline_kw
+        # knowledge is recorded as plain data in summary["knowledge"].
+        summary["method_params"] = {
+            k: v for k, v in baseline_kw.items() if k != "knowledge"
+        }
         score = base_res.info.get("score")
         if score is not None and np.isfinite(score):
             summary["score"] = float(score)  # BIC score (LGES, TGES, GES)
@@ -1830,6 +1967,7 @@ def discover(
         summary["alpha_parameter"] = alpha_key
         try:
             tig_res = run_tigramite_algorithm(algorithm, df, max_lag, **tigramite_kw)
+            _audited = tig_res
         except ImportError as e:
             # gpdc_torch's gpytorch is not in the tigramite extra.
             hint = (
@@ -2027,6 +2165,7 @@ def discover(
                         show_progress=False,
                         impute=impute,
                         impute_kwargs=_impute_kwargs,
+                        knowledge=kn,
                         **_extra,
                     ).cg_tig
                 # cedar
@@ -2035,6 +2174,7 @@ def discover(
                 return run_cedar(
                     df=sub,
                     ci_test=_ci,
+                    knowledge=kn,
                     max_lag=max_lag,
                     alpha_cond1=alpha_cond1,
                     alpha_cond2=alpha_cond2,
@@ -2108,6 +2248,15 @@ def discover(
                         "run only, not the windows."
                     )
                 )
+
+    if kn is not None:
+        summary["knowledge"] = kn.to_dict()
+        try:
+            summary["knowledge_check"] = _knowledge_check_summary(_audited, kn)
+        except (TypeError, ValueError) as err:
+            # An audit failure must not lose the summary of a finished run.
+            _log(ctx, f"Warning: could not check the result against --knowledge: {err}")
+            summary["knowledge_check"] = {"error": str(err)}
 
     _save_json(summary, os.path.join(outdir, "summary.json"))
     _log(ctx, f"Results saved to {outdir}")

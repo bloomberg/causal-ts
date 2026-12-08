@@ -1641,3 +1641,213 @@ def test_generate_dataset_rejected_options_are_a_usage_error(tmp_path, args):
     res = CliRunner().invoke(main, ["-o", str(tmp_path), "generate", *args, "-T", "60"])
     assert res.exit_code == 2, res.output
     assert "rejected the forwarded options" in res.output
+
+
+# --knowledge ------------------------------------------------------------
+
+
+def _rain_river(tmp_path):
+    """rain drives river at lag 0; nothing in the data orients the link."""
+    rng = np.random.default_rng(0)
+    rain = rng.normal(size=500)
+    river = 0.8 * rain + rng.normal(size=500)
+    csv = tmp_path / "rain_river.csv"
+    pd.DataFrame({"rain": rain, "river": river}).to_csv(csv, index=False)
+    return csv
+
+
+def _knowledge_file(tmp_path, data, name="knowledge.json"):
+    path = tmp_path / name
+    path.write_text(json.dumps(data))
+    return path
+
+
+_FORBID_RIVER_RAIN = {"forbid": [{"cause": "river", "effect": "rain"}]}
+
+
+def _discover(tmp_path, csv, *args):
+    out = tmp_path / "out"
+    res = CliRunner().invoke(
+        main,
+        ["-q", "-o", str(out), "discover", str(csv), "--max-lag", "1", *args],
+    )
+    return res, out
+
+
+def _summary(out):
+    (run,) = os.listdir(out)
+    with open(out / run / "summary.json") as fh:
+        return json.load(fh)
+
+
+def _lag0_edges(summary):
+    return sorted((e["source"], e["target"]) for e in summary["edges"] if e["lag"] == 0)
+
+
+def test_discover_without_knowledge_leaves_lag0_link_unoriented(tmp_path):
+    res, out = _discover(tmp_path, _rain_river(tmp_path), "-a", "cdnots")
+    assert res.exit_code == 0, res.output
+    summary = _summary(out)
+    assert _lag0_edges(summary) == [("rain", "river"), ("river", "rain")]
+    assert "knowledge" not in summary and "knowledge_check" not in summary
+
+
+@pytest.mark.parametrize("algorithm", ["cdnots", "lges"])
+def test_discover_knowledge_orients_rain_to_river(tmp_path, algorithm):
+    csv = _rain_river(tmp_path)
+    kn = _knowledge_file(tmp_path, _FORBID_RIVER_RAIN)
+    res, out = _discover(tmp_path, csv, "-a", algorithm, "--knowledge", str(kn))
+    assert res.exit_code == 0, res.output
+    summary = _summary(out)
+    assert _lag0_edges(summary) == [("rain", "river")]
+    assert summary["knowledge"] == {
+        "forbid": [{"cause": "river", "effect": "rain", "lags": None}]
+    }
+    assert "knowledge" not in summary.get("method_params", {})
+    check = summary["knowledge_check"]
+    assert set(check) == {
+        "satisfied",
+        "violated",
+        "unresolved",
+        "not_evaluated",
+        "violations",
+    }
+    assert check["violated"] == 0 and check["violations"] == []
+
+
+def test_discover_knowledge_is_forwarded_through_validate(tmp_path, monkeypatch):
+    from causalts.cdnots import phase3_utils
+
+    seen = []
+    real = phase3_utils.run_cdnots
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("knowledge"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(phase3_utils, "run_cdnots", spy)
+    csv = _rain_river(tmp_path)
+    kn = _knowledge_file(tmp_path, _FORBID_RIVER_RAIN)
+    res, out = _discover(
+        tmp_path,
+        csv,
+        "-a",
+        "cdnots",
+        "--knowledge",
+        str(kn),
+        "--validate",
+        "--n-bootstrap",
+        "3",
+    )
+    assert res.exit_code == 0, res.output
+    assert len(seen) == 4  # the full run and three windows
+    assert all(
+        k is not None
+        and k.to_dict()
+        == {"forbid": [{"cause": "river", "effect": "rain", "lags": None}]}
+        for k in seen
+    )
+    summary = _summary(out)
+    assert _lag0_edges(summary) == [("rain", "river")]
+
+
+def test_discover_knowledge_unsupported_kind_is_a_usage_error(tmp_path):
+    csv = _rain_river(tmp_path)
+    kn = _knowledge_file(
+        tmp_path, {"require_ancestor": [{"ancestor": "rain", "descendant": "river"}]}
+    )
+    res, out = _discover(tmp_path, csv, "-a", "cedar", "--knowledge", str(kn))
+    assert res.exit_code == 2, res.output
+    assert "require_ancestor / forbid_ancestor is not supported by Cedar" in (
+        res.output
+    )
+    assert not out.exists()
+
+
+def test_discover_knowledge_unknown_variable_leaves_no_output(tmp_path):
+    csv = _rain_river(tmp_path)
+    kn = _knowledge_file(
+        tmp_path, {"require_ancestor": [{"ancestor": "snow", "descendant": "river"}]}
+    )
+    res, out = _discover(tmp_path, csv, "-a", "cdnots", "--knowledge", str(kn))
+    assert res.exit_code == 2, res.output
+    assert "unknown variable(s) ['snow']" in res.output
+    assert not out.exists()
+
+
+def test_discover_knowledge_outside_the_searched_lags_leaves_no_output(tmp_path):
+    csv = _rain_river(tmp_path)
+    kn = _knowledge_file(
+        tmp_path, {"require": [{"cause": "rain", "effect": "river", "lags": [4]}]}
+    )
+    res, out = _discover(
+        tmp_path, csv, "-a", "cdnots", "--max-lag", "1", "--knowledge", str(kn)
+    )
+    assert res.exit_code == 2, res.output
+    assert "--knowledge" in res.output
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "algorithm, extra, knowledge",
+    [
+        # PCMCI (tau_min=0) cannot express a one-way lag-0 constraint.
+        ("pcmci", [], {"exogenous": ["rain"]}),
+        # Cedar without --include-lag0 does not search lag 0.
+        ("cedar", [], {"require": [{"cause": "rain", "effect": "river", "lags": [0]}]}),
+    ],
+)
+def test_discover_knowledge_engine_refusal_leaves_no_output(
+    tmp_path, algorithm, extra, knowledge
+):
+    csv = _rain_river(tmp_path)
+    kn = _knowledge_file(tmp_path, knowledge)
+    res, out = _discover(
+        tmp_path, csv, "-a", algorithm, "--max-lag", "1", *extra, "--knowledge", str(kn)
+    )
+    assert res.exit_code == 2, res.output
+    assert "--knowledge" in res.output
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "algorithm", ["granger", "lasso-var", "varlingam", "grace-ss", "lpcmci"]
+)
+def test_discover_knowledge_refused_for_algorithms_without_it(tmp_path, algorithm):
+    csv = _rain_river(tmp_path)
+    kn = _knowledge_file(tmp_path, _FORBID_RIVER_RAIN)
+    res, out = _discover(tmp_path, csv, "-a", algorithm, "--knowledge", str(kn))
+    assert res.exit_code == 2, res.output
+    assert "does not take background knowledge" in res.output
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "content, match",
+    [
+        ("{not json", "cannot read"),
+        ('{"forbidden": []}', "unknown knowledge key(s) ['forbidden']"),
+    ],
+)
+def test_discover_knowledge_bad_file_is_a_parameter_error(tmp_path, content, match):
+    csv = _rain_river(tmp_path)
+    kn = tmp_path / "knowledge.json"
+    kn.write_text(content)
+    res, out = _discover(tmp_path, csv, "-a", "cdnots", "--knowledge", str(kn))
+    assert res.exit_code == 2, res.output
+    assert match in res.output
+    assert not out.exists()
+
+
+@pytest.mark.skipif(
+    __import__("importlib").util.find_spec("tigramite") is None,
+    reason="needs tigramite",
+)
+def test_discover_knowledge_reaches_tigramite(tmp_path):
+    csv = _rain_river(tmp_path)
+    kn = _knowledge_file(tmp_path, _FORBID_RIVER_RAIN)
+    res, out = _discover(tmp_path, csv, "-a", "pcmciplus", "--knowledge", str(kn))
+    assert res.exit_code == 0, res.output
+    summary = _summary(out)
+    assert ("river", "rain") not in _lag0_edges(summary)
+    assert summary["knowledge_check"]["violated"] == 0
