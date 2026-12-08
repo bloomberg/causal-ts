@@ -390,7 +390,7 @@ def corrplot(
 
     # --- Input handling ---
     # A precomputed matrix is used as-is. `is_corr=False` only affects the color
-    # range/colormap (sequential vs. diverging), NOT whether to treat the input
+    # range/colormap (sequential vs. diverging), not whether to treat the input
     # as precomputed -- otherwise passing a precomputed non-correlation matrix
     # (e.g. dcor) with is_corr=False would recompute Pearson of its columns.
     # The escape hatch for the raw-vs-matrix ambiguity applies only to a
