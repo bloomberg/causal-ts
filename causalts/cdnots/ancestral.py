@@ -1698,7 +1698,10 @@ class CausalKnowledge:
             if names:
                 if not all(isinstance(v, str) for v in names):
                     raise ValueError(f"{key} must be a list of variable names")
-                method(*names)
+                try:
+                    method(*names)
+                except (TypeError, ValueError) as err:
+                    raise ValueError(f"{key}: {err}") from None
         flag = data.get("tiers_contemporaneous_only", False)
         if not isinstance(flag, bool):
             raise ValueError(
@@ -1728,7 +1731,10 @@ class CausalKnowledge:
                 e = cls._dict_entry(
                     entry, cls._ANCESTOR_KEYS, cls._ANCESTOR_KEYS, where
                 )
-                method(e["ancestor"], e["descendant"])
+                try:
+                    method(e["ancestor"], e["descendant"])
+                except (TypeError, ValueError) as err:
+                    raise ValueError(f"{where}: {err}") from None
         return kn
 
     def to_dict(self) -> dict:

@@ -291,7 +291,6 @@ _KNOWLEDGE_ALGORITHMS = {
     "cedar": "Cedar",
     "pcmci": "PCMCI",
     "pcmciplus": "PCMCI+",
-    "lpcmci": "LPCMCI",
     "lges": "LGES / TGES / GES",
     "tges": "LGES / TGES / GES",
     "ges": "LGES / TGES / GES",
@@ -333,8 +332,10 @@ def _load_knowledge(path, algorithm):
     return kn
 
 
-def _check_knowledge_names(kn, columns):
-    """Refuse knowledge naming a variable the data does not have."""
+def _check_knowledge_names(kn, columns, lags=None):
+    """Refuse knowledge naming a variable the data does not have, or that does
+    not compile against the searched ``lags`` (e.g. a required edge at a lag
+    above ``--max-lag``, or contradictory constraints)."""
     if kn is None:
         return
     known = set(map(str, columns))
@@ -344,6 +345,11 @@ def _check_knowledge_names(kn, columns):
             f"unknown variable(s) {unknown}; the data has {list(map(str, columns))}",
             param_hint="--knowledge",
         )
+    if lags is not None:
+        try:
+            kn.compile([str(c) for c in columns], lags)
+        except ValueError as err:
+            raise click.BadParameter(str(err), param_hint="--knowledge") from None
 
 
 def _knowledge_check_summary(result, kn):
@@ -933,7 +939,7 @@ def inspect(data, var_names, index_col, max_lag):
         "JSON file of background knowledge (forbidden/required edges, "
         "exogenous/sink variables, tiers, ancestor constraints), read with "
         "CausalKnowledge.from_dict. Supported by cdnots, cdnots+, cedar, pcmci, "
-        "pcmciplus, lpcmci, lges, tges, ges, grace and reap; constraint kinds an "
+        "pcmciplus, lges, tges, ges, grace and reap; constraint kinds an "
         "algorithm does not enforce are refused. Recorded in summary.json with a "
         "check of the result against it."
     ),
@@ -1279,7 +1285,11 @@ def discover(
     # Checked before the output directory exists, so a bad file leaves nothing.
     df = _read_numeric_data(data, index_col)
     _apply_var_names(df, var_name_list)
-    _check_knowledge_names(kn, df.columns)
+    _check_knowledge_names(
+        kn,
+        df.columns,
+        sorted({0, *lag_list_parsed}) if lag_list_parsed else range(max_lag + 1),
+    )
     outdir = _make_output_dir(ctx.obj["output_dir"], f"discover_{algorithm}")
     var_name_list = list(df.columns)
 

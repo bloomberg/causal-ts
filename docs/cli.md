@@ -230,7 +230,7 @@ values, `pcmci` and `pcmciplus` take `--impute pairwise_complete`, `mi` or
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--knowledge PATH` | — | JSON file of background knowledge, read with `CausalKnowledge.from_dict`. For `cdnots`, `cdnots+`, `cedar`, `grace`, `reap`, `lges`, `tges`, `ges`, `pcmci`, `pcmciplus` and `lpcmci` |
+| `--knowledge PATH` | — | JSON file of background knowledge, read with `CausalKnowledge.from_dict`. For `cdnots`, `cdnots+`, `cedar`, `grace`, `reap`, `lges`, `tges`, `ges`, `pcmci` and `pcmciplus` |
 
 The file holds any of these keys; unknown keys, at the top or in an entry, are
 an error:
