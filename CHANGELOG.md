@@ -142,6 +142,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `var_em_impute` now refuses a column that is not continuous numeric data, such
+  as a date, text or Boolean column, with a `ValueError` that starts with
+  `var_em_impute:` and names the column(s), like `mi_impute` does. It used to
+  fail deep inside statsmodels or pandas with a message that did not name the
+  column. The check runs before the no-missing-values return (#256).
+
 * `compute_association_matrix` / `corrplot` with `metric="dcor"` or a callable drop
   missing rows per pair, like the pandas presets, instead of turning a variable's whole
   row and column NaN when it has one missing value (#247). Callables now get
