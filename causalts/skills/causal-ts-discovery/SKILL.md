@@ -54,16 +54,18 @@ warnings}`. Read it — do **not** re-derive these facts yourself.
     GRACE. `null` means the check did not run, and `reason` says why:
     `"not_applicable"` (`max_lag` 0 or a single variable), `"too_large"` (skipped to
     keep `inspect` cheap; mention to the user that variance-only parents were not
-    ruled out) or `"unavailable"` (missing values, too few rows, degenerate
-    columns). Never report `null` as "none found".
+    ruled out) or `"unavailable"` (too many missing values -- over 20% of all
+    values or half of a column -- an infinite value, too few rows, degenerate
+    columns). A few missing values are interpolated for this check and a warning
+    says so. Never report `null` as "none found".
   - **`latent_factor`** — `{detected, spectral_ratio, tau}`. `detected: true` means
     one or more latent factors load broadly across the panel; plan on deconfounding
     (§5). Read the negatives narrowly: `false` only rules out factor structure this
     test can see — a latent cause touching just two or three variables produces no
     dominant eigenvalue and stays invisible — and `null` means the check could not run
-    (missing values, `d < 3`, or too few rows for the threshold to be
-    reachable -- common for d = 3-4 unless the series are long). **Never report either as "no
-    confounding".**
+    (too many missing values or an infinite value, as above; `d < 3`; or too few rows
+    for the threshold to be reachable -- common for d = 3-4 unless the series are
+    long). **Never report either as "no confounding".**
 - **`recommendation`** — `{algorithm, ci_test, refine, refine_params, include_C,
   c_preset, max_lag, params, rationale}`. `algorithm` is always `cdnots`; `refine`
   (`reap`, or `grace` when variance-only parents were detected) is an optional

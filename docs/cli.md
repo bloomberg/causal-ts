@@ -42,7 +42,7 @@ The report has six blocks:
 | `facts` | Linearity fraction, per-column ADF+KPSS (non)stationarity and its `form`, PACF-suggested max lag, `latent_factor` (`detected`, `spectral_ratio`, `tau`), `variance_dependence` (`detected`, `n_pairs`, `pairs`: lagged variables that change another's noise scale only; `reason` when `detected` is null: `not_applicable`, `too_large` or `unavailable`) |
 | `recommendation` | `algorithm`, `ci_test`, `refine`, `refine_params`, `include_C`, `c_preset`, `max_lag`, `params`, `rationale` |
 | `cost_class` | `cheap`, `moderate`, or `expensive` — how heavy the recommended run is |
-| `warnings` | Data-health flags (heavy missingness, constant columns, too few rows, more variables than time steps) |
+| `warnings` | Data-health flags (heavy missingness, constant columns, too few rows, more variables than time steps), and a note when the variance-dependence or latent-factor check ran with a few missing values interpolated |
 
 The recommendation is always `algorithm: cdnots`, with a CI test chosen from the
 facts (`cmiknn-mixed-gpu` for discrete/mixed columns, `rcot` when variance-only

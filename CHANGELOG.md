@@ -181,6 +181,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `inspect_df` / `causal-ts inspect` run the variance-dependence and latent-factor
+  checks on data with a few missing values, with the gaps linearly interpolated and a
+  warning saying so, instead of reporting them as not checked. One missing value no
+  longer switched the recommendation from `rcot` / GRACE to `parcorr-gpu` / REAP. With
+  more than 20% of all values, or half of a column, missing, or an infinite value, both
+  checks stay not checked (#261).
 * `var_em_impute` and `mi_impute` reject frames with duplicate column labels up
   front, naming the repeated labels, instead of failing with an unrelated pandas
   error or a misleading "not continuous numeric data" message (#250).
