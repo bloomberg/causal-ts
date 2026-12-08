@@ -142,6 +142,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `causal-ts plot` labels a graph from `discover` with the variable names saved in
+  its `summary.json` (plus `C` labels for the time-index rows) instead of `0, 1, 2, ...`,
+  and `--var-names` may list just the observed variables of such a graph. Any other
+  name count is still rejected, now with a hint that the graph may contain C nodes
+  (#257).
 * `var_em_impute` now refuses a column that is not continuous numeric data, such
   as a date, text or Boolean column, with a `ValueError` that starts with
   `var_em_impute:` and names the column(s), like `mi_impute` does. It used to
