@@ -14,7 +14,11 @@ import pandas as pd
 
 from .aggregation import aggregate
 from .config import RegimeConfig, RegimeParams
-from .detection import QuantileRegimeDetector, RegimeDetector
+from .detection import (
+    QuantileRegimeDetector,
+    RegimeDetector,
+    normalize_regime_labels,
+)
 from .result import RegimeResult, count_edges
 from .segments import extract_segments
 
@@ -124,13 +128,11 @@ def run_regime_discovery(
         for seg in all_segments:
             labels[seg.start_idx : seg.end_idx] = seg.regime
     elif regime_labels is not None:
-        labels = np.asarray(regime_labels, dtype=np.int32)
+        labels = normalize_regime_labels(regime_labels)
     elif detector is not None:
-        labels = np.asarray(detector.assign(df), dtype=np.int32)
+        labels = normalize_regime_labels(detector.assign(df))
     else:
-        labels = np.asarray(
-            QuantileRegimeDetector(n_regimes).assign(df), dtype=np.int32
-        )
+        labels = normalize_regime_labels(QuantileRegimeDetector(n_regimes).assign(df))
 
     if labels.ndim != 1 or len(labels) != len(df):
         raise ValueError(
