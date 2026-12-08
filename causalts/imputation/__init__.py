@@ -40,6 +40,7 @@ from ._single import (  # noqa: F401
 )
 from ._spline import SPLINE_ORDERS, _spline_impute  # noqa: F401
 from ._summary import MIBands, mi_bands  # noqa: F401
+from ._validate import check_unique_columns
 
 __all__ = [
     "ExperimentalImputationWarning",
@@ -287,12 +288,13 @@ def mi_impute(
         length or with non-finite values, too few rows to fit the VAR, ``m``,
         ``seed``, ``n_lags`` or ``n_sweeps`` not an integer (booleans and
         floats are rejected) or out of range, ``ridge`` not a finite number
-        ``> 0``, or (spline) duplicate column names.
+        ``> 0``, or duplicate column names.
     """
     import pandas as pd
 
     if not isinstance(df, pd.DataFrame):
         raise TypeError(f"mi_impute: df must be a pandas DataFrame, got {type(df)}")
+    check_unique_columns(df, "mi_impute")
     if model not in MI_MODELS:
         raise ValueError(f"mi_impute: model must be one of {MI_MODELS}, got {model!r}")
     if n_sweeps is None:

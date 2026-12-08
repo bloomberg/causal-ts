@@ -8,6 +8,8 @@ import warnings
 import numpy as np
 import pandas as pd
 
+from ._validate import check_unique_columns
+
 
 def _initial_fill(df: pd.DataFrame) -> pd.DataFrame:
     filled = df.copy()
@@ -57,9 +59,10 @@ def var_em_impute(
     Raises
     ------
     ValueError
-        If ``df`` has missing values and a column has no observed values, since
-        there is nothing to impute that column from. The message names the
-        column(s).
+        If ``df`` has duplicate column labels, since columns are addressed by
+        name, or if ``df`` has missing values and a column has no observed
+        values, since there is nothing to impute that column from. The message
+        names the column(s).
 
     Warns
     -----
@@ -115,6 +118,7 @@ def var_em_impute(
     >>> filled.mask(df.isna()).equals(df)
     True
     """
+    check_unique_columns(df, "var_em_impute")
     nan_mask = df.isna()
     if not nan_mask.any().any():
         return df.copy()

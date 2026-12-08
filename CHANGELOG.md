@@ -142,6 +142,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `var_em_impute` and `mi_impute` reject frames with duplicate column labels up
+  front, naming the repeated labels, instead of failing with an unrelated pandas
+  error or a misleading "not continuous numeric data" message (#250).
 * The `dowhy` subcommands (`effect`, `fit-scm`, `root-cause`, `validate`, `strength`, `drift`) read their data the way `discover` does: they accept `--index-col`, read CSV, TSV, parquet and feather files, and stop with a usage error naming any non-numeric column. A date column left in the data used to become the first variable, so `dowhy effect` matched every graph row to the wrong name and reported an effect of exactly 0 with exit code 0, and `dowhy validate` crashed on the date string (#260). In `drift`, one `--index-col` applies to both files. The format comes from the file extension; an unsupported extension (e.g. `.txt`) is now a usage error in every command that reads data, not a traceback.
 * `compute_association_matrix` / `corrplot` with `metric="dcor"` or a callable drop
   missing rows per pair, like the pandas presets, instead of turning a variable's whole
