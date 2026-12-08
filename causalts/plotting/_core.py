@@ -587,7 +587,9 @@ def _draw_network_with_curved_edges(
             lw=0.0,  # width / 2.,
             aa=True,
             alpha=0.0,
-            linestyle=linestyle,
+            # invisible path helper: keep it solid, since a dashed zero-width
+            # line raises "dash list must be positive" on matplotlib < 3.11
+            linestyle="solid",
             color=facecolor,
             clip_on=False,
             patchA=n1,

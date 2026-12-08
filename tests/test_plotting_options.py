@@ -1553,3 +1553,23 @@ def test_axes_size_points_matches_for_figure_and_subfigure():
     ax_sub = sub.add_axes([0.0, 0.0, 1.0, 1.0])
     assert _axes_size_points(ax_fig) == pytest.approx([288.0, 288.0])
     assert _axes_size_points(ax_sub) == pytest.approx(_axes_size_points(ax_fig))
+
+
+def test_latent_links_render_without_zero_width_dashes():
+    # Drawing the figure, not only building it: a dashed zero-width helper
+    # arrow raises "dash list must be positive" on matplotlib < 3.11.
+    from causalts.plotting import compare_graphs, plot_graph
+
+    gt, found = _hidden3()
+    fig, ax = plot_graph(
+        gt, var_names=["X", "Y", "H"], node_pos=HIDDEN_POS, latent_nodes=["H"]
+    )
+    fig.canvas.draw()
+    for a in ax.patches + ax.artists:
+        if a.get_linewidth() == 0:
+            assert a.get_linestyle() in ("solid", "-")
+    fig, ax = compare_graphs(
+        gt, found, var_names=["X", "Y", "H"], node_pos=HIDDEN_POS, latent_nodes=["H"]
+    )
+    fig.canvas.draw()
+    plt.close("all")
