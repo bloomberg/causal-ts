@@ -340,13 +340,16 @@ _index_col_option = click.option(
 
 
 def _read_data(path, index_col):
-    """Read a data file; an ``--index-col`` the file lacks is a usage error."""
-    from .utils.io import IndexColumnError, read_dataframe
+    """Read a data file; an ``--index-col`` the file lacks, or an unsupported
+    file format, is a usage error."""
+    from .utils.io import IndexColumnError, UnsupportedFormatError, read_dataframe
 
     try:
         return read_dataframe(path, index_col=index_col)
     except IndexColumnError as e:
         raise click.BadParameter(str(e), param_hint="--index-col")
+    except UnsupportedFormatError as e:
+        raise click.UsageError(str(e)) from None
 
 
 def _read_numeric_data(path, index_col):

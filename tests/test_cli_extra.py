@@ -750,3 +750,15 @@ def test_make_ci_test_drops_an_unsupported_seed_with_a_warning():
         warnings.simplefilter("always")
         cli._make_ci_test("parcorr-gpu", np.zeros((2, 2)), "cpu", seed=3)
     assert not any("seed" in str(x.message) for x in w)
+
+
+@needs_dowhy
+def test_unsupported_data_extension_is_a_usage_error(tmp_path, files):
+    txt = tmp_path / "data.txt"
+    txt.write_text(open(files["csv"]).read())
+    res = CliRunner().invoke(
+        main,
+        ["dowhy", "strength", files["graph"], "--data", str(txt), "--target", "X1"],
+    )
+    assert res.exit_code == 2, res.output
+    assert "Unsupported file format" in res.output
