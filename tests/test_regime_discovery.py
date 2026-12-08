@@ -328,3 +328,21 @@ def test_negative_labels_warn_without_n_regimes_hint():
     with pytest.warns(UserWarning, match="100 rows") as record:
         run_regime_discovery(df, dummy_discovery, config=config, regime_labels=labels)
     assert "n_regimes=" not in str(record[0].message)
+
+
+def test_missing_regime_labels_are_ignored_with_a_warning():
+    """A NaN label is not a regime; the row is ignored, not labelled (issue #259)."""
+    df = pd.DataFrame(np.zeros((300, 3)), columns=["A", "B", "C"])
+    labels = np.repeat([0.0, 1.0, np.nan], 100)
+    config = RegimeConfig(n_regimes=2)
+
+    def dummy_discovery(seg_df, max_lag, alpha, **_):
+        return types.SimpleNamespace(cg_tig=_graph())
+
+    with pytest.warns(UserWarning, match="outside \\[0, 2\\)") as record:
+        res = run_regime_discovery(
+            df, dummy_discovery, config=config, regime_labels=labels
+        )
+
+    assert "100 rows" in str(record[0].message)
+    assert res.metadata["regime_weights"] == {0: 100.0, 1: 100.0}

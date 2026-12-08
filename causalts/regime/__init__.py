@@ -12,6 +12,7 @@ from .changepoint import (  # noqa: F401
 )
 from .config import RegimeConfig, RegimeParams  # noqa: F401
 from .detection import (  # noqa: F401
+    REGIME_UNASSIGNED,
     ChangePointRegimeDetector,
     ColumnRegimeDetector,
     QuantileRegimeDetector,

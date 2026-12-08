@@ -649,6 +649,147 @@ def test_dowhy_validate_history(files):
     assert "Transition-Structure" not in res.output
 
 
+@pytest.fixture(scope="module")
+def dated(files):
+    """The chain with a date column in front, as discover --index-col date reads it."""
+    df = pd.read_csv(files["csv"])
+    df.insert(
+        0, "date", pd.date_range("2024-01-01", periods=len(df)).strftime("%Y-%m-%d")
+    )
+    d = files["dir"]
+    df.to_csv(d / "dated.csv", index=False)
+    df.iloc[100:].to_csv(d / "dated_late.csv", index=False)
+    df.to_csv(d / "dated.tsv", sep="\t", index=False)
+    df.to_csv(d / "dated.csv.gz", index=False)
+    return {
+        name: str(d / name)
+        for name in ("dated.csv", "dated_late.csv", "dated.tsv", "dated.csv.gz")
+    }
+
+
+def _ate(res):
+    assert res.exit_code == 0, res.output
+    return float(res.output.split("ATE:")[1].split()[0])
+
+
+_EFFECT = ["--treatment", "X0", "--outcome", "X1", "--no-ci"]
+
+
+@needs_dowhy
+@pytest.mark.parametrize("name", ["dated.csv", "dated.tsv", "dated.csv.gz"])
+def test_dowhy_effect_with_index_col_matches_the_file_without_the_date(
+    files, dated, name
+):
+    """A date column used to become the first variable, shift every name, and
+    give an effect of exactly 0 with exit code 0."""
+    plain = _ate(
+        CliRunner().invoke(
+            main, ["dowhy", "effect", files["graph"], "--data", files["csv"], *_EFFECT]
+        )
+    )
+    res = CliRunner().invoke(
+        main,
+        [
+            "dowhy",
+            "effect",
+            files["graph"],
+            "--data",
+            dated[name],
+            "--index-col",
+            "date",
+            *_EFFECT,
+        ],
+    )
+    assert _ate(res) == pytest.approx(plain, abs=1e-9)
+    assert plain == pytest.approx(0.9, abs=0.15)
+
+
+def _dowhy_args(command, data, tmp_path):
+    """Each subcommand with its data file(s) and the options that keep it fast."""
+    if command == "drift":
+        return [
+            "--data-old",
+            data[0],
+            "--data-new",
+            data[1],
+            "--target",
+            "X2",
+            "--mechanism",
+            "linear",
+        ]
+    extra = {
+        "effect": _EFFECT,
+        "fit-scm": ["--mechanism", "linear", "--outdir", str(tmp_path / "scm")],
+        "root-cause": [
+            "--target",
+            "X2",
+            "--mechanism",
+            "linear",
+            "--n-samples",
+            "200",
+            "--anomaly-row",
+            '{"X2": 8.0}',
+        ],
+        "validate": ["--test", "history"],
+        "strength": ["--target", "X2", "--mechanism", "linear"],
+    }[command]
+    return ["--data", data[0], *extra]
+
+
+_DOWHY_COMMANDS = ["effect", "fit-scm", "root-cause", "validate", "strength", "drift"]
+
+
+@needs_dowhy
+@pytest.mark.parametrize("command", _DOWHY_COMMANDS)
+def test_every_dowhy_subcommand_reads_a_dated_file_with_index_col(
+    tmp_path, files, dated, command
+):
+    data = (dated["dated.csv"], dated["dated_late.csv"])
+    res = CliRunner().invoke(
+        main,
+        [
+            "dowhy",
+            command,
+            files["graph"],
+            *_dowhy_args(command, data, tmp_path),
+            "--index-col",
+            "date",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+
+
+@needs_dowhy
+@pytest.mark.parametrize("command", _DOWHY_COMMANDS)
+def test_every_dowhy_subcommand_names_a_date_column_left_in_the_data(
+    tmp_path, files, dated, command
+):
+    """A usage error naming the column, before any engine runs, instead of a
+    wrong number (effect) or a crash on the date string (validate)."""
+    data = (dated["dated.csv"], dated["dated_late.csv"])
+    res = CliRunner().invoke(
+        main, ["dowhy", command, files["graph"], *_dowhy_args(command, data, tmp_path)]
+    )
+    assert res.exit_code == 2, res.output
+    assert "['date'] are not numeric" in res.output
+    assert "--index-col date" in res.output
+
+
+@needs_dowhy
+@pytest.mark.parametrize("dated_input", ["old", "new"])
+def test_dowhy_drift_checks_both_inputs(tmp_path, files, dated, dated_input):
+    data = (
+        (dated["dated.csv"], files["csv"])
+        if dated_input == "old"
+        else (files["csv"], dated["dated_late.csv"])
+    )
+    res = CliRunner().invoke(
+        main, ["dowhy", "drift", files["graph"], *_dowhy_args("drift", data, tmp_path)]
+    )
+    assert res.exit_code == 2, res.output
+    assert "['date'] are not numeric" in res.output
+
+
 # ---------------------------------------------------------------------------
 # install-skill (home resolves to tmp_path)
 # ---------------------------------------------------------------------------
@@ -744,3 +885,15 @@ def test_make_ci_test_drops_an_unsupported_seed_with_a_warning():
         warnings.simplefilter("always")
         cli._make_ci_test("parcorr-gpu", np.zeros((2, 2)), "cpu", seed=3)
     assert not any("seed" in str(x.message) for x in w)
+
+
+@needs_dowhy
+def test_unsupported_data_extension_is_a_usage_error(tmp_path, files):
+    txt = tmp_path / "data.txt"
+    txt.write_text(open(files["csv"]).read())
+    res = CliRunner().invoke(
+        main,
+        ["dowhy", "strength", files["graph"], "--data", str(txt), "--target", "X1"],
+    )
+    assert res.exit_code == 2, res.output
+    assert "Unsupported file format" in res.output
