@@ -39,6 +39,13 @@ def fit_scm(
     include_c : bool
         Whether to include the CDNOTS C (nonstationarity) node.
 
+    Notes
+    -----
+    The graph is built with ``cycle_resolution="drop"``, which only resolves
+    opposing lag-0 pairs. Any other lag-0 cycle still raises ``ValueError`` --
+    three or more nodes, or a lag-0 self-loop, which ``"summary"`` mode keeps;
+    orient or remove a lag-0 edge in that case.
+
     Returns
     -------
     tuple
