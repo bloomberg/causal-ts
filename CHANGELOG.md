@@ -142,6 +142,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `causal-ts plot` labels a graph from `discover` with the variable names saved in
+  its `summary.json` (plus `C` labels for the time-index rows) instead of `0, 1, 2, ...`,
+  and `--var-names` may list just the observed variables of such a graph. Any other
+  name count is still rejected, now with a hint that the graph may contain C nodes
+  (#257).
 * `compute_association_matrix` / `corrplot` with `metric="dcor"` or a callable drop
   missing rows per pair, like the pandas presets, instead of turning a variable's whole
   row and column NaN when it has one missing value (#247). Callables now get
