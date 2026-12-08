@@ -8,6 +8,7 @@ from ._core import (  # noqa: F401
     plot_time_series_graph,
     setup_matrix,
 )
+from ._theme import Theme, get_theme, plot_theme, set_theme  # noqa: F401
 from .compare import (  # noqa: F401
     build_pvalue_matrix,
     compare_graphs,

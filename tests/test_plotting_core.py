@@ -87,6 +87,11 @@ def _texts(ax):
     return [t.get_text() for t in ax.texts]
 
 
+def _col_labels(ax):
+    # plot_time_series_graph draws its lag labels as top x tick labels.
+    return [t.get_text() for t in ax.get_xticklabels()]
+
+
 def _is_line(patch):
     return isinstance(patch.get_arrowstyle(), ArrowStyle.Curve)
 
@@ -371,6 +376,66 @@ def test_plot_graph_draws_nodes_edges_and_lag_labels():
     assert ax.child_axes == []
 
 
+def _lag_labels(ax, text="1"):
+    return [t for t in ax.texts if t.get_text() == text]
+
+
+def _halo(txt):
+    (effect,) = txt.get_path_effects()
+    return effect._gc["foreground"], effect._gc["linewidth"]
+
+
+def test_plot_graph_lag_labels_are_dark_on_a_halo_above_the_edges():
+    _, ax = plot_graph(_lagged_graph(), var_names=NAMES, node_layout="circular")
+    labels = _lag_labels(ax)
+    assert len(labels) == 2
+    top_edge = max(a.get_zorder() for a in _arrows(ax))
+    for txt in labels:
+        assert txt.get_zorder() > top_edge
+        assert to_rgba(txt.get_color()) == to_rgba("black")
+        assert txt.get_fontweight() == "bold"
+        assert _halo(txt) == ("white", 3)
+
+
+def test_plot_graph_outline_label_style_keeps_the_old_look():
+    _, ax = plot_graph(
+        _lagged_graph(),
+        var_names=NAMES,
+        node_layout="circular",
+        link_label_style="outline",
+    )
+    assert len(_lag_labels(ax)) == 2
+    for txt in _lag_labels(ax):
+        assert to_rgba(txt.get_color()) == to_rgba("white")
+        assert txt.get_zorder() == 1
+        assert _halo(txt) == ("k", 2)
+    with pytest.raises(ValueError, match="link_label_style"):
+        plot_graph(_lagged_graph(), node_layout="circular", link_label_style="x")
+
+
+def test_plot_graph_and_compare_graphs_lag_labels_match():
+    from causalts.plotting import compare_graphs
+
+    g = _lagged_graph()
+    _, ax1 = plot_graph(g, var_names=NAMES, node_layout="circular")
+    _, ax2 = compare_graphs(g, g, var_names=NAMES, node_layout="circular")
+    (a, *_), (b, *_) = _lag_labels(ax1), _lag_labels(ax2)
+    for get in ("get_color", "get_fontweight", "get_zorder"):
+        assert getattr(a, get)() == getattr(b, get)()
+    assert _halo(a) == _halo(b)
+
+
+def test_plot_graph_lag_labels_turn_white_on_a_dark_background():
+    fig, ax = plt.subplots()
+    ax.set_facecolor("black")
+    plot_graph(
+        _lagged_graph(), var_names=NAMES, fig_ax=(fig, ax), node_layout="circular"
+    )
+    (txt, *_) = _lag_labels(ax)
+    assert to_rgba(txt.get_color()) == to_rgba("white")
+    assert _halo(txt)[0] == "black"
+
+
 def test_plot_graph_lag_labels_ordered_by_strength_and_lag_array():
     g = np.zeros((2, 2, 3), dtype=int)
     g[0, 1, 1] = g[0, 1, 2] = 1
@@ -589,7 +654,7 @@ def test_time_series_graph_unrolls_edges_over_lags():
     assert len(_arrows(ax)) == 2 + 3 + 1
     texts = _texts(ax)
     assert {"X", "Y", "Z"} <= set(texts)
-    assert {"$t$", "$t-1$", "$t-2$"} <= set(texts)
+    assert {"$t$", "$t-1$", "$t-2$"} <= set(_col_labels(ax))
     assert ax.child_axes == []  # no colorbar without val_matrix
 
 
@@ -597,12 +662,38 @@ def test_time_series_graph_lag_array_title_and_save(tmp_path):
     g = np.zeros((2, 2, 3), dtype=int)
     g[0, 1, 1] = 1
     _, ax = plot_time_series_graph(g, lag_array=[0, 7, 14], title="TSG", title_pad=3.0)
-    assert {"$t$", "$t-7$", "$t-14$"} <= set(_texts(ax))
+    assert {"$t$", "$t-7$", "$t-14$"} <= set(_col_labels(ax))
     assert ax.get_title() == "TSG"
 
     path = tmp_path / "tsg.png"
     assert plot_time_series_graph(g, save_name=path) is None
     assert path.stat().st_size > 0
+
+
+@pytest.mark.parametrize("func", [plot_graph, plot_time_series_graph])
+def test_title_is_drawn_with_fig_ax(func):
+    # Regression: plot_graph dropped ``title`` when the caller passed fig_ax.
+    fig, axes = plt.subplots(1, 2)
+    func(_lagged_graph(), fig_ax=(fig, axes[1]), title="Panel B")
+    assert axes[1].get_title() == "Panel B"
+    assert axes[0].get_title() == ""
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_time_series_graph_title_clears_lag_labels(late):
+    # The title, passed in or set afterwards with ax.set_title, sits above
+    # the t-2 ... t column labels instead of on top of them.
+    fig, ax = plt.subplots(figsize=(6, 3))
+    title = None if late else "TSG"
+    plot_time_series_graph(_lagged_graph(), fig_ax=(fig, ax), title=title)
+    if late:
+        ax.set_title("TSG")
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    labels = [t for t in ax.get_xticklabels() if t.get_visible() and t.get_text()]
+    assert {"$t$", "$t-1$"} <= {t.get_text() for t in labels}
+    label_top = max(t.get_window_extent(renderer).y1 for t in labels)
+    assert ax.title.get_window_extent(renderer).y0 >= label_top
 
 
 def test_time_series_graph_order_controls_rows():
@@ -863,7 +954,7 @@ def test_time_series_graph_auto_order_handles_lag0_only_and_4d_graphs():
     _, ax = plot_time_series_graph(g, var_names=NAMES)
     assert len(_nodes(ax)) == 3
     assert len(_arrows(ax)) == 1
-    assert "$t$" in _texts(ax)
+    assert "$t$" in _col_labels(ax)
 
     g4 = np.full((2, 2, 2, 2), "", dtype="<U3")
     g4[0, 1, 1, 0] = "-->"
