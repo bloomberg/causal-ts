@@ -60,6 +60,10 @@ def var_em_impute(
         If ``df`` has missing values and a column has no observed values, since
         there is nothing to impute that column from. The message names the
         column(s).
+    ValueError
+        If a column is not continuous numeric data: a date or text column, a
+        Boolean column or a complex column. The message names the column(s).
+        This is checked before the frame is looked at for missing values.
 
     Warns
     -----
@@ -115,6 +119,24 @@ def var_em_impute(
     >>> filled.mask(df.isna()).equals(df)
     True
     """
+    # The column check comes before the no-missing-values return, so a frame with a
+    # date or text column is refused whether or not it has gaps. Boolean and complex
+    # columns are refused too: pandas calls Boolean numeric, and a complex column
+    # cannot be fitted by the VAR.
+    bad = [
+        c
+        for c in df.columns
+        if not pd.api.types.is_numeric_dtype(df[c])
+        or pd.api.types.is_bool_dtype(df[c])
+        or pd.api.types.is_complex_dtype(df[c])
+    ]
+    if bad:
+        raise ValueError(
+            f"var_em_impute: column(s) {bad} are not continuous numeric data; "
+            "VAR-EM fits a linear-Gaussian VAR. Drop them, or move a date "
+            'column to the index (df.set_index("date")).'
+        )
+
     nan_mask = df.isna()
     if not nan_mask.any().any():
         return df.copy()
