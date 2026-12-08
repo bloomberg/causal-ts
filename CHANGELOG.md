@@ -148,6 +148,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   fail deep inside statsmodels or pandas with a message that did not name the
   column. The check runs before the no-missing-values return (#256).
 * The `dowhy` subcommands (`effect`, `fit-scm`, `root-cause`, `validate`, `strength`, `drift`) read their data the way `discover` does: they accept `--index-col`, read CSV, TSV, parquet and feather files, and stop with a usage error naming any non-numeric column. A date column left in the data used to become the first variable, so `dowhy effect` matched every graph row to the wrong name and reported an effect of exactly 0 with exit code 0, and `dowhy validate` crashed on the date string (#260). In `drift`, one `--index-col` applies to both files. The format comes from the file extension; an unsupported extension (e.g. `.txt`) is now a usage error in every command that reads data, not a traceback.
+* `QuantileRegimeDetector` and `ColumnRegimeDetector` no longer invent a regime
+  for a row whose indicator is missing: the row gets `REGIME_UNASSIGNED` (-1),
+  which `run_regime_discovery` reports as an ignored row, instead of the top
+  quantile (`np.digitize` sorts NaN high) or an undefined `int32` cast of NaN. A
+  label column with fractional, infinite or out-of-`int32` values now raises
+  `ValueError` instead of being truncated (#259).
 * `compute_association_matrix` / `corrplot` with `metric="dcor"` or a callable drop
   missing rows per pair, like the pandas presets, instead of turning a variable's whole
   row and column NaN when it has one missing value (#247). Callables now get
