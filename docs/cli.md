@@ -439,14 +439,16 @@ skill can be added as a Claude Code plugin from a checkout.
 
 ## `dowhy` — Effect Estimation
 
-Requires `pip install causalts[dowhy]`. Every subcommand takes a saved graph (the `estimated_graph.npy` written by `discover`); most also take a CSV via `--data`, except `drift`, which compares two periods with `--data-old` / `--data-new`. All subcommands except `effect` accept `--mechanism [auto|linear|gp]` (default `auto`).
+Requires `pip install causalts[dowhy]`. Every subcommand takes a saved graph (the `estimated_graph.npy` written by `discover`); most also take a data file via `--data`, except `drift`, which compares two periods with `--data-old` / `--data-new`. All subcommands except `effect` accept `--mechanism [auto|linear|gp]` (default `auto`).
+
+The data is read as `discover` reads it: CSV (also compressed), TSV, parquet or feather, and every column must be numeric. Pass the `--index-col` you discovered with, so that a date column is the index rather than a variable; a non-numeric column left in the data is a usage error naming it. In `drift`, one `--index-col` applies to both files.
 
 ### `dowhy effect`
 
 Estimate the average treatment effect (ATE) via the backdoor criterion.
 
 ```bash
-causal-ts dowhy effect GRAPH --data data.csv \
+causal-ts dowhy effect GRAPH --data data.csv --index-col date \
   --treatment X0 --outcome X2 --lag 1 \
   --method backdoor.linear_regression
 ```
