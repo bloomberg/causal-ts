@@ -327,7 +327,7 @@ def _parse_gate_threshold(ctx, param, value):
         raise click.BadParameter("must be a number, 'auto' or 'li'")
 
 
-# Shared by the commands that read a data file (inspect, discover, deconfound).
+# Shared by the commands that read a data file (inspect, discover, deconfound, dowhy).
 _index_col_option = click.option(
     "--index-col",
     metavar="NAME_OR_POSITION",
@@ -340,13 +340,16 @@ _index_col_option = click.option(
 
 
 def _read_data(path, index_col):
-    """Read a data file; an ``--index-col`` the file lacks is a usage error."""
-    from .utils.io import IndexColumnError, read_dataframe
+    """Read a data file; an ``--index-col`` the file lacks, or an unsupported
+    file format, is a usage error."""
+    from .utils.io import IndexColumnError, UnsupportedFormatError, read_dataframe
 
     try:
         return read_dataframe(path, index_col=index_col)
     except IndexColumnError as e:
         raise click.BadParameter(str(e), param_hint="--index-col")
+    except UnsupportedFormatError as e:
+        raise click.UsageError(str(e)) from None
 
 
 def _read_numeric_data(path, index_col):
@@ -2619,8 +2622,9 @@ def dowhy_group():
     "data_path",
     required=True,
     type=click.Path(exists=True),
-    help="CSV data file.",
+    help="Data file (CSV, TSV, parquet or feather).",
 )
+@_index_col_option
 @click.option("--treatment", required=True, help="Treatment variable name (e.g. X0).")
 @click.option("--outcome", required=True, help="Outcome variable name (e.g. X2).")
 @click.option(
@@ -2650,6 +2654,7 @@ def dowhy_effect(
     ctx,
     graph_path,
     data_path,
+    index_col,
     treatment,
     outcome,
     treatment_lag,
@@ -2667,7 +2672,7 @@ def dowhy_effect(
         raise click.ClickException(str(e))
 
     graph = np.load(graph_path)
-    data = pd.read_csv(data_path)
+    data = _read_numeric_data(data_path, index_col)
     estimate = estimate_effect(
         graph,
         data,
@@ -2688,8 +2693,9 @@ def dowhy_effect(
     "data_path",
     required=True,
     type=click.Path(exists=True),
-    help="CSV data file.",
+    help="Data file (CSV, TSV, parquet or feather).",
 )
+@_index_col_option
 @click.option(
     "--mechanism",
     "mechanism_type",
@@ -2706,7 +2712,7 @@ def dowhy_effect(
     help="Directory to save fitted SCM.",
 )
 @click.pass_context
-def dowhy_fit_scm(ctx, graph_path, data_path, mechanism_type, outdir):
+def dowhy_fit_scm(ctx, graph_path, data_path, index_col, mechanism_type, outdir):
     """Fit a Structural Causal Model to the discovered graph.
 
     GRAPH is a .npy file produced by the discover command.
@@ -2720,7 +2726,7 @@ def dowhy_fit_scm(ctx, graph_path, data_path, mechanism_type, outdir):
         raise click.ClickException(str(e))
 
     graph = np.load(graph_path)
-    data = pd.read_csv(data_path)
+    data = _read_numeric_data(data_path, index_col)
     scm, dag, lagged_df = fit_scm(graph, data, mechanism_type=mechanism_type)
 
     os.makedirs(outdir, exist_ok=True)
@@ -2741,8 +2747,9 @@ def dowhy_fit_scm(ctx, graph_path, data_path, mechanism_type, outdir):
     "data_path",
     required=True,
     type=click.Path(exists=True),
-    help="CSV data file (normal/training data).",
+    help="Data file of normal/training data (CSV, TSV, parquet or feather).",
 )
+@_index_col_option
 @click.option(
     "--target", required=True, help="Target variable to explain anomaly in (e.g. X2)."
 )
@@ -2778,6 +2785,7 @@ def dowhy_root_cause(
     ctx,
     graph_path,
     data_path,
+    index_col,
     target,
     anomaly_json,
     anomaly_index,
@@ -2795,7 +2803,7 @@ def dowhy_root_cause(
         raise click.ClickException(str(e))
 
     graph = np.load(graph_path)
-    data = pd.read_csv(data_path)
+    data = _read_numeric_data(data_path, index_col)
     scm, dag, lagged_df = fit_scm(graph, data, mechanism_type=mechanism_type)
 
     if anomaly_json:
@@ -2819,8 +2827,13 @@ def dowhy_root_cause(
 @dowhy_group.command("validate")
 @click.argument("graph_path", metavar="GRAPH", type=click.Path(exists=True))
 @click.option(
-    "--data", "data_path", required=True, type=click.Path(exists=True), help="CSV data."
+    "--data",
+    "data_path",
+    required=True,
+    type=click.Path(exists=True),
+    help="Data file (CSV, TSV, parquet or feather).",
 )
+@_index_col_option
 @click.option(
     "--test",
     "test_type",
@@ -2843,7 +2856,7 @@ def dowhy_root_cause(
     show_default=True,
 )
 @click.pass_context
-def dowhy_validate(ctx, graph_path, data_path, test_type, mechanism_type):
+def dowhy_validate(ctx, graph_path, data_path, index_col, test_type, mechanism_type):
     """Validate the discovered graph against data (no ground truth needed).
 
     GRAPH is a .npy file produced by the discover command.
@@ -2860,7 +2873,7 @@ def dowhy_validate(ctx, graph_path, data_path, test_type, mechanism_type):
         raise click.ClickException(str(e))
 
     graph = np.load(graph_path)
-    data = pd.read_csv(data_path)
+    data = _read_numeric_data(data_path, index_col)
 
     if test_type in ("transition", "all"):
         click.echo("\n--- Transition-Structure Validation ---")
@@ -2906,8 +2919,13 @@ def dowhy_validate(ctx, graph_path, data_path, test_type, mechanism_type):
 @dowhy_group.command("strength")
 @click.argument("graph_path", metavar="GRAPH", type=click.Path(exists=True))
 @click.option(
-    "--data", "data_path", required=True, type=click.Path(exists=True), help="CSV data."
+    "--data",
+    "data_path",
+    required=True,
+    type=click.Path(exists=True),
+    help="Data file (CSV, TSV, parquet or feather).",
 )
+@_index_col_option
 @click.option("--target", required=True, help="Target variable (e.g. Mek).")
 @click.option(
     "--mechanism",
@@ -2917,7 +2935,7 @@ def dowhy_validate(ctx, graph_path, data_path, test_type, mechanism_type):
     show_default=True,
 )
 @click.pass_context
-def dowhy_strength(ctx, graph_path, data_path, target, mechanism_type):
+def dowhy_strength(ctx, graph_path, data_path, index_col, target, mechanism_type):
     """Compute arrow strength and parent relevance for a target variable.
 
     GRAPH is a .npy file produced by the discover command.
@@ -2928,7 +2946,7 @@ def dowhy_strength(ctx, graph_path, data_path, target, mechanism_type):
         raise click.ClickException(str(e))
 
     graph = np.load(graph_path)
-    data = pd.read_csv(data_path)
+    data = _read_numeric_data(data_path, index_col)
 
     click.echo(f"\n--- Arrow Strength: → {target} ---")
     strengths = arrow_strength(graph, data, target, mechanism_type=mechanism_type)
@@ -2946,15 +2964,16 @@ def dowhy_strength(ctx, graph_path, data_path, target, mechanism_type):
     "data_old_path",
     required=True,
     type=click.Path(exists=True),
-    help="Reference period CSV.",
+    help="Reference-period data file (CSV, TSV, parquet or feather).",
 )
 @click.option(
     "--data-new",
     "data_new_path",
     required=True,
     type=click.Path(exists=True),
-    help="New/current period CSV.",
+    help="New/current-period data file (CSV, TSV, parquet or feather).",
 )
+@_index_col_option
 @click.option("--target", required=True, help="Target variable to explain shift in.")
 @click.option(
     "--mechanism",
@@ -2968,7 +2987,14 @@ def dowhy_strength(ctx, graph_path, data_path, target, mechanism_type):
 )
 @click.pass_context
 def dowhy_drift(
-    ctx, graph_path, data_old_path, data_new_path, target, mechanism_type, robust
+    ctx,
+    graph_path,
+    data_old_path,
+    data_new_path,
+    index_col,
+    target,
+    mechanism_type,
+    robust,
 ):
     """Attribute a distributional shift in TARGET to upstream mechanism changes.
 
@@ -2980,8 +3006,9 @@ def dowhy_drift(
         raise click.ClickException(str(e))
 
     graph = np.load(graph_path)
-    data_old = pd.read_csv(data_old_path)
-    data_new = pd.read_csv(data_new_path)
+    # One --index-col for both periods: they are the same table at two times.
+    data_old = _read_numeric_data(data_old_path, index_col)
+    data_new = _read_numeric_data(data_new_path, index_col)
 
     click.echo(f"\n--- Distribution Change: {target} ---")
     result = distribution_change(

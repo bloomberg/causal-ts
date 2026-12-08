@@ -33,6 +33,10 @@ class IndexColumnError(ValueError):
     """:func:`read_dataframe` was given an ``index_col`` the file does not have."""
 
 
+class UnsupportedFormatError(ValueError):
+    """The file extension is not a format :func:`read_dataframe` can read."""
+
+
 def read_dataframe(path: str, index_col: str | int | None = None) -> pd.DataFrame:
     """Read a tabular time series from ``path``, dispatching on file extension.
 
@@ -101,7 +105,7 @@ def _read_table(path: str) -> pd.DataFrame:
                 "Install it with: pip install causalts[parquet]"
             ) from exc
 
-    raise ValueError(
+    raise UnsupportedFormatError(
         f"Unsupported file format '{ext}' for '{path}'. "
         "Supported: .csv (.csv.gz, .csv.bz2, .csv.zip, .csv.xz, .csv.zst), "
         ".tsv, .parquet, .pq, .feather"

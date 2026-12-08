@@ -147,7 +147,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `var_em_impute:` and names the column(s), like `mi_impute` does. It used to
   fail deep inside statsmodels or pandas with a message that did not name the
   column. The check runs before the no-missing-values return (#256).
-
+* The `dowhy` subcommands (`effect`, `fit-scm`, `root-cause`, `validate`, `strength`, `drift`) read their data the way `discover` does: they accept `--index-col`, read CSV, TSV, parquet and feather files, and stop with a usage error naming any non-numeric column. A date column left in the data used to become the first variable, so `dowhy effect` matched every graph row to the wrong name and reported an effect of exactly 0 with exit code 0, and `dowhy validate` crashed on the date string (#260). In `drift`, one `--index-col` applies to both files. The format comes from the file extension; an unsupported extension (e.g. `.txt`) is now a usage error in every command that reads data, not a traceback.
 * `compute_association_matrix` / `corrplot` with `metric="dcor"` or a callable drop
   missing rows per pair, like the pandas presets, instead of turning a variable's whole
   row and column NaN when it has one missing value (#247). Callables now get
@@ -186,6 +186,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   of a statsmodels `ValueError`. A column with no observed values now raises a
   `ValueError` naming it, instead of being returned all-NaN with a "singular matrix"
   warning (#219).
+* `graph_to_networkx`'s final cycle error now depends on `cycle_resolution`:
+  `"drop"` and `"first"` only resolve opposing lag-0 pairs, so when any other
+  lag-0 cycle survives one of them the error asks the caller to orient or remove
+  a lag-0 edge instead of recommending the policy already in use. Under
+  `"error"` the same check is only reachable for a cycle neither policy can
+  resolve, so its message no longer recommends one either. A lag-0 self-loop is
+  such a cycle only in `mode="transition"`; `"unrolled"` skips self-loops as it
+  builds the graph. An unknown `cycle_resolution` now raises `ValueError`, as an
+  unknown `mode` already did. `fit_scm`'s docstring records that it builds the
+  graph with `"drop"` and may still raise on such a cycle (#226).
 * `discover --json` listed the C node as `C<index>` (which could clash with a real
   column) and counted its links in `diagnostics`. C-node edges now take the result's
   `c_node_names` (made unique against the columns) and carry `"c_node": true`, and
