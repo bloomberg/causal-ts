@@ -1788,6 +1788,28 @@ def test_discover_knowledge_outside_the_searched_lags_leaves_no_output(tmp_path)
 
 
 @pytest.mark.parametrize(
+    "algorithm, extra, knowledge",
+    [
+        # PCMCI (tau_min=0) cannot express a one-way lag-0 constraint.
+        ("pcmci", [], {"exogenous": ["rain"]}),
+        # Cedar without --include-lag0 does not search lag 0.
+        ("cedar", [], {"require": [{"cause": "rain", "effect": "river", "lags": [0]}]}),
+    ],
+)
+def test_discover_knowledge_engine_refusal_leaves_no_output(
+    tmp_path, algorithm, extra, knowledge
+):
+    csv = _rain_river(tmp_path)
+    kn = _knowledge_file(tmp_path, knowledge)
+    res, out = _discover(
+        tmp_path, csv, "-a", algorithm, "--max-lag", "1", *extra, "--knowledge", str(kn)
+    )
+    assert res.exit_code == 2, res.output
+    assert "--knowledge" in res.output
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
     "algorithm", ["granger", "lasso-var", "varlingam", "grace-ss", "lpcmci"]
 )
 def test_discover_knowledge_refused_for_algorithms_without_it(tmp_path, algorithm):

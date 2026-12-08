@@ -332,10 +332,11 @@ def _load_knowledge(path, algorithm):
     return kn
 
 
-def _check_knowledge_names(kn, columns, lags=None):
-    """Refuse knowledge naming a variable the data does not have, or that does
-    not compile against the searched ``lags`` (e.g. a required edge at a lag
-    above ``--max-lag``, or contradictory constraints)."""
+def _check_knowledge_names(kn, columns, lags=None, algorithm=None, include_lag0=True):
+    """Refuse knowledge naming a variable the data does not have, or that the
+    chosen algorithm would reject (a lag outside the searched ``lags``,
+    contradictory constraints, or what PCMCI cannot express at lag 0), before
+    any output is written."""
     if kn is None:
         return
     known = set(map(str, columns))
@@ -345,11 +346,26 @@ def _check_knowledge_names(kn, columns, lags=None):
             f"unknown variable(s) {unknown}; the data has {list(map(str, columns))}",
             param_hint="--knowledge",
         )
-    if lags is not None:
-        try:
-            kn.compile([str(c) for c in columns], lags)
-        except ValueError as err:
-            raise click.BadParameter(str(err), param_hint="--knowledge") from None
+    if lags is None:
+        return
+    names = [str(c) for c in columns]
+    try:
+        if algorithm in ("pcmci", "pcmciplus"):
+            # The engine's own translation, with the CLI's settings (tau_min=0,
+            # default fdr_method), so its lag-0 refusals surface here.
+            from .tigramite_discovery import _knowledge_link_assumptions
+
+            _knowledge_link_assumptions(
+                kn, names, 0, max(lags), algorithm == "pcmciplus", {}, "none"
+            )
+        else:
+            any_lag0 = True
+            if algorithm == "cedar" and not include_lag0:
+                # Cedar searches lag 0 only with --include-lag0.
+                any_lag0, lags = False, [lag for lag in lags if lag > 0]
+            kn.compile(names, lags, any_lag0=any_lag0)
+    except ValueError as err:
+        raise click.BadParameter(str(err), param_hint="--knowledge") from None
 
 
 def _knowledge_check_summary(result, kn):
@@ -1289,6 +1305,8 @@ def discover(
         kn,
         df.columns,
         sorted({0, *lag_list_parsed}) if lag_list_parsed else range(max_lag + 1),
+        algorithm=algorithm,
+        include_lag0=include_lag0,
     )
     outdir = _make_output_dir(ctx.obj["output_dir"], f"discover_{algorithm}")
     var_name_list = list(df.columns)
