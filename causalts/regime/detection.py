@@ -10,17 +10,73 @@ from typing import Protocol
 import numpy as np
 import pandas as pd
 
+#: Label for a row that carries no regime because its indicator is missing.
+#: ``run_regime_discovery`` already ignores labels outside ``[0, n_regimes)``
+#: and reports how many rows it ignored, so the sentinel needs no special
+#: case downstream.
+REGIME_UNASSIGNED = -1
+
+_INT32 = np.iinfo(np.int32)
+
+
+def normalize_regime_labels(values) -> np.ndarray:
+    """Normalize regime labels to ``int32``, mapping missing values to
+    ``REGIME_UNASSIGNED``.
+
+    A missing indicator cannot be assigned a regime: ``np.digitize`` sorts
+    NaN above every threshold, and casting NaN to ``int32`` yields an
+    undefined integer (``INT_MIN`` on some platforms, ``0`` on others), so
+    both detectors used to answer silently and platform-dependently. Rows
+    with a missing value become ``REGIME_UNASSIGNED`` instead.
+
+    Non-missing values must be whole numbers inside the ``int32`` range.
+    A fractional label such as ``1.5`` means the column is not a regime
+    label, so it raises ``ValueError`` instead of being truncated, and so
+    do an infinite value and an out-of-range one.
+    """
+    try:
+        arr = np.asarray(values, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"regime labels must be numeric: {exc}") from exc
+    missing = np.isnan(arr)
+    out = np.full(arr.shape, REGIME_UNASSIGNED, dtype=np.int32)
+    observed = arr[~missing]
+    if observed.size == 0:
+        return out
+    if not np.isfinite(observed).all():
+        raise ValueError("regime labels must be finite: found an infinite value")
+    fractional = observed != np.floor(observed)
+    if fractional.any():
+        raise ValueError(
+            f"regime labels must be whole numbers, got {float(observed[fractional][0])!r}"
+        )
+    out_of_range = (observed < _INT32.min) | (observed > _INT32.max)
+    if out_of_range.any():
+        raise ValueError(
+            f"regime label {float(observed[out_of_range][0])!r} is outside the int32 range"
+        )
+    out[~missing] = observed.astype(np.int32)
+    return out
+
 
 class RegimeDetector(Protocol):
     """Protocol for regime assignment strategies."""
 
     def assign(self, df: pd.DataFrame) -> np.ndarray:
-        """Return int array of length T with labels in [0, n_regimes)."""
+        """Return int array of length T with labels in [0, n_regimes).
+
+        Rows whose indicator is missing carry ``REGIME_UNASSIGNED`` (-1)
+        instead of a made-up regime.
+        """
         ...
 
 
 class QuantileRegimeDetector:
-    """Assign regimes by quantile thresholds of a summary statistic."""
+    """Assign regimes by quantile thresholds of a summary statistic.
+
+    Rows whose indicator is missing get ``REGIME_UNASSIGNED`` (-1) instead
+    of the regime that ``np.digitize`` would give a NaN (the top one).
+    """
 
     def __init__(
         self,
@@ -43,18 +99,30 @@ class QuantileRegimeDetector:
         elif self.stat == "max":
             indicator = sub.max(axis=1)
         elif self.stat == "sum":
-            indicator = sub.sum(axis=1)
+            # min_count keeps an all-missing row missing instead of 0.0.
+            indicator = sub.sum(axis=1, min_count=1)
         else:
             raise ValueError(f"Unknown stat: {self.stat!r}")
 
+        values = np.asarray(indicator, dtype=np.float64)
+        missing = np.isnan(values)
+        labels = np.full(values.shape, REGIME_UNASSIGNED, dtype=np.int32)
+        observed = values[~missing]
+        if observed.size == 0:
+            return labels  # nothing to threshold on: every row stays unassigned
         thresholds = np.nanquantile(
-            indicator, np.linspace(0, 1, self.n_regimes + 1)[1:-1]
+            observed, np.linspace(0, 1, self.n_regimes + 1)[1:-1]
         )
-        return np.digitize(indicator, thresholds).astype(np.int32)
+        labels[~missing] = np.digitize(observed, thresholds).astype(np.int32)
+        return labels
 
 
 class ColumnRegimeDetector:
-    """Assign regimes from an explicit indicator array or column name."""
+    """Assign regimes from an explicit indicator array or column name.
+
+    Missing values become ``REGIME_UNASSIGNED`` (-1); fractional, infinite
+    and out-of-``int32`` values raise ``ValueError`` instead of being cast.
+    """
 
     def __init__(self, indicator: np.ndarray | str, n_regimes: int | None = None):
         self._indicator = indicator
@@ -62,10 +130,10 @@ class ColumnRegimeDetector:
 
     def assign(self, df: pd.DataFrame) -> np.ndarray:
         if isinstance(self._indicator, str):
-            labels = df[self._indicator].values.astype(np.int32)
+            values = df[self._indicator].values
         else:
-            labels = np.asarray(self._indicator, dtype=np.int32)
-        return labels
+            values = self._indicator
+        return normalize_regime_labels(values)
 
 
 class SeasonalRegimeDetector:

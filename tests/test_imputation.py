@@ -150,6 +150,52 @@ def test_var_em_all_nan_column_raises(T):
         var_em_impute(df)
 
 
+def _with_column(df, name, values):
+    return df.assign(**{name: values})
+
+
+@pytest.mark.parametrize(
+    "name, values",
+    [
+        ("date", lambda T: pd.date_range("2020-01-01", periods=T)),
+        ("sector", lambda T: np.where(np.arange(T) % 2, "tech", "energy")),
+        ("flag", lambda T: np.arange(T) % 2 == 0),
+        ("z", lambda T: np.arange(T, dtype=float) * (1 + 1j)),
+    ],
+    ids=["datetime", "text", "boolean", "complex"],
+)
+@pytest.mark.parametrize("with_gaps", [True, False], ids=["gaps", "no_gaps"])
+def test_var_em_rejects_columns_that_are_not_continuous_numeric(
+    name, values, with_gaps
+):
+    df = _make_var1_data(T=80, K=3)
+    if with_gaps:
+        df.iloc[[10, 30], 1] = np.nan
+    df = _with_column(df, name, values(len(df)))
+    with pytest.raises(ValueError, match=rf"^var_em_impute: column\(s\) \['{name}'\]"):
+        var_em_impute(df)
+
+
+def test_var_em_rejects_columns_names_every_bad_column_and_suggests_a_fix():
+    df = _make_var1_data(T=80, K=3)
+    df.iloc[[10, 30], 1] = np.nan
+    df = df.assign(date=pd.date_range("2020-01-01", periods=len(df)), sector="tech")
+    with pytest.raises(ValueError) as excinfo:
+        var_em_impute(df)
+    message = str(excinfo.value)
+    assert message.startswith("var_em_impute:")
+    assert "'date'" in message and "'sector'" in message
+    assert 'df.set_index("date")' in message
+
+
+def test_var_em_accepts_integer_and_float_columns():
+    df = _make_var1_data(T=80, K=3)
+    df["X0"] = (df["X0"] * 10).astype(int)
+    df.iloc[[10, 30], 1] = np.nan
+    filled = var_em_impute(df)
+    assert not filled.isna().any().any()
+
+
 def test_var_em_fully_observed_constant_column():
     df = _make_var1_data(T=80, K=3)
     df.iloc[[5, 20, 41], 0] = np.nan
