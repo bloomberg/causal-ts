@@ -171,6 +171,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `var_em_impute` and `mi_impute` reject frames with duplicate column labels up
+  front, naming the repeated labels, instead of failing with an unrelated pandas
+  error or a misleading "not continuous numeric data" message (#250).
 * `causal-ts plot` labels a graph from `discover` with the variable names saved in
   its `summary.json` (plus `C` labels for the time-index rows) instead of `0, 1, 2, ...`,
   and `--var-names` may list just the observed variables of such a graph. Any other

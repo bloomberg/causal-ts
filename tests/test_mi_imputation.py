@@ -82,6 +82,18 @@ def test_mi_impute_rejects_bad_input():
         mi_impute(empty)
 
 
+@pytest.mark.parametrize("model", ["var", "spline"])
+def test_mi_impute_rejects_duplicate_column_names(model):
+    df = _chain(0, T=60, rate=0.2)
+    df.columns = ["a", "a", "c"]
+    with pytest.raises(
+        ValueError,
+        match=r"^mi_impute: duplicate column name\(s\) \['a'\]; "
+        r"rename them before imputing\.$",
+    ):
+        mi_impute(df, model=model)
+
+
 # ----------------------------------------------------------------- pooling
 
 

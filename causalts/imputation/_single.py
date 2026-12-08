@@ -8,6 +8,8 @@ import warnings
 import numpy as np
 import pandas as pd
 
+from ._validate import check_unique_columns
+
 
 def _initial_fill(df: pd.DataFrame) -> pd.DataFrame:
     filled = df.copy()
@@ -57,9 +59,10 @@ def var_em_impute(
     Raises
     ------
     ValueError
-        If ``df`` has missing values and a column has no observed values, since
-        there is nothing to impute that column from. The message names the
-        column(s).
+        If ``df`` has duplicate column labels, since columns are addressed by
+        name, or if ``df`` has missing values and a column has no observed
+        values, since there is nothing to impute that column from. The message
+        names the column(s).
     ValueError
         If a column is not continuous numeric data: a date or text column, a
         Boolean column or a complex column. The message names the column(s).
@@ -119,6 +122,8 @@ def var_em_impute(
     >>> filled.mask(df.isna()).equals(df)
     True
     """
+    # Duplicate labels first: df[c] below would return a frame for them.
+    check_unique_columns(df, "var_em_impute")
     # The column check comes before the no-missing-values return, so a frame with a
     # date or text column is refused whether or not it has gaps. Boolean and complex
     # columns are refused too: pandas calls Boolean numeric, and a complex column

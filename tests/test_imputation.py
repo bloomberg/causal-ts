@@ -58,6 +58,20 @@ def test_var_em_no_nans():
     pd.testing.assert_frame_equal(result, df)
 
 
+@pytest.mark.parametrize("with_nan", [False, True], ids=["no_gaps", "gaps"])
+def test_var_em_rejects_duplicate_column_names(with_nan):
+    df = _make_var1_data(T=60, K=3)
+    df.columns = ["X0", "X0", "X2"]
+    if with_nan:
+        df.iloc[5, 0] = np.nan
+    with pytest.raises(
+        ValueError,
+        match=r"^var_em_impute: duplicate column name\(s\) \['X0'\]; "
+        r"rename them before imputing\.$",
+    ):
+        var_em_impute(df)
+
+
 def test_var_em_no_nans_in_output():
     df, _, _ = _mask_nan(_make_var1_data(T=100, K=3), frac=0.10)
     result = var_em_impute(df, p=1, max_iter=10)

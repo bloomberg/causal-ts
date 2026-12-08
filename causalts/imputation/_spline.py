@@ -405,8 +405,6 @@ def _spline_impute(df, m, seed, n_lags, n_sweeps, exog, ridge, order="most_missi
     """``mi_impute(model="spline")``; arguments as there, ``n_sweeps`` resolved."""
     miss0 = df.isna().to_numpy()
     order_idx = _resolve_order(order, miss0, df.columns)
-    if len(set(df.columns)) != len(df.columns):
-        raise ValueError("mi_impute(model='spline'): column names must be unique")
     prep = _check_and_standardise(df, m, seed, n_lags, n_sweeps, exog, ridge)
     if prep is None:
         return [df.copy() for _ in range(int(m))]
