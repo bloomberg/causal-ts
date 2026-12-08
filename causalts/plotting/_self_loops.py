@@ -12,6 +12,8 @@ import numpy as np
 from matplotlib.patches import FancyArrowPatch
 from matplotlib.path import Path
 
+from ._theme import theme_color, tweak
+
 
 def _self_loop_angle(i, pos, edges):
     """Centre and width (radians) of the widest gap between node *i*'s edges.
@@ -136,9 +138,11 @@ def draw_loops(
                 *xy,
                 marker=_END_MARKERS[symbol],
                 markersize=3 + lw,
-                markerfacecolor="white" if symbol == "o" else color,
+                markerfacecolor=(
+                    theme_color(None, "background") if symbol == "o" else color
+                ),
                 markeredgecolor=color,
-                markeredgewidth=max(lw * 0.6, 0.8),
+                markeredgewidth=max(lw * 0.6, tweak("endpoint_ring_width", 0.8)),
                 linestyle="none",
                 clip_on=False,
                 zorder=zorder + 0.5,

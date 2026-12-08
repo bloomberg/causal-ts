@@ -98,6 +98,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   orientation needs them. Off by default.
 * The background knowledge notebook (`examples/background_knowledge.ipynb`) covers the
   full `CausalKnowledge` API.
+* Plotting themes: `set_theme("dark")` switches every plot for the session,
+  `with plot_theme("dark"):` themes one block, and `get_theme()` returns the active
+  theme; the light theme stays the default. Custom themes take `colors=` / `rc=`
+  overrides or `get_theme("dark").derive(...)`. Colour parameters that defaulted to a
+  fixed colour now default to None (or `"auto"` where None already had a meaning) and
+  follow the theme; default output is unchanged.
+* `plot_graph` and `compare_graphs`: `latent_nodes` draws unobserved variables with a
+  dashed outline and dashed links; `highlight_nodes`, `highlight_edges` and
+  `highlight_incident` draw the chosen nodes and links in full and fade the rest
+  (`fade_alpha`, `fade_color`).
+* `compare_graphs`: `node_color` takes a `{name_or_index: colour}` dict or one colour
+  per node; `legend_entries="present"` lists only the categories drawn and
+  `return_legend_handles=True` returns the handles for a shared legend; `link_labels`
+  (`"all"`, `"errors"`, `"none"` or a callable), `split_mixed_labels` and
+  `avoid_label_overlap` control the lag labels.
+* `plot_lag_metrics(style=...)`: `"circle"`, `"square"` and `"number"` cells in the
+  style of `corrplot`, next to the default `"heatmap"`.
+* `causal-ts plot`: `--node-size`, `--positions` (a JSON file of node to `[x, y]`) and
+  `--self-loops/--no-self-loops` for network plots.
 
 ### Changed
 
@@ -139,6 +158,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   cap the conditioning combinations tried, may change.
 * More tests: forecasting, plotting, the DoWhy bridge, GRACE, the CLI, the Tigramite
   wrappers and the data generators.
+* `corrplot` sizes coefficient numbers by magnitude, like `pairs_panel`, colours numbers
+  on white by sign, and outlines `diag="hist"` bars; plots showing numbers default to
+  about an inch per cell. Pass `scale_numbers=False` for the previous look.
+* `plot_graph`: `node_size` defaults to None, which sizes nodes to fit the longest
+  variable name (0.2 to 0.35; wider names get an elliptical node). Pass `node_size=0.2`
+  for the previous fixed size. Lag labels are bold black text on a white halo above
+  the edges, as in `compare_graphs`; `link_label_style="outline"` gives the previous
+  look.
+* `compare_graphs`: the default `legend_loc="best"` also avoids edges and lag labels,
+  and moves the legend below the graph when no spot inside the axes is clear.
 
 ### Fixed
 
@@ -333,6 +362,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   where the target is observed, and leaves a variable with an empty blanket unchanged
   (it regressed the target on itself). Lags from a stepped `lag_list` are mapped
   correctly (#141).
+* `corrplot`: `tl_pos="ld"` and `"d"` drew no labels and `tl_offset` was ignored; an
+  unknown `tl_pos`, `cl_pos` or `type` now raises `ValueError` and an unknown keyword
+  `TypeError`; an empty `sig_level` list with `insig="blank"` or `"label_sig"` no longer
+  crashes.
+* `plot_lag_probability`: the `band` overlay did not line up with the heatmap rows when
+  lags were not 1 apart.
+* `plot_graph` ignored `title` when `fig_ax` was given, and `plot_time_series_graph`
+  drew a title on top of its `t-k` column labels.
 
 ## [0.28.1]
 

@@ -304,6 +304,120 @@ def test_plot_rejects_a_bad_figsize(tmp_path, files):
     assert "figsize must be two numbers" in res.output
 
 
+def _spy_plot_graph(monkeypatch):
+    """Record plot_graph's kwargs while still drawing the figure."""
+    import causalts.plotting._core as core
+
+    calls = []
+    real = core.plot_graph
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(core, "plot_graph", spy)
+    return calls
+
+
+def test_plot_node_size_positions_and_self_loops_reach_plot_graph(
+    tmp_path, files, monkeypatch
+):
+    calls = _spy_plot_graph(monkeypatch)
+    pos = tmp_path / "pos.json"
+    pos.write_text(json.dumps({"A": [0, 0], "B": [1, 0.5], "2": [2, 0]}))
+    res = _invoke(
+        tmp_path,
+        [
+            "plot",
+            files["graph"],
+            "--var-names",
+            "A,B,C",
+            "--node-size",
+            "0.3",
+            "--positions",
+            str(pos),
+            "--self-loops",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    (kw,) = calls
+    assert kw["node_size"] == 0.3
+    assert kw["show_self_loops"] is True
+    # Rescaled to -1..1 with the aspect kept.
+    np.testing.assert_allclose(kw["node_pos"]["x"], [-1, 0, 1])
+    np.testing.assert_allclose(kw["node_pos"]["y"], [-0.25, 0.25, -0.25])
+
+
+def test_plot_positions_in_any_units_give_the_same_layout(tmp_path, files, monkeypatch):
+    calls = _spy_plot_graph(monkeypatch)
+    for scale, name in ((1, "a.json"), (250, "b.json")):
+        pos = tmp_path / name
+        pos.write_text(
+            json.dumps(
+                {
+                    k: [scale * x, scale * y]
+                    for k, (x, y) in {"0": (0, 0), "1": (1, 0.5), "2": (2, 0)}.items()
+                }
+            )
+        )
+        res = _invoke(tmp_path, ["plot", files["graph"], "--positions", str(pos)])
+        assert res.exit_code == 0, res.output
+    a, b = (c["node_pos"] for c in calls)
+    np.testing.assert_allclose(a["x"], b["x"])
+    np.testing.assert_allclose(a["y"], b["y"])
+
+
+def test_plot_defaults_leave_node_size_and_loops_to_plot_graph(
+    tmp_path, files, monkeypatch
+):
+    calls = _spy_plot_graph(monkeypatch)
+    res = _invoke(tmp_path, ["plot", files["graph"], "--no-self-loops"])
+    assert res.exit_code == 0, res.output
+    (kw,) = calls
+    assert not {"node_size", "node_pos", "show_self_loops"} & set(kw)
+
+
+@pytest.mark.parametrize(
+    "content, message",
+    [
+        ({"0": [0, 0], "1": [1, 1]}, "no position for node '2'"),
+        ({"0": [0, 0], "1": [1, 1], "2": "far"}, "must be [x, y]"),
+        ({"0": [0, 0], "1": [1, 1], "2": "12"}, "must be [x, y]"),
+        ({"0": [0, 0], "1": [1, 1], "2": {"x": 1, "y": 2}}, "must be [x, y]"),
+        ({"0": [0, 0], "1": [1, 1], "2": [float("nan"), 0]}, "finite numbers"),
+        ({"0": [0, 0], "1": [1, 1], "2": [0, float("inf")]}, "finite numbers"),
+        ({"0": [0, 0], "1": [1, 1], "2": [True, 0]}, "must be [x, y]"),
+        ([[0, 0]], "JSON object"),
+    ],
+)
+def test_plot_rejects_bad_positions(tmp_path, files, content, message):
+    pos = tmp_path / "pos.json"
+    pos.write_text(json.dumps(content))
+    res = _invoke(tmp_path, ["plot", files["graph"], "--positions", str(pos)])
+    assert res.exit_code != 0
+    assert message in res.output
+
+
+def test_plot_node_size_help_names_both_defaults(tmp_path):
+    res = _invoke(tmp_path, ["plot", "--help"])
+    assert res.exit_code == 0
+    text = " ".join(res.output.split())
+    assert "(network); 0.1 for time-series" in text
+
+
+def test_plot_network_only_flags_reject_time_series(tmp_path, files):
+    res = _invoke(
+        tmp_path, ["plot", files["graph"], "--type", "time-series", "--self-loops"]
+    )
+    assert res.exit_code != 0
+    assert "network only" in res.output
+    res = _invoke(
+        tmp_path,
+        ["plot", files["graph"], "--type", "time-series", "--node-size", "0.05"],
+    )
+    assert res.exit_code == 0, res.output
+
+
 @pytest.fixture
 def plotted_labels(monkeypatch):
     """Record the ``var_names`` ``plot`` hands to ``plot_graph``."""

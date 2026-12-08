@@ -111,6 +111,43 @@ def test_plot_lag_probability_places_uneven_lags_at_their_values():
         plot_lag_probability(prob, [3, 2, 1])
 
 
+def _band_y_range(ax):
+    # PolyCollection, not FillBetweenPolyCollection (Matplotlib >= 3.10 only)
+    from matplotlib.collections import PolyCollection
+
+    (band,) = [c for c in ax.collections if isinstance(c, PolyCollection)]
+    y = band.get_paths()[0].vertices[:, 1]
+    return y.min(), y.max()
+
+
+def test_plot_lag_probability_uneven_lags_cell_and_band_contain_the_lag():
+    # lag 5 among [0, 1, 2, 5, 10]
+    lags = np.array([0, 1, 2, 5, 10])
+    prob = np.zeros((6, len(lags)))
+    prob[:, 3] = 1.0
+    five = np.full(6, 5.0)
+    fig, ax = plot_lag_probability(prob, lags, path=five, band=(five, five))
+    (mesh,) = [c for c in ax.collections if c.get_array() is not None]
+    y_edges = np.unique(mesh.get_coordinates()[..., 1])
+    row = int(np.argmax(mesh.get_array().reshape(len(lags), -1)[:, 0]))
+    assert y_edges[row] < 5 < y_edges[row + 1]
+    assert ax.lines[0].get_ydata()[0] == 5.0
+    # the band covers exactly the lag-5 row, not a fixed +-0.5
+    np.testing.assert_allclose(_band_y_range(ax), (y_edges[row], y_edges[row + 1]))
+    plt.close("all")
+
+
+@pytest.mark.parametrize(
+    "lags, expected",
+    [([1, 2, 3, 4], (1.5, 3.5)), ([2, 4, 6, 8], (3.0, 7.0)), ([1, 2, 4, 8], (1.5, 6))],
+)
+def test_plot_lag_probability_band_spans_whole_rows(lags, expected):
+    lo, hi = np.full(5, float(lags[1])), np.full(5, float(lags[2]))
+    fig, ax = plot_lag_probability(np.full((5, 4), 0.25), lags, band=(lo, hi))
+    np.testing.assert_allclose(_band_y_range(ax), expected)
+    plt.close("all")
+
+
 def test_ring_layout_draws_one_attached_arrow_per_link():
     from matplotlib.patches import Polygon
 

@@ -9,6 +9,7 @@ significance overlays, confidence intervals, and hierarchical ordering.
 """
 
 import html
+import math
 
 import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
@@ -17,6 +18,7 @@ import pandas as pd
 import scipy.cluster.hierarchy as hierarchy
 import scipy.spatial.distance as distance
 import scipy.stats as stats
+from matplotlib.artist import Artist
 from matplotlib.collections import PatchCollection
 from matplotlib.lines import Line2D
 from matplotlib.patches import (
@@ -24,6 +26,17 @@ from matplotlib.patches import (
     Ellipse,
     Rectangle,
     Wedge,
+)
+from matplotlib.textpath import text_to_path
+
+from ._theme import (
+    _contrast_mode,
+    contrast_text,
+    glyph_text_effects,
+    on_background,
+    style_colorbar,
+    theme_color,
+    tweak,
 )
 
 _VALID_METHODS = ("circle", "square", "ellipse", "number", "color", "shade", "pie")
@@ -33,6 +46,7 @@ _VALID_DIAG = ("names", "values", "blank", "hist", "glyph")
 _VALID_PLOT_CI = ("n", "square", "circle", "rect")
 _VALID_TL_POS = ("lt", "lb", "ld", "td", "l", "d", "n")
 _VALID_CL_POS = ("r", "b", "n")
+_VALID_TYPES = ("full", "upper", "lower")
 
 
 def _compute_pairwise_matrix(data, metric_fn):
@@ -169,6 +183,395 @@ def _get_norm(vmin, vmax, vcenter, diverging):
     return mcolors.Normalize(vmin=vmin, vmax=vmax)
 
 
+# Coefficient-number font sizes. ``scale_numbers=False`` uses the old fixed
+# sizes. ``scale_numbers=True`` sizes each number from the drawn geometry:
+# - ``method='number'`` (and overlays on glyphs without a size, e.g. 'color'):
+#   `pairs_panel`'s one-inch-panel size ``6 + 14 * magnitude``, scaled by the
+#   measured cell over pairs_panel's drawn panel width (same share of the cell);
+# - overlays on sized glyphs (circle, square, pie): the number's width is
+#   _GLYPH_FILL of the glyph's drawn width; when that would be under the 6 pt
+#   floor, the number goes just below the glyph instead at the floor size,
+#   or stays centred on it when there is no room below inside the cell or
+#   the caller fixed its colour (add_coef_col);
+# - every number is capped so it never exceeds _MAX_NUMBER_FILL of the cell.
+_NUMBER_FONTSIZE_FIXED = 10.0
+_COEF_FONTSIZE_FIXED = 8.0
+_MIN_NUMBER_FONTSIZE = 6.0
+_CELL_RULE_SLOPE = 14.0  # pt at magnitude 1 in a one-inch pairs_panel panel
+# pairs_panel's drawn panel (axes) width per inch of figsize / n (measured
+# 55-57 pt at 6, 10 and 15 variables, after its tight_layout).
+_PAIRS_PANEL_PT_PER_INCH = 56.0
+_GLYPH_FILL = 0.75
+# Margin to the cell edge (pairs_panel's widest "-1.00" reaches ~0.95).
+_MAX_NUMBER_FILL = 0.90
+# A number drawn beside (below) a small glyph: gap to the glyph, and the
+# margin it keeps to the cell's bottom edge, in cells.
+_BESIDE_GAP = 0.04
+_BESIDE_MARGIN = 0.04
+# Scaled numbers are coloured by sign like pairs_panel's (the theme's
+# pos_number / neg_number: Okabe-Ito blue / vermilion in the light theme,
+# readable on white even for small |r|) and use regular weight.
+# Numbers centred on a coloured glyph are black instead (sign colours read
+# poorly on mid-tone fills).
+_ON_GLYPH_NUMBER_COLOR = "black"
+# ... or white on a glyph darker than this luminance (e.g. the ends of most
+# colormaps), where black would be hard to read.
+_DARK_GLYPH_LUMINANCE = 0.3
+# An explicit add_coef_col this light can't move off its glyph onto white.
+_LIGHT_LUMINANCE = 0.8
+# Short labels ("1", "5") count as at least this many ems wide, so they can't
+# grow taller than the cell.
+_MIN_NUMBER_EMS = 1.5
+# Number-only default figure: n inches per side plus this (width, height) pad
+# for the labels and the colorbar.
+_NUMBER_FIG_PAD = (2.4, 1.6)
+# ...with the n-inch side capped here, so big matrices don't get huge figures
+# (their numbers shrink to the smaller cells instead).
+_MAX_NUMBER_FIG_SIDE = 20.0
+
+
+def _is_corr_like(values, is_corr, from_raw_preset):
+    """Whether |value| is already a [0, 1] magnitude (correlation-type input).
+
+    False for ``is_corr=False`` (checked first, so it also applies to raw
+    data); True for ``is_corr=True`` or raw data with a preset metric (all
+    bounded association measures). Auto-detected otherwise: every finite
+    value in [-1, 1], a symmetric matrix and a unit diagonal, so e.g. a
+    covariance of returns (~1e-4), a matrix of MI scores or directed edge
+    strengths is not mistaken for a correlation matrix just because its
+    values are small. A diagonal masked to NaN or zeroed out (common for
+    correlation matrices, but also how score matrices come) is no evidence on
+    its own, so it also needs a negative entry. When in doubt the answer is
+    False: a misread correlation matrix only gets its peak drawn at the
+    largest size, while a misread score matrix would have every number
+    squashed. The [-1, 1] bound allows floating-point rounding.
+    """
+    if is_corr is False:
+        return False
+    if from_raw_preset or is_corr is True:
+        return True
+    values = np.asarray(values, dtype=float)
+    finite = values[np.isfinite(values)]
+    if finite.size == 0 or np.any(np.abs(finite) > 1.0 + 1e-8):
+        return False
+    # Correlation matrices are symmetric; compare only pairs where both
+    # entries are finite, so a triangle masked to NaN (for type="upper" /
+    # "lower") still counts. With a unit diagonal (already strong evidence), a
+    # zero-filled triangle (np.triu / np.tril) is a mask too.
+    both = np.isfinite(values) & np.isfinite(values.T)
+    diag_all = np.diag(values)
+    diag_all = diag_all[np.isfinite(diag_all)]
+    if diag_all.size and np.allclose(diag_all, 1.0):
+        both &= (values != 0) & (values.T != 0)
+    if not np.allclose(values[both], values.T[both]):
+        return False
+    diag = np.diag(values)
+    diag = diag[np.isfinite(diag)]
+    if diag.size and np.allclose(diag, 1.0):
+        return True
+    if diag.size == 0 or np.all(diag == 0.0):
+        # masked diagonal: no evidence on its own; require a signed entry too
+        return bool(np.any(finite < 0))
+    return False
+
+
+def _visible_method(i, j, method, upper, lower, type_, diag):
+    """Glyph method drawn in cell (i, j), or None if the cell is not drawn.
+
+    The single source of the `diag` / `type` / upper-lower split visibility
+    rules, shared by the glyph loop, `_draw_coefficients` and
+    `_numbered_cells` so the number-scale peak can't drift from what is drawn.
+    """
+    if i == j and diag != "glyph":
+        return None
+    if upper is not None and lower is not None:
+        return _cell_method(i, j, method, upper, lower)
+    if type_ == "upper" and i > j:
+        return None
+    if type_ == "lower" and i < j:
+        return None
+    return method
+
+
+def _sig_threshold(sig_level):
+    """Largest significance level; an empty list falls back to 0.05."""
+    if isinstance(sig_level, (int, float)):
+        return sig_level
+    return max(sig_level) if len(sig_level) else 0.05
+
+
+def _numbered_cells(
+    n, method, upper, lower, type_, diag, add_coef, pvalues, sig_level, insig
+):
+    """Boolean (n, n) mask of the cells that get a coefficient number.
+
+    Mirrors the masks in the glyph loop (``method='number'`` cells) and in
+    `_draw_coefficients` (the `add_coef` overlay).
+    """
+    # Thresholds only matter for the insig modes that drop numbers.
+    use_p = (
+        pvalues is not None
+        and np.shape(pvalues) == (n, n)
+        and insig in ("blank", "label_sig")
+    )
+    threshold = _sig_threshold(sig_level) if use_p else None
+    mask = np.zeros((n, n), dtype=bool)
+    for i in range(n):
+        for j in range(n):
+            cell_method = _visible_method(i, j, method, upper, lower, type_, diag)
+            if cell_method is None:
+                continue
+            insig_p = use_p and pvalues[i, j] > threshold
+            glyph_number = cell_method == "number" and not (
+                insig_p and insig == "blank"
+            )
+            coef_number = add_coef and not (insig_p and insig == "label_sig")
+            mask[i, j] = glyph_number or coef_number
+    return mask
+
+
+def _magnitude_scale(values, mask, corr_like):
+    """Denominator that maps |value| to [0, 1] for number font scaling.
+
+    Correlation-like input uses |value| directly; anything else divides by
+    the largest |value| among the cells that get a number (`mask`), so the
+    largest number drawn gets the largest font.
+    """
+    if corr_like:
+        return 1.0
+    shown = np.abs(np.asarray(values, dtype=float)[mask])
+    shown = shown[np.isfinite(shown)]
+    if shown.size == 0 or shown.max() <= 0:
+        return 1.0
+    return float(shown.max())
+
+
+def _track_number(
+    number_texts, kind, artist, value, mag_scale, extent=None, movable=True
+):
+    """Record a number artist for `_NumberSizeFitter`.
+
+    Stores its magnitude (0..1), for overlays on a sized glyph the glyph's
+    drawn width in data units (one unit is one cell), and whether a number too
+    big for its glyph may move below it (False for an explicit `add_coef_col`,
+    which may not contrast with the background).
+    """
+    if mag_scale is not None and number_texts is not None:
+        mag = min(abs(value) / mag_scale, 1.0)
+        number_texts[kind].append((artist, mag, extent, movable))
+
+
+def _glyph_text_width(method, abs_norm, shrink):
+    """Horizontal room a glyph gives an overlaid number, in data units.
+
+    None for glyphs that use the cell rule instead: 'color', 'shade' and
+    'number' fill the cell or have no size, and a +-45 degree 'ellipse' thins
+    as |r| grows, so its horizontal chord would give the strongest values the
+    smallest font.
+    """
+    if method == "circle":
+        return max(0.05, abs_norm) * shrink  # the drawn diameter
+    if method == "square":
+        return max(0.05, abs_norm) * shrink
+    if method == "pie":
+        return shrink  # always a full circle
+    return None
+
+
+def _cell_rule_fontsize(mag, cell_pt):
+    """`pairs_panel`'s text size, scaled to a cell `cell_pt` points wide.
+
+    `pairs_panel` draws ``6 + 14 * magnitude`` pt in a one-inch panel, whose
+    drawn width is about _PAIRS_PANEL_PT_PER_INCH; scaling that by the cell
+    width gives a number the same share of its cell as in `pairs_panel`, at
+    every magnitude. Never below the 6 pt floor.
+    """
+    pairs_size = _MIN_NUMBER_FONTSIZE + _CELL_RULE_SLOPE * mag
+    return max(_MIN_NUMBER_FONTSIZE, pairs_size * cell_pt / _PAIRS_PANEL_PT_PER_INCH)
+
+
+def _on_glyph_color(fill):
+    """Colour for a number centred on a glyph filled with `fill`."""
+    if _contrast_mode():
+        return contrast_text(fill)
+    r, g, b, _ = mcolors.to_rgba(fill)
+    dark = 0.299 * r + 0.587 * g + 0.114 * b < _DARK_GLYPH_LUMINANCE
+    return "white" if dark else _ON_GLYPH_NUMBER_COLOR
+
+
+def _is_light(color):
+    """Whether a colour is too light to read on the white cell background
+    (luminance at or above _LIGHT_LUMINANCE), e.g. an explicit white
+    `add_coef_col`, which must then stay on its glyph."""
+    r, g, b, _ = mcolors.to_rgba(color)
+    return 0.299 * r + 0.587 * g + 0.114 * b >= _LIGHT_LUMINANCE
+
+
+def _effects_kw(effects):
+    """``path_effects`` kwargs: none when empty, so rcParams still apply."""
+    return {"path_effects": list(effects)} if effects else {}
+
+
+def _number_color(value, bg=None):
+    """Sign colour of a scaled coefficient number (as `pairs_panel`).
+
+    In the dark theme a colour too faint on a custom *bg* is swapped for a
+    readable one; the light theme keeps it.
+    """
+    color = theme_color(None, "neg_number" if value < 0 else "pos_number")
+    return on_background(color, keep_on_light=True, background=bg)
+
+
+def _cell_width_points(ax, at_draw=False):
+    """Width of one matrix cell in points.
+
+    At draw time the axes has already applied its aspect (and any axes
+    locator, e.g. an inset), so the current transform is final and must not
+    be disturbed. Before a draw, apply the aspect first, except for
+    locator-managed axes: ``apply_aspect()`` would reset them to their
+    original bounds (the draw-time refit measures those).
+    """
+    if not at_draw and ax.get_axes_locator() is None:
+        ax.apply_aspect()
+    x0 = ax.transData.transform((0.0, 0.0))[0]
+    x1 = ax.transData.transform((1.0, 0.0))[0]
+    return abs(x1 - x0) * 72.0 / ax.figure.dpi
+
+
+def _text_ems(artist):
+    """Width of a text in ems (layout width / font size), at least 1.5."""
+    prop = artist.get_fontproperties()
+    width, _, _ = text_to_path.get_text_width_height_descent(
+        artist.get_text(), prop, ismath=False
+    )
+    return max(_MIN_NUMBER_EMS, width / prop.get_size_in_points())
+
+
+def _text_height_ems(artist):
+    """Layout height of a one-line text in ems, as matplotlib lays it out.
+
+    Matplotlib makes a line at least as tall as "lp" (ascender + descender).
+    """
+    prop = artist.get_fontproperties()
+    size = prop.get_size_in_points()
+    heights = [
+        text_to_path.get_text_width_height_descent(s, prop, ismath=False)[1]
+        for s in (artist.get_text(), "lp")
+    ]
+    return max(heights) / size
+
+
+class _NumberSizeFitter(Artist):
+    """Fits scaled number sizes to the cell size, now and at every draw.
+
+    Added to the axes as an invisible child with the lowest zorder, so the
+    axes draws it before the numbers. Each render (after ``tight_layout``,
+    constrained layout, ``savefig``, a resize) then sizes them from the final
+    cell size, not the one at call time. An overlay that doesn't fit inside
+    its circle or square is moved just below it (still inside the cell) if
+    it fits there and its colour is automatic; the choice is redone with the
+    sizes.
+    """
+
+    def __init__(self, number_texts, number_cex):
+        super().__init__()
+        self._number_cex = number_cex
+        # (artist, kind, magnitude, glyph width in data units or None, may
+        # move below the glyph, width ems, height ems, cell centre). Label
+        # sizes in ems don't depend on the cell size: measure them once.
+        self._entries = [
+            (
+                artist,
+                kind,
+                mag,
+                extent,
+                movable,
+                _text_ems(artist),
+                _text_height_ems(artist),
+                artist.get_position(),
+            )
+            for kind, texts in number_texts.items()
+            for artist, mag, extent, movable in texts
+        ]
+        # The size this fitter last gave each artist; a different current size
+        # means the caller set it, and that override is left alone.
+        self._last_size = {}
+        self.set_zorder(-1e9)
+        self.set_in_layout(False)
+
+    def fit(self, ax, at_draw=False):
+        """Set scaled number font sizes from the drawn cell size (points)."""
+        cell_pt = _cell_width_points(ax, at_draw=at_draw)
+        lo = _MIN_NUMBER_FONTSIZE
+        cex = self._number_cex
+        floor = lo * min(cex, 1.0)
+        for artist, kind, mag, extent, movable, ems, h_ems, (x, y) in self._entries:
+            current = artist.get_fontsize()
+            last = self._last_size.get(artist)
+            if last is not None and not math.isclose(
+                current, last, rel_tol=1e-5, abs_tol=1e-8
+            ):
+                continue  # the caller resized it after corrplot returned
+            size = _cell_rule_fontsize(mag, cell_pt)
+            # number_cex stays a relative knob, but never pushes a number past
+            # the cell. The floor still wins in tiny cells, scaled down only if
+            # number_cex < 1.
+            cap = max(_MAX_NUMBER_FILL * cell_pt / ems, floor)
+            if kind == "overlay" and extent is not None:
+                glyph_size = _GLYPH_FILL * extent * cell_pt / ems
+                if glyph_size >= lo:
+                    # Fits inside the glyph with a margin: centred on it.
+                    size = min(size, glyph_size)
+                    self._place(artist, (x, y), "center", on_glyph=True)
+                else:
+                    # Too small a dot: just below it, at the floor size (the
+                    # numbers inside larger glyphs are all at least that, so
+                    # size still grows with |r|), kept off the cell's edge.
+                    size = lo
+                    top = 0.5 * extent + _BESIDE_GAP
+                    room_pt = (0.5 - top - _BESIDE_MARGIN) * cell_pt
+                    below_cap = room_pt / h_ems
+                    if movable and below_cap >= lo * cex:
+                        cap = min(cap, below_cap)
+                        self._place(artist, (x, y + top), "top", on_glyph=False)
+                    else:
+                        # No room below it inside the cell (or an explicit
+                        # colour that may not show on the background): stay
+                        # centred on the glyph, at the floor size.
+                        self._place(artist, (x, y), "center", on_glyph=True)
+            size = min(size * cex, cap)
+            # Only touch sizes that change by more than 1%: set_fontsize marks
+            # the artist stale, and a refit during draw must not trigger an
+            # endless redraw loop (constrained layout shifts cells by ~0.03%
+            # between draws).
+            if not math.isclose(current, size, rel_tol=0.01):
+                artist.set_fontsize(size)
+            self._last_size[artist] = artist.get_fontsize()
+
+    @staticmethod
+    def _place(artist, position, va, on_glyph):
+        """Move a number and pick its colour, touching only what changes (to
+        keep draws stable). Automatic numbers are black on a glyph and in
+        their sign colour on white; explicit colours are left alone."""
+        if tuple(artist.get_position()) != tuple(position):
+            artist.set_position(position)
+        if artist.get_verticalalignment() != va:
+            artist.set_verticalalignment(va)
+        sign_color = getattr(artist, "_corrplot_sign_color", None)
+        if sign_color is not None:
+            on_color = getattr(
+                artist, "_corrplot_on_glyph_color", _ON_GLYPH_NUMBER_COLOR
+            )
+            color = on_color if on_glyph else sign_color
+            if mcolors.to_rgba(artist.get_color()) != mcolors.to_rgba(color):
+                artist.set_color(color)
+
+    def draw(self, renderer):
+        if self.get_visible() and self.axes is not None:
+            self.fit(self.axes, at_draw=True)
+        self.stale = False
+
+
 def _cell_method(i, j, method, upper, lower):
     """Get the rendering method for a specific cell."""
     if upper is not None and lower is not None:
@@ -192,7 +595,7 @@ def corrplot(
     order="original",
     hclust_method="complete",
     addrect=None,
-    rect_col="black",
+    rect_col=None,
     rect_lwd=2,
     vmin=None,
     vmax=None,
@@ -203,21 +606,21 @@ def corrplot(
     sig_level=0.05,
     insig="pch",
     pch="x",
-    pch_col="black",
+    pch_col=None,
     pch_cex=3,
     low_ci=None,
     upp_ci=None,
     plot_ci="n",
     add_coef=False,
-    add_coef_col="black",
+    add_coef_col=None,
     number_cex=1.0,
     number_fmt=".2f",
     addshade="all",
     shade_lwd=1,
-    shade_col="white",
+    shade_col=None,
     tl_pos=None,
     tl_cex=1.0,
-    tl_col="black",
+    tl_col=None,
     tl_srt=45,
     tl_offset=0.4,
     colorbar=True,
@@ -228,16 +631,17 @@ def corrplot(
     grid=True,
     grid_color=None,
     na_label="?",
-    na_label_col="black",
+    na_label_col=None,
     title=None,
     title_fontsize=None,
     figsize=None,
-    bg="white",
+    bg=None,
     outline=True,
-    outline_col="black",
+    outline_col=None,
     shrink=0.9,
     fig_ax=None,
-    **kwargs,
+    *,
+    scale_numbers=True,
 ):
     """Plot a correlation/association matrix with glyph encoding.
 
@@ -258,7 +662,8 @@ def corrplot(
     upper : str or None
         Method for upper triangle (overrides `method` for upper half).
     type : str
-        Display type: 'full', 'upper', 'lower'.
+        Display type: 'full', 'upper', 'lower'. Ignored when both `upper`
+        and `lower` are set (the full matrix is drawn).
     diag : str
         Diagonal display: 'names', 'values', 'blank', 'hist', 'glyph'. Note
         'hist' requires raw data; with a precomputed matrix it renders blank
@@ -281,8 +686,9 @@ def corrplot(
         Linkage method for hierarchical clustering.
     addrect : int or None
         Number of cluster rectangles to draw (requires order='hclust').
-    rect_col : str
-        Cluster rectangle border color.
+    rect_col : str or None
+        Cluster rectangle border color. Default: the theme's foreground
+        (black in the light theme).
     rect_lwd : float
         Cluster rectangle line width.
     vmin, vmax : float or None
@@ -290,7 +696,8 @@ def corrplot(
     vcenter : float or None
         Center value for diverging colormap.
     cmap : str or Colormap or None
-        Colormap. Auto-selected if None (diverging: 'RdBu_r', sequential: 'viridis').
+        Colormap. Auto-selected if None: the theme's diverging or sequential
+        map ('RdBu_r' / 'viridis' in the light theme).
     col_lim : tuple or None
         Alias for (vmin, vmax).
     pvalues : np.ndarray or pd.DataFrame or None
@@ -301,8 +708,9 @@ def corrplot(
         How to mark insignificant cells: 'pch', 'p-value', 'blank', 'n', 'label_sig'.
     pch : str
         Character for insig='pch' (default 'x').
-    pch_col : str
-        Color for pch character.
+    pch_col : str or None
+        Color for pch character. Default: the theme's foreground (black in
+        the light theme).
     pch_cex : float
         Size multiplier for pch character.
     low_ci, upp_ci : np.ndarray or pd.DataFrame or None
@@ -311,8 +719,11 @@ def corrplot(
         CI visualization: 'n', 'square', 'circle', 'rect'.
     add_coef : bool
         Overlay coefficient numbers on glyphs.
-    add_coef_col : str
-        Color for coefficient overlay text.
+    add_coef_col : str or None
+        Color for coefficient overlay text. None (default) colours each number
+        by sign like `pairs_panel` (blue positive, vermilion negative) with
+        `scale_numbers`, and in the theme's foreground (black in the light
+        theme) without; a colour passed here always wins.
     number_cex : float
         Size multiplier for coefficient numbers.
     number_fmt : str
@@ -321,22 +732,33 @@ def corrplot(
         Shade direction for method='shade': 'negative', 'positive', 'all'.
     shade_lwd : float
         Shade line width.
-    shade_col : str
-        Shade line color.
+    shade_col : str or None
+        Shade line color. Default: the theme's ``shade`` colour (white in the
+        light theme).
     tl_pos : str or None
-        Label position: 'lt', 'ld', 'td', 'l', 'd', 'n'. Auto if None.
+        Label position: 'lt' (left and top), 'lb' (left and bottom), 'td'
+        (top), 'l' (left), 'ld' (left and diagonal), 'd' (diagonal) or 'n'
+        (none). Diagonal labels sit beside the diagonal cells in the empty
+        half of the plot, so 'd' needs ``type='upper'`` or ``type='lower'``
+        and 'ld' needs ``type='lower'`` (neither works with an
+        `upper`/`lower` split). Auto if None: 'lb' for ``type='lower'``,
+        else 'lt'.
     tl_cex : float
         Label font size multiplier.
-    tl_col : str
-        Label color.
+    tl_col : str or None
+        Label color. Default: the theme's foreground (black in the light
+        theme).
     tl_srt : float
         Label rotation in degrees.
     tl_offset : float
-        Label offset from axis.
+        Gap between the labels and the matrix, in tens of points (the default
+        0.4 is 4 pt).
     colorbar : bool
         Show colorbar.
     cl_pos : str or None
-        Colorbar position: 'r' (right), 'b' (bottom), 'n' (none). Auto if None.
+        Colorbar position: 'r' (right), 'b' (bottom), 'n' (none). Auto if
+        None: 'b' with diagonal labels on a lower triangle (they rise to the
+        right, where long names would reach a right-hand colorbar), else 'r'.
     cl_cex : float
         Colorbar label size.
     cl_ratio : float
@@ -349,30 +771,94 @@ def corrplot(
         Grid line color. Auto if None.
     na_label : str
         Label for NaN cells ('?' or 'square').
-    na_label_col : str
-        Color for NA labels.
+    na_label_col : str or None
+        Color for NA labels. Default: the theme's foreground (black in the
+        light theme).
     title : str or None
         Plot title.
     title_fontsize : float or None
         Title font size.
     figsize : tuple or None
         Figure size (width, height).
-    bg : str
-        Background color.
+    bg : str or None
+        Background color. Default: the theme's background (white in the
+        light theme).
     outline : bool
         Draw outline on glyphs.
-    outline_col : str
-        Outline color.
+    outline_col : str or None
+        Outline color. Default: the theme's ``glyph_outline`` colour (black in
+        the light theme).
     shrink : float
         Maximum glyph size as fraction of cell (0 to 1).
     fig_ax : tuple or None
         (fig, ax) to draw on existing axes.
+    scale_numbers : bool
+        Scale the font size of coefficient numbers (``method='number'`` and the
+        `add_coef` overlay) with the cell's magnitude, so strong values stand
+        out and weak ones shrink (like `pairs_panel`'s `scale_text`). The
+        magnitude is ``|value|`` for correlation-type input: raw data with a
+        preset `metric`, ``is_corr=True``, or (with ``is_corr=None``) a matrix
+        whose values lie in [-1, 1], that is symmetric and whose diagonal is 1
+        (or all NaN / all 0 with at least one negative value); pass
+        ``is_corr=True`` to force it.
+        Otherwise (covariances, MI scores, ``is_corr=False`` even for raw data,
+        ...) it is ``|value|`` divided by the largest ``|value|`` among the
+        cells that get a number, so the largest number drawn gets the largest
+        font; hidden cells (the diagonal, the other triangle, insignificant
+        blanks) don't count. Sizes follow the drawn geometry, measured once
+        the layout is final: ``method='number'`` uses `pairs_panel`'s size
+        for a one-inch panel, ``6 + 14 * magnitude`` pt, scaled by the cell
+        width over that panel's drawn width (about 56 pt) and kept at 6 pt or
+        more, so a number fills the same share of its cell as in
+        `pairs_panel`; an `add_coef` overlay on a circle, square or pie fits
+        inside its glyph (about 75% of the glyph's drawn width), and when
+        that would be under 6 pt (small |r|) it goes just below the glyph,
+        inside the cell, at 6 pt (it stays centred on the glyph when the cell
+        has no room below it, or when `add_coef_col` is set, since that
+        colour may not show on the background); an overlay on 'ellipse',
+        'color' or 'shade' uses the cell rule. All sizes are times
+        `number_cex`, and no number grows past 90% of the cell width.
+        Scaled numbers also take `pairs_panel`'s look: regular weight and
+        coloured by sign (blue positive, vermilion negative); an explicit
+        `add_coef_col` still sets the overlay colour. It also outlines the
+        ``diag='hist'`` bars in black, as in `pairs_panel`, whether or not
+        the plot shows numbers.
+        The fit is redone at every draw, so it follows later layout changes
+        (``tight_layout``, constrained layout, resizing). With
+        ``figsize=None``, a plot that shows numbers (``method='number'`` only,
+        or any glyph with `add_coef`) defaults to about an inch per cell
+        (``n + 2.4`` by ``n + 1.6`` inches, with ``n`` capped at 20), like
+        `pairs_panel`; glyph plots
+        without numbers keep ``max(6, 0.6 n)``. Set False for the old look:
+        fixed size (10 pt / 8 pt times `number_cex`), bold colormap-coloured
+        (or black) numbers, black overlays, the old default figure size and
+        unoutlined ``diag='hist'`` bars.
+        Only the cell
+        coefficients scale: the ``diag='values'`` labels, significance marks
+        and axis labels keep their fixed sizes (scale ``diag='values'`` with
+        `tl_cex`, or use ``diag='glyph'`` to draw the diagonal as scaled
+        cells).
 
     Returns
     -------
     tuple
         (fig, ax, matrix) where matrix is the association matrix (pd.DataFrame).
     """
+    # --- Colours left as None come from the active theme ---
+    rect_col = rect_col if rect_col is not None else tweak("rect_col")
+    rect_col = theme_color(rect_col, "foreground")
+    # default-coloured marks over glyphs get a halo in the dark theme
+    bg = theme_color(bg, "background")
+    pch_effects = glyph_text_effects(8 * pch_cex, bg) if pch_col is None else []
+    if pch_col is None:
+        pch_col = on_background(
+            theme_color(None, "foreground"), keep_on_light=True, background=bg
+        )
+    shade_col = theme_color(shade_col, "shade")
+    tl_col = theme_color(tl_col, "foreground")
+    na_label_col = theme_color(na_label_col, "foreground")
+    outline_col = theme_color(outline_col, "glyph_outline")
+
     # --- Argument validation ---
     if method not in _VALID_METHODS:
         raise ValueError(f"Unknown method '{method}'. Use one of: {_VALID_METHODS}")
@@ -387,19 +873,42 @@ def corrplot(
         raise ValueError(f"Unknown diag '{diag}'. Use one of: {_VALID_DIAG}")
     if plot_ci not in _VALID_PLOT_CI:
         raise ValueError(f"Unknown plot_ci '{plot_ci}'. Use one of: {_VALID_PLOT_CI}")
+    if type not in _VALID_TYPES:
+        raise ValueError(f"Unknown type '{type}'. Use one of: {_VALID_TYPES}")
+    if tl_pos is not None and tl_pos not in _VALID_TL_POS:
+        raise ValueError(f"Unknown tl_pos '{tl_pos}'. Use one of: {_VALID_TL_POS}")
+    if cl_pos is not None and cl_pos not in _VALID_CL_POS:
+        raise ValueError(f"Unknown cl_pos '{cl_pos}'. Use one of: {_VALID_CL_POS}")
+    if tl_pos in ("ld", "d") and (
+        type == "full" or (upper is not None and lower is not None)
+    ):
+        raise ValueError(
+            f"tl_pos='{tl_pos}' draws labels beside the diagonal, which needs "
+            "type='upper' or type='lower' (and no upper/lower split); use "
+            "diag='names' to show names on the diagonal of a full matrix"
+        )
+    if tl_pos == "ld" and type == "upper":
+        # an upper triangle's diagonal labels sit left of the diagonal, on the
+        # same side as the left labels, so every name would be drawn twice
+        raise ValueError(
+            "tl_pos='ld' needs type='lower'; for type='upper' use tl_pos='d' "
+            "(diagonal labels only) or 'lt'"
+        )
 
     # --- Input handling ---
     # A precomputed matrix is used as-is. `is_corr=False` only affects the color
-    # range/colormap (sequential vs. diverging), NOT whether to treat the input
+    # range/colormap (sequential vs. diverging), not whether to treat the input
     # as precomputed -- otherwise passing a precomputed non-correlation matrix
     # (e.g. dcor) with is_corr=False would recompute Pearson of its columns.
     # The escape hatch for the raw-vs-matrix ambiguity applies only to a
     # symmetric square ndarray (a labeled DataFrame is always unambiguous).
     force_raw = is_corr is False and isinstance(data, np.ndarray)
+    from_raw_preset = False
     if _is_precomputed(data) and not force_raw:
         matrix = pd.DataFrame(data).copy()
     else:
         matrix = compute_association_matrix(data, metric)
+        from_raw_preset = isinstance(metric, str)
 
     if not isinstance(matrix, pd.DataFrame):
         matrix = pd.DataFrame(matrix)
@@ -428,7 +937,7 @@ def corrplot(
 
     # --- Colormap ---
     if cmap is None:
-        cmap = "RdBu_r" if diverging else "viridis"
+        cmap = theme_color(None, "diverging_cmap" if diverging else "sequential_cmap")
     if isinstance(cmap, str):
         cmap = plt.get_cmap(cmap)
 
@@ -448,13 +957,36 @@ def corrplot(
     if upp_ci is not None:
         upp_ci = np.asarray(upp_ci)[np.ix_(order_idx, order_idx)]
 
+    # --- Number font scale (after reordering, so pvalues line up) ---
+    mag_scale = None
+    number_texts = {"number": [], "overlay": []}
+    glyph_extents = {}  # (i, j) -> glyph width in data units, for overlays
+    if scale_numbers:
+        numbered = _numbered_cells(
+            n, method, upper, lower, type, diag, add_coef, pvalues, sig_level, insig
+        )
+        corr_like = _is_corr_like(matrix.values, is_corr, from_raw_preset)
+        mag_scale = _magnitude_scale(matrix.values, numbered, corr_like)
+
     # --- Figure setup ---
     if fig_ax is not None:
         fig, ax = fig_ax
     else:
         if figsize is None:
-            size = max(6, n * 0.6)
-            figsize = (size, size)
+            number_only = (
+                upper == lower == "number"
+                if upper is not None and lower is not None
+                else method == "number"
+            )
+            if scale_numbers and (number_only or add_coef):
+                # Plots that show numbers (alone or on glyphs): about an inch
+                # per cell (like pairs_panel), plus room for the labels and
+                # the colorbar.
+                side = min(n * 1.0, _MAX_NUMBER_FIG_SIDE)
+                figsize = (side + _NUMBER_FIG_PAD[0], side + _NUMBER_FIG_PAD[1])
+            else:
+                size = max(6, n * 0.6)
+                figsize = (size, size)
         fig, ax = plt.subplots(1, 1, figsize=figsize, facecolor=bg)
 
     ax.set_facecolor(bg)
@@ -478,14 +1010,17 @@ def corrplot(
     # to be ignored for the colour-only methods ('color', 'shade') on the theory
     # that they are unreadable without a scale -- but that silently overrode an
     # explicit argument, so the caller had to reach for ``cl_pos='n'`` instead.
+    # Lower-triangle diagonal labels rise up and to the right, so the last
+    # ones would run into a colour bar on the right: put it below instead.
+    diag_labels_up = tl_pos in ("ld", "d") and type == "lower"
     if cl_pos is None:
-        cl_pos = "r"
+        cl_pos = "b" if diag_labels_up else "r"
     if not colorbar:
         cl_pos = "n"
 
     # --- Default grid_color ---
     if grid_color is None:
-        grid_color = "grey" if method != "color" else "white"
+        grid_color = theme_color(None, "muted" if method != "color" else "background")
 
     # --- Glyph rendering ---
     patches = []
@@ -494,22 +1029,11 @@ def corrplot(
 
     for i in range(n):
         for j in range(n):
-            # Skip diagonal for glyph rendering (handled separately), unless
-            # diag="glyph" asks for it to be drawn like any other cell.
-            if i == j and diag != "glyph":
+            # The diagonal is skipped (handled separately) unless diag="glyph"
+            # asks for it to be drawn like any other cell.
+            cell_method = _visible_method(i, j, method, upper, lower, type, diag)
+            if cell_method is None:
                 continue
-
-            # Determine if cell should be rendered
-            if has_split:
-                cell_method = _cell_method(i, j, method, upper, lower)
-                if cell_method is None:
-                    continue
-            else:
-                if type == "upper" and i > j:
-                    continue
-                if type == "lower" and i < j:
-                    continue
-                cell_method = method
 
             value = matrix.iloc[i, j]
 
@@ -534,11 +1058,7 @@ def corrplot(
 
             # Handle insig='blank': skip rendering non-significant cells
             if pvalues is not None and insig == "blank":
-                p = pvalues[i, j]
-                threshold = (
-                    sig_level if isinstance(sig_level, (int, float)) else max(sig_level)
-                )
-                if p > threshold:
+                if pvalues[i, j] > _sig_threshold(sig_level):
                     continue
 
             # Normalize value for size encoding
@@ -566,6 +1086,10 @@ def corrplot(
                 colors,
                 number_cex,
                 number_fmt,
+                mag_scale,
+                number_texts,
+                glyph_extents,
+                bg,
             )
 
     # Add patch collection
@@ -576,7 +1100,7 @@ def corrplot(
             cmap=cmap,
             norm=norm,
             edgecolors=outline_col if outline else "none",
-            linewidths=0.5 if outline else 0,
+            linewidths=theme_color(None, "glyph_outline_width") if outline else 0,
         )
         ax.add_collection(col)
 
@@ -604,6 +1128,7 @@ def corrplot(
             number_fmt,
             cmap,
             norm,
+            text_effects=pch_effects,
         )
 
     # --- Confidence interval overlay ---
@@ -640,6 +1165,12 @@ def corrplot(
             sig_level,
             insig,
             diag,
+            mag_scale,
+            number_texts,
+            glyph_extents,
+            cmap,
+            norm,
+            bg,
         )
 
     # --- Diagonal ---
@@ -657,6 +1188,12 @@ def corrplot(
         cmap,
         norm,
         shrink,
+        hist_edgecolor=(
+            tweak("hist_edge", theme_color(None, "foreground"))
+            if scale_numbers
+            else "none"
+        ),
+        bg=bg,
     )
 
     # --- Cluster rectangles ---
@@ -674,7 +1211,7 @@ def corrplot(
         spine.set_visible(False)
 
     # --- Labels via tick labels (always outside axes) ---
-    _draw_labels(
+    diag_texts = _draw_labels(
         ax,
         labels,
         n,
@@ -714,6 +1251,21 @@ def corrplot(
     # larger multi-subplot layout that tight_layout would disrupt.
     if fig_ax is None:
         fig.tight_layout()
+    if title and diag_labels_up:
+        # The title layout only avoids tick labels; lift it above the diagonal
+        # labels too. Re-measure after each tight_layout, which rescales cells.
+        for _ in range(3 if fig_ax is None else 1):
+            rise = _points_above_axes(ax, fig, diag_texts)
+            ax.set_title(title, fontsize=fontsize, pad=max(20, rise + 6))
+            if fig_ax is None:
+                fig.tight_layout()
+    # Scaled number sizes depend on the final cell size: fit them now (so the
+    # returned artists have sizes) and again at every draw, after any later
+    # layout change such as a caller's tight_layout().
+    if any(number_texts.values()):
+        fitter = _NumberSizeFitter(number_texts, number_cex)
+        fitter.fit(ax)
+        ax.add_artist(fitter)
     return fig, ax, matrix
 
 
@@ -738,8 +1290,14 @@ def _render_glyph(
     colors,
     number_cex,
     number_fmt,
+    mag_scale=None,
+    number_texts=None,
+    glyph_extents=None,
+    bg=None,
 ):
     """Render a single glyph at position (x, y)."""
+    if glyph_extents is not None:
+        glyph_extents[(y, x)] = _glyph_text_width(method, abs_norm, shrink)
     if method == "circle":
         radius = max(0.05, abs_norm) * shrink / 2
         patch = Circle((x, y), radius=radius)
@@ -767,20 +1325,25 @@ def _render_glyph(
         colors.append(value)
 
     elif method == "number":
-        rgba = cmap(norm(value))
-        luminance = 0.299 * rgba[0] + 0.587 * rgba[1] + 0.114 * rgba[2]
-        color = "black" if luminance > 0.5 else rgba
+        if mag_scale is not None:
+            # scale_numbers: pairs_panel's look (sign colour, regular weight)
+            color, weight = _number_color(value, bg), "normal"
+        else:
+            rgba = cmap(norm(value))
+            color = on_background(rgba, background=bg)
+            weight = "bold"
         text = format(value, number_fmt)
-        ax.text(
+        artist = ax.text(
             x,
             y,
             text,
             ha="center",
             va="center",
-            fontsize=10 * number_cex,
+            fontsize=_NUMBER_FONTSIZE_FIXED * number_cex,
             color=color,
-            fontweight="bold",
+            fontweight=weight,
         )
+        _track_number(number_texts, "number", artist, value, mag_scale)
 
     elif method == "shade":
         patch = Rectangle((x - 0.5, y - 0.5), 1, 1)
@@ -842,8 +1405,9 @@ def _draw_significance(
     number_fmt,
     cmap,
     norm,
+    text_effects=(),
 ):
-    """Draw significance markers."""
+    """Draw significance markers (*text_effects*: path effects of the text)."""
     if isinstance(sig_level, (int, float)):
         sig_levels = [sig_level]
     else:
@@ -876,8 +1440,9 @@ def _draw_significance(
                         va="center",
                         fontsize=8 * pch_cex,
                         color=pch_col,
-                        fontweight="bold",
+                        fontweight=tweak("pch_weight", "bold"),
                         zorder=5,
+                        **_effects_kw(text_effects),
                     )
 
             elif insig == "p-value":
@@ -891,6 +1456,7 @@ def _draw_significance(
                         fontsize=7 * number_cex,
                         color=pch_col,
                         zorder=5,
+                        **_effects_kw(text_effects),
                     )
 
             elif insig == "label_sig":
@@ -905,6 +1471,7 @@ def _draw_significance(
                         fontsize=8 * pch_cex,
                         color=pch_col,
                         zorder=5,
+                        **_effects_kw(text_effects),
                     )
 
 
@@ -1039,47 +1606,72 @@ def _draw_coefficients(
     sig_level,
     insig,
     diag="names",
+    mag_scale=None,
+    number_texts=None,
+    glyph_extents=None,
+    cmap=None,
+    norm=None,
+    bg=None,
 ):
     """Overlay coefficient numbers on glyphs."""
     for i in range(n):
         for j in range(n):
             # diag="glyph" draws the diagonal as an ordinary cell, so it gets
-            # a coefficient like every other cell.
-            if i == j and diag != "glyph":
+            # a coefficient like every other cell. The overlay only needs
+            # visibility, not the glyph method, hence the placeholder.
+            if _visible_method(i, j, "overlay", upper, lower, type_, diag) is None:
                 continue
-            if has_split:
-                cell_method = _cell_method(i, j, None, upper, lower)
-                if cell_method is None:
-                    continue
-            else:
-                if type_ == "upper" and i > j:
-                    continue
-                if type_ == "lower" and i < j:
-                    continue
 
             # Skip if insig='label_sig' and not significant
             if pvalues is not None and insig == "label_sig":
-                p = pvalues[i, j]
-                threshold = (
-                    sig_level if isinstance(sig_level, (int, float)) else max(sig_level)
-                )
-                if p > threshold:
+                if pvalues[i, j] > _sig_threshold(sig_level):
                     continue
 
             value = matrix.iloc[i, j]
             if np.isnan(value):
                 continue
 
+            sign_color = None
+            effects = []
+            if add_coef_col is not None:
+                color = add_coef_col
+            elif mag_scale is not None:
+                # Black (white on a dark fill) on the coloured glyph; the
+                # fitter switches to the sign colour when it moves the number
+                # onto white below a small dot.
+                sign_color = _number_color(value, bg)
+                color = _ON_GLYPH_NUMBER_COLOR
+                if cmap is not None and norm is not None:
+                    color = _on_glyph_color(plt.get_cmap(cmap)(norm(value)))
+            else:
+                color = on_background(
+                    theme_color(None, "foreground"), keep_on_light=True, background=bg
+                )
+                effects = glyph_text_effects(_COEF_FONTSIZE_FIXED * number_cex, bg)
             text = format(value, number_fmt)
-            ax.text(
+            artist = ax.text(
                 j,
                 i,
                 text,
                 ha="center",
                 va="center",
-                fontsize=8 * number_cex,
-                color=add_coef_col,
+                fontsize=_COEF_FONTSIZE_FIXED * number_cex,
+                color=color,
+                fontweight="normal",
                 zorder=6,
+                **_effects_kw(effects),
+            )
+            artist._corrplot_sign_color = sign_color
+            artist._corrplot_on_glyph_color = color
+            extent = (glyph_extents or {}).get((i, j))
+            _track_number(
+                number_texts,
+                "overlay",
+                artist,
+                value,
+                mag_scale,
+                extent,
+                movable=add_coef_col is None or not _is_light(add_coef_col),
             )
 
 
@@ -1097,6 +1689,8 @@ def _draw_diagonal(
     cmap,
     norm,
     shrink,
+    hist_edgecolor="none",
+    bg=None,
 ):
     """Render diagonal cells."""
     # "glyph": the main glyph loop already drew the diagonal as an ordinary
@@ -1119,7 +1713,7 @@ def _draw_diagonal(
         elif diag == "values":
             value = matrix.iloc[i, i]
             text = format(value, number_fmt)
-            color = cmap(norm(value))
+            color = on_background(cmap(norm(value)), keep_on_light=True, background=bg)
             ax.text(
                 i,
                 i,
@@ -1139,7 +1733,12 @@ def _draw_diagonal(
                     [i - 0.5 + pad, i - 0.5 + pad, 1 - 2 * pad, 1 - 2 * pad],
                     transform=ax.transData,
                 )
-                inset_ax.hist(col_data, bins=15, color="steelblue", edgecolor="none")
+                # With scale_numbers, bars are outlined as pairs_panel's
+                # histograms (same edge colour, default patch line width);
+                # without, no outline as before.
+                inset_ax.hist(
+                    col_data, bins=15, color="steelblue", edgecolor=hist_edgecolor
+                )
                 inset_ax.set_xticks([])
                 inset_ax.set_yticks([])
                 for spine in inset_ax.spines.values():
@@ -1244,9 +1843,15 @@ def _draw_labels(
     type_,
     has_split,
 ):
-    """Draw axis labels using matplotlib tick machinery (always outside axes)."""
+    """Draw axis labels using matplotlib tick machinery (always outside axes).
+
+    Diagonal labels ('ld', 'd') are text beside each diagonal cell, in the
+    empty half of a triangular plot. Returns those text artists (empty list if
+    none).
+    """
     base_fontsize = 10 * tl_cex
     ticks = list(range(n))
+    pad = 10 * tl_offset  # points; the default tl_offset=0.4 gives 4 pt
 
     if tl_pos == "n":
         ax.set_xticks([])
@@ -1254,10 +1859,10 @@ def _draw_labels(
         return
 
     # Left (y-axis) labels
-    if tl_pos in ("lt", "l", "lb"):
+    if tl_pos in ("lt", "l", "lb", "ld"):
         ax.set_yticks(ticks)
         ax.set_yticklabels(labels, fontsize=base_fontsize, color=tl_col)
-        ax.tick_params(axis="y", length=0, pad=4)
+        ax.tick_params(axis="y", length=0, pad=pad)
     else:
         ax.set_yticks([])
 
@@ -1273,7 +1878,7 @@ def _draw_labels(
             fontsize=base_fontsize,
             color=tl_col,
         )
-        ax.tick_params(axis="x", length=0, pad=4)
+        ax.tick_params(axis="x", length=0, pad=pad)
     elif tl_pos == "lb":
         # Bottom x-axis for lower triangle
         ax.set_xticks(ticks)
@@ -1286,9 +1891,40 @@ def _draw_labels(
             fontsize=base_fontsize,
             color=tl_col,
         )
-        ax.tick_params(axis="x", length=0, pad=4)
+        ax.tick_params(axis="x", length=0, pad=pad)
     else:
         ax.set_xticks([])
+
+    # Diagonal labels, in the empty half of the triangle: above each diagonal
+    # cell (rotated like the column labels) for a lower triangle, left of it
+    # for an upper triangle.
+    diag_texts = []
+    if tl_pos in ("ld", "d"):
+        lower_tri = type_ == "lower"
+        for i, label in enumerate(labels):
+            text = ax.annotate(
+                label,
+                xy=(i, i - 0.5) if lower_tri else (i - 0.5, i),
+                xytext=(0, pad) if lower_tri else (-pad, 0),
+                textcoords="offset points",
+                rotation=tl_srt if lower_tri else 0,
+                rotation_mode="anchor",
+                ha="left" if lower_tri else "right",
+                va="bottom" if lower_tri else "center",
+                fontsize=base_fontsize,
+                color=tl_col,
+                annotation_clip=False,
+            )
+            diag_texts.append(text)
+    return diag_texts
+
+
+def _points_above_axes(ax, fig, texts):
+    """How far (in points) the highest of ``texts`` reaches above the axes."""
+    ax.apply_aspect()  # the equal-aspect box the axes will be drawn in
+    top = ax.get_window_extent().y1
+    highest = max(t.get_window_extent().y1 for t in texts)
+    return max(0.0, highest - top) * 72 / fig.dpi
 
 
 def _draw_colorbar(
@@ -1332,6 +1968,7 @@ def _draw_colorbar(
         return
 
     cbar.ax.tick_params(labelsize=9 * cl_cex)
+    style_colorbar(cbar)
     if cl_label:
         cbar.set_label(cl_label, fontsize=10 * cl_cex)
 
