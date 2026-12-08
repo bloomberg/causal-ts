@@ -14,8 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 * `causal-ts discover --knowledge PATH` reads background knowledge from a JSON
   file (forbidden and required edges with lag ranges, exogenous and sink
   variables, tiers, ancestor constraints) and passes it to `cdnots`, `cdnots+`,
-  `cedar`, `grace`, `reap`, `lges`, `tges`, `ges`, `pcmci`, `pcmciplus` and
-  `lpcmci`, including every `--validate` window. Unsupported constraint kinds,
+  `cedar`, `grace`, `reap`, `lges`, `tges`, `ges`, `pcmci` and `pcmciplus`,
+  including every `--validate` window. Unsupported constraint kinds,
   unknown variables and algorithms without knowledge exit 2 before anything
   runs. `summary.json` records the knowledge and a `knowledge_check` of the
   result. New `CausalKnowledge.from_dict` / `to_dict` read and write that
