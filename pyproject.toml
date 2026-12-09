@@ -82,6 +82,7 @@ parquet = ["pyarrow>=10.0"]
 dev = [
   "pytest>=7.0",
   "pytest-cov>=4.0",
+  "pytest-xdist>=3.0",
   "black>=23.0",
   "isort>=5.12",
   "flake8>=6.0",

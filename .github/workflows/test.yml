@@ -77,12 +77,12 @@ jobs:
 
       - name: run tests
         if: ${{ !(matrix.python-version == '3.12' && matrix.profile == 'all-extras') }}
-        run: python -m pytest tests/ -v --tb=short
+        run: python -m pytest tests/ -n auto -v --tb=short
 
       - name: run tests with coverage
         if: ${{ matrix.python-version == '3.12' && matrix.profile == 'all-extras' }}
         run: |
-          python -m pytest tests/ -v --tb=short \
+          python -m pytest tests/ -n auto -v --tb=short \
             --cov=causalts --cov-branch --cov-report=term-missing:skip-covered
           {
             echo "## Test coverage (line + branch, causalts/)"
