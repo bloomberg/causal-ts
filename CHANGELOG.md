@@ -186,7 +186,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   before a series starts or after it ends left out) and a
   warning saying so, instead of reporting them as not checked. One missing value no
   longer switched the recommendation from `rcot` / GRACE to `parcorr-gpu` / REAP. With
-  more than 20% of all values, or half of a column, missing, or an infinite value, both
+  more than 20% of all values, or half of a column, missing, fewer than half the rows
+  left once those ends are dropped, or an infinite value, both
   checks stay not checked (#261).
 * `var_em_impute` and `mi_impute` reject frames with duplicate column labels up
   front, naming the repeated labels, instead of failing with an unrelated pandas

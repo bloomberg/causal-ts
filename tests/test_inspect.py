@@ -373,7 +373,26 @@ def test_a_late_starting_series_is_not_held_flat():
     np.testing.assert_allclose(filled[:, 0], df.iloc[lead:, 0].to_numpy())
     out = inspect_df(df, max_lag=1)
     assert out["facts"]["latent_factor"]["detected"] is not None
-    assert any("interpolated" in w for w in out["warnings"])
+    assert any(f"{lead} of {T} rows" in w for w in out["warnings"])
+
+
+def test_ends_dropped_in_different_columns_can_leave_too_little():
+    """Trimming adds up across columns: a late start in one and an early end in
+    another pass both caps but keep only the middle rows, so both checks stay
+    unchecked."""
+    from causalts.inspection import _gap_filled
+
+    df = _latent_factor_frame()
+    T = len(df)
+    df.iloc[: int(0.45 * T), 0] = np.nan
+    df.iloc[T - int(0.45 * T) :, 1] = np.nan
+    arr = df.to_numpy(dtype=float)
+    out_arr, done = _gap_filled(arr)
+    assert not done and out_arr is arr
+    out = inspect_df(df, max_lag=1)
+    assert out["facts"]["variance_dependence"]["reason"] == "unavailable"
+    assert out["facts"]["latent_factor"]["detected"] is None
+    assert not any("interpolated" in w for w in out["warnings"])
 
 
 def test_one_numeric_column_does_not_warn_about_untestable_linearity():

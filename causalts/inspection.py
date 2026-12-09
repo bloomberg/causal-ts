@@ -57,6 +57,10 @@ _VARIANCE_CHECK_BUDGET = 2.5e7
 # made-up data.
 _GAP_FILL_MAX_MISSING = 0.2
 _GAP_FILL_MAX_COL_MISSING = 0.5
+# Smallest share of rows the two checks may run on once the rows before a
+# series starts or after it ends are left out (trimming in different columns
+# adds up).
+_GAP_FILL_MIN_ROWS_KEPT = 0.5
 
 
 def _gap_filled(arr):
@@ -69,7 +73,9 @@ def _gap_filled(arr):
     contiguous. ``arr`` is returned unchanged (``filled=False``)
     when it has no NaN, has an infinity, or is missing more than
     ``_GAP_FILL_MAX_MISSING`` of its values or ``_GAP_FILL_MAX_COL_MISSING`` of
-    a column; the checks then report it as not checked.
+    a column, or when leaving out the ends would keep fewer than
+    ``_GAP_FILL_MIN_ROWS_KEPT`` of the rows; the checks then report it as not
+    checked.
     """
     nan = np.isnan(arr)
     if (
@@ -80,7 +86,10 @@ def _gap_filled(arr):
     ):
         return arr, False
     filled = pd.DataFrame(arr).interpolate(method="linear", limit_area="inside")
-    return filled.dropna().to_numpy(dtype=np.float64), True
+    kept = filled.dropna()
+    if len(kept) < _GAP_FILL_MIN_ROWS_KEPT * len(arr):
+        return arr, False  # leaving out the ends would leave too little data
+    return kept.to_numpy(dtype=np.float64), True
 
 
 def _suggested_max_lag(arr, cap=5, default=3):
@@ -430,8 +439,9 @@ def _latent_factor_block(arr):
     }
 
 
-def _gap_fill_warning(facts, gap_filled):
-    """Say which checks ran on gap-filled data (see :func:`_gap_filled`)."""
+def _gap_fill_warning(facts, gap_filled, n_used, n_rows):
+    """Say which checks ran on gap-filled data, and on how many of the ``n_rows``
+    rows (see :func:`_gap_filled`)."""
     if not gap_filled:
         return []
     ran = [
@@ -445,10 +455,15 @@ def _gap_fill_warning(facts, gap_filled):
     if not ran:
         return []
     checks = " and ".join(ran) + (" checks" if len(ran) > 1 else " check")
+    dropped = (
+        f" and {n_rows - n_used} of {n_rows} rows (before a series starts or after "
+        "it ends) left out"
+        if n_used < n_rows
+        else ""
+    )
     return [
-        f"The {checks} ran with the missing values linearly interpolated (rows "
-        "before a series starts or after it ends left out), so treat the result "
-        "as approximate."
+        f"The {checks} ran with the missing values linearly interpolated{dropped}, "
+        "so treat the result as approximate."
     ]
 
 
@@ -462,7 +477,8 @@ def _variance_dependence_block(arr, var_names, max_lag):
     cross pairs), ``"too_large"`` (``d * (d - 1) * T`` above
     ``_VARIANCE_CHECK_BUDGET``) or ``"unavailable"`` (too many missing values --
     over ``_GAP_FILL_MAX_MISSING`` of all values or ``_GAP_FILL_MAX_COL_MISSING``
-    of a column, see :func:`_gap_filled` -- an infinite value, too few rows,
+    of a column, or too few rows left once the ends are dropped; see
+    :func:`_gap_filled` -- an infinite value, too few rows,
     degenerate columns); it is None when the check ran.
     """
     T, d = arr.shape
@@ -552,7 +568,9 @@ def recommend_config(facts, data):
             "unavailable": (
                 "variance-dependence check could not run (too many missing values -- "
                 f"over {_GAP_FILL_MAX_MISSING:.0%} of all values or "
-                f"{_GAP_FILL_MAX_COL_MISSING:.0%} of a column -- an infinite value, "
+                f"{_GAP_FILL_MAX_COL_MISSING:.0%} of a column, or under "
+                f"{_GAP_FILL_MIN_ROWS_KEPT:.0%} of the rows left once the rows before a "
+                "series starts or after it ends are dropped -- an infinite value, "
                 "too few rows or degenerate columns), so variance-only parents are "
                 "not ruled out"
             ),
@@ -759,7 +777,7 @@ def inspect_df(df, max_lag=None):
         "recommendation": recommendation,
         "cost_class": cost_class,
         "warnings": _warnings(df, data, non_numeric)
-        + _gap_fill_warning(facts, gap_filled)
+        + _gap_fill_warning(facts, gap_filled, len(check_arr), len(arr))
         + (
             [
                 "Linearity could not be tested (no RESET test gave a p-value), so "

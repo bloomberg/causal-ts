@@ -55,7 +55,9 @@ warnings}`. Read it — do **not** re-derive these facts yourself.
     `"not_applicable"` (`max_lag` 0 or a single variable), `"too_large"` (skipped to
     keep `inspect` cheap; mention to the user that variance-only parents were not
     ruled out) or `"unavailable"` (too many missing values -- over 20% of all
-    values or half of a column -- an infinite value, too few rows, degenerate
+    values or half of a column, or under half the rows left once the rows before
+    a series starts or after it ends are dropped -- an infinite value, too few
+    rows, degenerate
     columns). A few missing values are interpolated for this check and a warning
     says so. Never report `null` as "none found".
   - **`latent_factor`** — `{detected, spectral_ratio, tau}`. `detected: true` means
