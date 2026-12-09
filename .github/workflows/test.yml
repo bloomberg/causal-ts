@@ -75,12 +75,18 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e "${{ matrix.install-target }}"
 
+      # Coverage tracing slows the run, so it is collected only on pushes to
+      # main (after a merge). Pull requests run the same tests without it.
       - name: run tests
-        if: ${{ !(matrix.python-version == '3.12' && matrix.profile == 'all-extras') }}
+        if: >-
+          ${{ !(matrix.python-version == '3.12' && matrix.profile == 'all-extras'
+          && github.event_name == 'push') }}
         run: python -m pytest tests/ -v --tb=short
 
       - name: run tests with coverage
-        if: ${{ matrix.python-version == '3.12' && matrix.profile == 'all-extras' }}
+        if: >-
+          ${{ matrix.python-version == '3.12' && matrix.profile == 'all-extras'
+          && github.event_name == 'push' }}
         run: |
           python -m pytest tests/ -v --tb=short \
             --cov=causalts --cov-branch --cov-report=term-missing:skip-covered
