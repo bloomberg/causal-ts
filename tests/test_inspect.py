@@ -325,6 +325,12 @@ def test_mostly_missing_data_keeps_both_checks_unchecked(make_missing):
     assert vd["detected"] is None and vd["reason"] == "unavailable"
     assert lf == {"detected": None, "spectral_ratio": None, "tau": None}
     assert not any("interpolated" in w for w in out["warnings"])
+    # The rationale names missingness as a reason the check could not run.
+    rationale = out["recommendation"]["rationale"]
+    assert (
+        "variance-dependence check could not run (too many missing values" in rationale
+    )
+    assert "over 20% of all values or 50% of a column" in rationale
 
 
 def test_an_infinity_keeps_both_checks_unchecked():
