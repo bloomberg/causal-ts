@@ -47,12 +47,6 @@ jobs:
             profile: core
     permissions:
       contents: read
-    env:
-      # One BLAS/OpenMP thread per xdist worker: with every worker using all
-      # cores, the workers oversubscribe the runner and the suite gets slower.
-      OMP_NUM_THREADS: "1"
-      MKL_NUM_THREADS: "1"
-      OPENBLAS_NUM_THREADS: "1"
     defaults:
       run:
         shell: bash
@@ -83,12 +77,12 @@ jobs:
 
       - name: run tests
         if: ${{ !(matrix.python-version == '3.12' && matrix.profile == 'all-extras') }}
-        run: python -m pytest tests/ -n logical -v --tb=short
+        run: python -m pytest tests/ -v --tb=short
 
       - name: run tests with coverage
         if: ${{ matrix.python-version == '3.12' && matrix.profile == 'all-extras' }}
         run: |
-          python -m pytest tests/ -n logical -v --tb=short \
+          python -m pytest tests/ -v --tb=short \
             --cov=causalts --cov-branch --cov-report=term-missing:skip-covered
           {
             echo "## Test coverage (line + branch, causalts/)"
