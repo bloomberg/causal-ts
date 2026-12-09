@@ -457,8 +457,10 @@ def _variance_dependence_block(arr, var_names, max_lag):
     latent-factor block -- means "not checked", not "none". ``reason`` says why:
     ``"not_applicable"`` (``max_lag`` 0 or fewer than 2 variables: no lagged
     cross pairs), ``"too_large"`` (``d * (d - 1) * T`` above
-    ``_VARIANCE_CHECK_BUDGET``) or ``"unavailable"`` (non-finite values, too few
-    rows, degenerate columns); it is None when the check ran.
+    ``_VARIANCE_CHECK_BUDGET``) or ``"unavailable"`` (too many missing values --
+    over ``_GAP_FILL_MAX_MISSING`` of all values or ``_GAP_FILL_MAX_COL_MISSING``
+    of a column, see :func:`_gap_filled` -- an infinite value, too few rows,
+    degenerate columns); it is None when the check ran.
     """
     T, d = arr.shape
 
@@ -545,8 +547,11 @@ def recommend_config(facts, data):
                 "causalts.utils.heteroskedasticity.check_variance_dependence directly"
             ),
             "unavailable": (
-                "variance-dependence check could not run (non-finite values, too few "
-                "rows or degenerate columns), so variance-only parents are not ruled out"
+                "variance-dependence check could not run (too many missing values -- "
+                f"over {_GAP_FILL_MAX_MISSING:.0%} of all values or "
+                f"{_GAP_FILL_MAX_COL_MISSING:.0%} of a column -- an infinite value, "
+                "too few rows or degenerate columns), so variance-only parents are "
+                "not ruled out"
             ),
         }.get(vd.get("reason"))
         if vd.get("detected") is None
