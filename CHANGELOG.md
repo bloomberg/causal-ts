@@ -181,6 +181,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `check_stationarity_observed` and `detect_trend_form` now accept a
+  `pandas.Series` (keeping `Series.name` or falling back to `"X0"`) and 1-D
+  arrays (named `"X0"`), instead of failing with `AttributeError` or
+  `IndexError`, and raise `ValueError` naming the expected `(T, N)` shape on
+  scalar or higher-dimensional inputs (#258).
 * `var_em_impute` and `mi_impute` reject frames with duplicate column labels up
   front, naming the repeated labels, instead of failing with an unrelated pandas
   error or a misleading "not continuous numeric data" message (#250).

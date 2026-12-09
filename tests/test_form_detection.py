@@ -105,3 +105,88 @@ def test_check_stationarity_no_future_warning():
         out = check_stationarity_observed(pd.DataFrame(rng.standard_normal((200, 3))))
     # adfuller runs inside try/except, so an escalated warning would show up as NaN
     assert all(np.isfinite(r["adf_pvalue"]) for r in out["results"])
+
+
+def _single_series_cases():
+    t = np.arange(400)
+    seasonal = (
+        5 * np.sin(2 * np.pi * t / 50)
+        + 0.05 * t
+        + np.random.default_rng(1).standard_normal(400)
+    )
+    return [
+        pytest.param(
+            np.random.default_rng(0).normal(size=300).cumsum(),
+            None,
+            id="random_walk",
+        ),
+        pytest.param(
+            0.05 * t + np.random.default_rng(0).standard_normal(400),
+            "trend",
+            id="trend",
+        ),
+        pytest.param(seasonal, "seasonal", id="seasonal"),
+        pytest.param(
+            0.0008 * t**2 + np.random.default_rng(2).standard_normal(400),
+            "curved",
+            id="curved",
+        ),
+        pytest.param(
+            np.random.default_rng(3).standard_normal(400),
+            None,
+            id="stationary",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("vals, expected_form", _single_series_cases())
+def test_single_series_matches_one_col_dataframe(vals, expected_form):
+    ref_df = pd.DataFrame({"price": vals})
+    ref_stat = check_stationarity_observed(ref_df)
+    ref_form = detect_trend_form(ref_df)
+    ref_row = {k: v for k, v in ref_stat["results"][0].items() if k != "col"}
+
+    if expected_form is not None:
+        assert ref_form == expected_form
+
+    variants = [
+        pd.Series(vals, name="price"),
+        pd.Series(vals),
+        np.asarray(vals),
+    ]
+    for variant in variants:
+        stat = check_stationarity_observed(variant)
+        assert stat["fraction_nonstationary"] == ref_stat["fraction_nonstationary"]
+        assert len(stat["results"]) == 1
+        row = {k: v for k, v in stat["results"][0].items() if k != "col"}
+        assert row["is_nonstationary"] == ref_row["is_nonstationary"]
+        assert row["adf_pvalue"] == pytest.approx(ref_row["adf_pvalue"])
+        assert row["kpss_pvalue"] == pytest.approx(ref_row["kpss_pvalue"])
+        assert detect_trend_form(variant) == ref_form
+
+
+def test_single_series_column_labels():
+    vals = np.random.default_rng(0).normal(size=300).cumsum()
+    cases = [
+        (pd.DataFrame({"price": vals}), "price"),
+        (pd.Series(vals, name="price"), "price"),
+        (pd.Series(vals, name=0), 0),
+        (pd.Series(vals), "X0"),
+        (vals, "X0"),
+        (vals[:, None], "X0"),
+    ]
+    for data, expected_col in cases:
+        res = check_stationarity_observed(data)
+        assert [r["col"] for r in res["results"]] == [expected_col]
+        assert res["nonstationary_cols"] == [expected_col]
+
+
+@pytest.mark.parametrize("func", [check_stationarity_observed, detect_trend_form])
+@pytest.mark.parametrize(
+    "bad_input",
+    [1.0, np.array(1.0), np.zeros((10, 2, 3))],
+    ids=["scalar", "0d_array", "3d_array"],
+)
+def test_rejects_non_1d_or_2d_inputs(func, bad_input):
+    with pytest.raises(ValueError, match=r"\(T, N\)"):
+        func(bad_input)
