@@ -62,9 +62,11 @@ _GAP_FILL_MAX_COL_MISSING = 0.5
 def _gap_filled(arr):
     """``(arr, filled)``: ``arr`` with NaN gaps interpolated along time.
 
-    Gaps are filled linearly between observed rows and with the nearest
-    observed value at the ends, which keeps every row in place for the lagged
-    fits of the two checks. ``arr`` is returned unchanged (``filled=False``)
+    Gaps between observed rows are filled linearly. Rows before a column's
+    first or after its last observation are dropped rather than held at the
+    nearest value: a series that starts late would otherwise get a flat run
+    that the lagged fits of the two checks read as signal. The kept rows stay
+    contiguous. ``arr`` is returned unchanged (``filled=False``)
     when it has no NaN, has an infinity, or is missing more than
     ``_GAP_FILL_MAX_MISSING`` of its values or ``_GAP_FILL_MAX_COL_MISSING`` of
     a column; the checks then report it as not checked.
@@ -77,8 +79,8 @@ def _gap_filled(arr):
         or nan.mean(axis=0).max() > _GAP_FILL_MAX_COL_MISSING
     ):
         return arr, False
-    filled = pd.DataFrame(arr).interpolate(method="linear", limit_direction="both")
-    return filled.to_numpy(dtype=np.float64), True
+    filled = pd.DataFrame(arr).interpolate(method="linear", limit_area="inside")
+    return filled.dropna().to_numpy(dtype=np.float64), True
 
 
 def _suggested_max_lag(arr, cap=5, default=3):
@@ -444,8 +446,9 @@ def _gap_fill_warning(facts, gap_filled):
         return []
     checks = " and ".join(ran) + (" checks" if len(ran) > 1 else " check")
     return [
-        f"The {checks} ran with the missing values linearly interpolated (the ends "
-        "filled with the nearest value), so treat the result as approximate."
+        f"The {checks} ran with the missing values linearly interpolated (rows "
+        "before a series starts or after it ends left out), so treat the result "
+        "as approximate."
     ]
 
 

@@ -182,7 +182,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 * `inspect_df` / `causal-ts inspect` run the variance-dependence and latent-factor
-  checks on data with a few missing values, with the gaps linearly interpolated and a
+  checks on data with a few missing values, with the gaps linearly interpolated (rows
+  before a series starts or after it ends left out) and a
   warning saying so, instead of reporting them as not checked. One missing value no
   longer switched the recommendation from `rcot` / GRACE to `parcorr-gpu` / REAP. With
   more than 20% of all values, or half of a column, missing, or an infinite value, both

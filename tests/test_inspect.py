@@ -336,7 +336,7 @@ def test_an_infinity_keeps_both_checks_unchecked():
     assert not any("interpolated" in w for w in out["warnings"])
 
 
-def test_gap_filled_interpolates_inside_and_holds_the_ends():
+def test_gap_filled_interpolates_inside_and_drops_the_ends():
     from causalts.inspection import _gap_filled
 
     arr = np.array([[np.nan, 1.0], [2.0, np.nan], [np.nan, 5.0], [6.0, np.nan]])
@@ -345,11 +345,29 @@ def test_gap_filled_interpolates_inside_and_holds_the_ends():
         mp.setattr("causalts.inspection._GAP_FILL_MAX_MISSING", 1.0)
         filled, done = _gap_filled(arr)
     assert done
-    np.testing.assert_allclose(filled, [[2, 1], [2, 3], [4, 5], [6, 5]])
+    # Row 0 precedes column 0's first value and row 3 follows column 1's last.
+    np.testing.assert_allclose(filled, [[2, 3], [4, 5]])
     assert np.isnan(arr).sum() == 4  # the input is left untouched
     complete = np.ones((3, 2))
     out, done = _gap_filled(complete)
     assert out is complete and not done
+
+
+def test_a_late_starting_series_is_not_held_flat():
+    """A column that starts late (a long leading gap, within the caps) keeps
+    the checks running on the rows where it is observed, with no flat run."""
+    from causalts.inspection import _gap_filled
+
+    df = _latent_factor_frame()
+    T = len(df)
+    lead = int(0.4 * T)
+    df.iloc[:lead, 0] = np.nan
+    filled, done = _gap_filled(df.to_numpy(dtype=float))
+    assert done and filled.shape == (T - lead, df.shape[1])
+    np.testing.assert_allclose(filled[:, 0], df.iloc[lead:, 0].to_numpy())
+    out = inspect_df(df, max_lag=1)
+    assert out["facts"]["latent_factor"]["detected"] is not None
+    assert any("interpolated" in w for w in out["warnings"])
 
 
 def test_one_numeric_column_does_not_warn_about_untestable_linearity():
