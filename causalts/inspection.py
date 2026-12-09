@@ -51,6 +51,55 @@ _VARIANCE_CHECK_TEST_LAGS = 3
 # d = 100, T = 2000); above it the check is reported as not run, and
 # check_variance_dependence can be called directly.
 _VARIANCE_CHECK_BUDGET = 2.5e7
+# Largest missing share (of all values, and of any one column) the
+# variance-dependence and latent-factor checks run on after interpolating the
+# gaps; above it they are reported as not checked rather than run on mostly
+# made-up data.
+_GAP_FILL_MAX_MISSING = 0.2
+_GAP_FILL_MAX_COL_MISSING = 0.5
+# Smallest share of rows the two checks may run on once the rows before a
+# series starts or after it ends are left out (trimming in different columns
+# adds up).
+_GAP_FILL_MIN_ROWS_KEPT = 0.5
+
+
+def _gap_filled(arr):
+    """``(arr, how)``: ``arr`` with NaN gaps interpolated along time.
+
+    Gaps between observed rows are filled linearly. Rows before a column's
+    first or after its last observation are dropped rather than held at the
+    nearest value: a series that starts late would otherwise get a flat run
+    that the lagged fits of the two checks read as signal. The kept rows stay
+    contiguous. ``arr`` is returned unchanged (``how=None``)
+    when it has no NaN, has an infinity, or is missing more than
+    ``_GAP_FILL_MAX_MISSING`` of its values or ``_GAP_FILL_MAX_COL_MISSING`` of
+    a column, or when leaving out the ends would keep fewer than
+    ``_GAP_FILL_MIN_ROWS_KEPT`` of the rows; the checks then report it as not
+    checked.
+
+    ``how`` is ``None`` when ``arr`` is returned unchanged, otherwise
+    ``"interpolated"``, ``"trimmed"`` (only leading or trailing rows were left
+    out) or ``"both"``.
+    """
+    nan = np.isnan(arr)
+    if (
+        not nan.any()
+        or np.isinf(arr).any()
+        or nan.mean() > _GAP_FILL_MAX_MISSING
+        or nan.mean(axis=0).max() > _GAP_FILL_MAX_COL_MISSING
+    ):
+        return arr, None
+    filled = pd.DataFrame(arr).interpolate(method="linear", limit_area="inside")
+    kept = filled.dropna()
+    if len(kept) < _GAP_FILL_MIN_ROWS_KEPT * len(arr):
+        return arr, None  # leaving out the ends would leave too little data
+    # Cells the fill wrote, in the rows that are kept.
+    interior = bool((nan & filled.notna().to_numpy())[kept.index.to_numpy()].any())
+    trimmed = len(kept) < len(arr)
+    how = (
+        "both" if interior and trimmed else ("interpolated" if interior else "trimmed")
+    )
+    return kept.to_numpy(dtype=np.float64), how
 
 
 def _suggested_max_lag(arr, cap=5, default=3):
@@ -400,6 +449,36 @@ def _latent_factor_block(arr):
     }
 
 
+def _gap_fill_warning(facts, gap_filled, n_used, n_rows):
+    """Say which checks ran on gap-filled data, and on how many of the ``n_rows``
+    rows (see :func:`_gap_filled`)."""
+    if not gap_filled:
+        return []
+    ran = [
+        label
+        for key, label in (
+            ("variance_dependence", "variance-dependence"),
+            ("latent_factor", "latent-factor"),
+        )
+        if facts[key]["detected"] is not None
+    ]
+    if not ran:
+        return []
+    checks = " and ".join(ran) + (" checks" if len(ran) > 1 else " check")
+    parts = []
+    if gap_filled in ("interpolated", "both"):
+        parts.append("the missing values linearly interpolated")
+    if n_used < n_rows:
+        parts.append(
+            f"{n_rows - n_used} of {n_rows} rows (before a series starts or after it "
+            "ends) left out"
+        )
+    return [
+        f"The {checks} ran with {' and '.join(parts)}, so treat the result as "
+        "approximate."
+    ]
+
+
 def _variance_dependence_block(arr, var_names, max_lag):
     """``facts["variance_dependence"]``: lagged parents that move only the noise scale.
 
@@ -408,8 +487,11 @@ def _variance_dependence_block(arr, var_names, max_lag):
     latent-factor block -- means "not checked", not "none". ``reason`` says why:
     ``"not_applicable"`` (``max_lag`` 0 or fewer than 2 variables: no lagged
     cross pairs), ``"too_large"`` (``d * (d - 1) * T`` above
-    ``_VARIANCE_CHECK_BUDGET``) or ``"unavailable"`` (non-finite values, too few
-    rows, degenerate columns); it is None when the check ran.
+    ``_VARIANCE_CHECK_BUDGET``) or ``"unavailable"`` (too many missing values --
+    over ``_GAP_FILL_MAX_MISSING`` of all values or ``_GAP_FILL_MAX_COL_MISSING``
+    of a column, or too few rows left once the ends are dropped; see
+    :func:`_gap_filled` -- an infinite value, too few rows,
+    degenerate columns); it is None when the check ran.
     """
     T, d = arr.shape
 
@@ -496,8 +578,13 @@ def recommend_config(facts, data):
                 "causalts.utils.heteroskedasticity.check_variance_dependence directly"
             ),
             "unavailable": (
-                "variance-dependence check could not run (non-finite values, too few "
-                "rows or degenerate columns), so variance-only parents are not ruled out"
+                "variance-dependence check could not run (too few rows, degenerate "
+                "columns, an infinite value, or too many missing values: over "
+                f"{_GAP_FILL_MAX_MISSING:.0%} of all values or "
+                f"{_GAP_FILL_MAX_COL_MISSING:.0%} of a column, or under "
+                f"{_GAP_FILL_MIN_ROWS_KEPT:.0%} of the rows left once the rows before a "
+                "series starts or after it ends are dropped), so variance-only parents "
+                "are not ruled out"
             ),
         }.get(vd.get("reason"))
         if vd.get("detected") is None
@@ -665,6 +752,9 @@ def inspect_df(df, max_lag=None):
     stat = check_stationarity_observed(numeric)
     form = detect_trend_form(numeric)
     suggested = max_lag if max_lag is not None else _suggested_max_lag(arr)
+    # The two checks below fit lagged models that need finite input; give them
+    # a gap-filled copy so a few missing values do not switch them off.
+    check_arr, gap_filled = _gap_filled(arr)
 
     facts = {
         "linearity": {
@@ -678,9 +768,9 @@ def inspect_df(df, max_lag=None):
             "form": form,
         },
         "suggested_max_lag": int(suggested),
-        "latent_factor": _latent_factor_block(arr),
+        "latent_factor": _latent_factor_block(check_arr),
         "variance_dependence": _variance_dependence_block(
-            arr, [str(c) for c in numeric.columns], suggested
+            check_arr, [str(c) for c in numeric.columns], suggested
         ),
     }
 
@@ -699,6 +789,7 @@ def inspect_df(df, max_lag=None):
         "recommendation": recommendation,
         "cost_class": cost_class,
         "warnings": _warnings(df, data, non_numeric)
+        + _gap_fill_warning(facts, gap_filled, len(check_arr), len(arr))
         + (
             [
                 "Linearity could not be tested (no RESET test gave a p-value), so "
