@@ -15,30 +15,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: subset-serial
-            tests: "tests/test_mixed_cit.py tests/test_grace_ar_path.py tests/test_grace_effect_floor.py tests/test_skeleton_early_stop.py tests/test_raft.py"
-            xdist: ""
-            threads: ""
-          - name: subset-n2
-            tests: "tests/test_mixed_cit.py tests/test_grace_ar_path.py tests/test_grace_effect_floor.py tests/test_skeleton_early_stop.py tests/test_raft.py"
-            xdist: "-n 2"
-            threads: ""
-          - name: subset-n4
-            tests: "tests/test_mixed_cit.py tests/test_grace_ar_path.py tests/test_grace_effect_floor.py tests/test_skeleton_early_stop.py tests/test_raft.py"
-            xdist: "-n 4"
-            threads: ""
-          - name: subset-n4-1thread
-            tests: "tests/test_mixed_cit.py tests/test_grace_ar_path.py tests/test_grace_effect_floor.py tests/test_skeleton_early_stop.py tests/test_raft.py"
-            xdist: "-n 4"
-            threads: "1"
           - name: full-serial
-            tests: "tests/"
             xdist: ""
             threads: ""
-          - name: full-n4-1thread
-            tests: "tests/"
+            passive: ""
+          - name: full-n2-1thread
+            xdist: "-n 2"
+            threads: "1"
+            passive: ""
+          - name: full-n4-1thread-passive
             xdist: "-n 4"
             threads: "1"
+            passive: "1"
+          - name: full-n2-1thread-passive
+            xdist: "-n 2"
+            threads: "1"
+            passive: "1"
     permissions:
       contents: read
     defaults:
@@ -75,10 +67,14 @@ jobs:
         env:
           THREADS: ${{ matrix.threads }}
           XDIST: ${{ matrix.xdist }}
-          TESTS: ${{ matrix.tests }}
+          TESTS: tests/
+          PASSIVE: ${{ matrix.passive }}
         run: |
           if [ -n "$THREADS" ]; then
             export OMP_NUM_THREADS="$THREADS" MKL_NUM_THREADS="$THREADS" OPENBLAS_NUM_THREADS="$THREADS"
+          fi
+          if [ -n "$PASSIVE" ]; then
+            export OMP_WAIT_POLICY=PASSIVE KMP_BLOCKTIME=0 NUMBA_NUM_THREADS=1
           fi
           (
             set +e +o pipefail
@@ -87,6 +83,7 @@ jobs:
               free -m | sed -n '2,3p'
               vmstat 1 2 | tail -1
               ps -eo rss,pcpu,nlwp,args --sort=-rss | head -6 | cut -c1-120
+              top -b -H -n 1 -o %CPU | sed -n '8,16p' | cut -c1-110
               sleep 15
             done
           ) > monitor.log 2>&1 &
