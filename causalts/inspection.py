@@ -70,7 +70,7 @@ def _gap_filled(arr):
     first or after its last observation are dropped rather than held at the
     nearest value: a series that starts late would otherwise get a flat run
     that the lagged fits of the two checks read as signal. The kept rows stay
-    contiguous. ``arr`` is returned unchanged (``filled=False``)
+    contiguous. ``arr`` is returned unchanged (``how=None``)
     when it has no NaN, has an infinity, or is missing more than
     ``_GAP_FILL_MAX_MISSING`` of its values or ``_GAP_FILL_MAX_COL_MISSING`` of
     a column, or when leaving out the ends would keep fewer than
