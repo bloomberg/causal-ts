@@ -149,13 +149,13 @@ def test_latent_factor_not_detected_on_full_rank_data():
         pytest.param(
             pd.DataFrame(
                 np.where(
-                    np.random.default_rng(1).random((300, 6)) < 0.15,
+                    np.random.default_rng(1).random((300, 6)) < 0.3,
                     np.nan,
                     np.random.default_rng(0).standard_normal((300, 6)),
                 ),
                 columns=[f"X{i}" for i in range(6)],
             ),
-            id="missing_values",
+            id="mostly_missing_values",
         ),
         pytest.param(
             pd.DataFrame({"X0": np.random.default_rng(0).standard_normal(300)}),
@@ -237,6 +237,184 @@ def test_variance_check_not_applicable_for_one_variable():
     out = inspect_df(df, max_lag=1)
     assert out["facts"]["variance_dependence"]["reason"] == "not_applicable"
     assert "variance-dependence check" not in out["recommendation"]["rationale"]
+
+
+# --- variance-dependence and latent-factor checks with missing values (#261) --
+
+
+def _variance_parent_frame(T=300, seed=0):
+    """x(t-1) sets the noise scale of y(t)."""
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=T)
+    y = np.r_[0, np.exp(x[:-1])] * rng.normal(size=T)
+    return pd.DataFrame({"x": x, "y": y})
+
+
+def _latent_factor_frame(T=500, d=6, seed=0):
+    """One latent factor behind every series."""
+    rng = np.random.default_rng(seed)
+    F = rng.normal(size=T)
+    return pd.DataFrame({f"v{i}": 0.9 * F + 0.4 * rng.normal(size=T) for i in range(d)})
+
+
+def _with_nan(df, cells):
+    out = df.copy()
+    for row, col in cells:
+        out.iloc[row, col] = np.nan
+    return out
+
+
+def _check_outcome(report):
+    facts, rec = report["facts"], report["recommendation"]
+    return (
+        facts["variance_dependence"]["detected"],
+        facts["latent_factor"]["detected"],
+        rec["ci_test"],
+        rec["refine"],
+    )
+
+
+@pytest.mark.parametrize(
+    "make, expected",
+    [
+        (_variance_parent_frame, (True, None, "rcot", "grace")),
+        (_latent_factor_frame, (False, True, "parcorr-gpu", "reap")),
+    ],
+    ids=["variance_parent", "latent_factor"],
+)
+@pytest.mark.parametrize(
+    "cells",
+    [
+        [(100, 0)],
+        # A few gaps, at both ends of the series too.
+        [(0, 1), (50, 1), (51, 1), (52, 1), (-1, 1), (200, 0)],
+    ],
+    ids=["one_gap", "few_gaps"],
+)
+def test_a_few_missing_values_keep_the_variance_and_latent_factor_checks(
+    make, expected, cells
+):
+    complete = inspect_df(make(), max_lag=1)
+    assert _check_outcome(complete) == expected
+    assert not any("interpolated" in w for w in complete["warnings"])
+
+    gappy = inspect_df(_with_nan(make(), cells), max_lag=1)
+    assert _check_outcome(gappy) == expected
+    assert gappy["facts"]["variance_dependence"]["reason"] is None
+    (note,) = [w for w in gappy["warnings"] if "interpolated" in w]
+    assert "variance-dependence" in note
+    assert ("latent-factor" in note) == (expected[1] is not None)
+    # The missing values are still reported and imputed for discovery.
+    assert gappy["recommendation"]["params"] == {"impute": "var_em"}
+
+
+@pytest.mark.parametrize(
+    "make_missing",
+    [
+        # More than 20 % of all values.
+        lambda df: df.mask(np.random.default_rng(1).random(df.shape) < 0.3),
+        # One column more than half missing (under 20 % overall).
+        lambda df: df.assign(v0=df["v0"].mask(np.arange(len(df)) < 0.6 * len(df))),
+    ],
+    ids=["overall_share", "one_column"],
+)
+def test_mostly_missing_data_keeps_both_checks_unchecked(make_missing):
+    df = make_missing(_latent_factor_frame())
+    out = inspect_df(df, max_lag=1)
+    vd, lf = out["facts"]["variance_dependence"], out["facts"]["latent_factor"]
+    assert vd["detected"] is None and vd["reason"] == "unavailable"
+    assert lf == {"detected": None, "spectral_ratio": None, "tau": None}
+    assert not any("interpolated" in w for w in out["warnings"])
+    # The rationale names missingness as a reason the check could not run.
+    rationale = out["recommendation"]["rationale"]
+    assert "variance-dependence check could not run (too few rows" in rationale
+    assert "or too many missing values: over" in rationale
+    assert "over 20% of all values or 50% of a column" in rationale
+
+
+def test_clustered_gaps_do_not_create_variance_only_parents():
+    """Null case: interpolated stretches are noise-free lines, which must not
+    read as a scale effect. Homoskedastic VAR(1) with whole-row outages, and
+    with one long interior gap near the per-column cap."""
+    rng = np.random.default_rng(0)
+    T, d = 500, 6
+    A = 0.4 * np.eye(d)
+    A[1, 0] = 0.3  # a mean link, not a variance one
+    x = np.zeros((T, d))
+    for t in range(1, T):
+        x[t] = A @ x[t - 1] + rng.normal(size=d)
+    base = pd.DataFrame(x, columns=[f"V{i}" for i in range(d)])
+    outages = base.copy()
+    for s in range(20, T - 20, 55):
+        outages.iloc[s : s + 10, :] = np.nan
+    long_gap = base.copy()
+    long_gap.iloc[140:360, 0] = np.nan
+    for df in (outages, long_gap):
+        vd = inspect_df(df, max_lag=1)["facts"]["variance_dependence"]
+        assert vd["detected"] is False
+
+
+def test_an_infinity_keeps_both_checks_unchecked():
+    df = _with_nan(_latent_factor_frame(), [(10, 2)])
+    df.iloc[100, 0] = np.inf
+    out = inspect_df(df, max_lag=1)
+    assert out["facts"]["variance_dependence"]["reason"] == "unavailable"
+    assert out["facts"]["latent_factor"]["detected"] is None
+    assert not any("interpolated" in w for w in out["warnings"])
+
+
+def test_gap_filled_interpolates_inside_and_drops_the_ends():
+    from causalts.inspection import _gap_filled
+
+    arr = np.array([[np.nan, 1.0], [2.0, np.nan], [np.nan, 5.0], [6.0, np.nan]])
+    with pytest.MonkeyPatch.context() as mp:
+        # The toy array is 50 % missing; lift the cut-off to look at the fill.
+        mp.setattr("causalts.inspection._GAP_FILL_MAX_MISSING", 1.0)
+        filled, done = _gap_filled(arr)
+    assert done
+    # Row 0 precedes column 0's first value and row 3 follows column 1's last.
+    np.testing.assert_allclose(filled, [[2, 3], [4, 5]])
+    assert np.isnan(arr).sum() == 4  # the input is left untouched
+    complete = np.ones((3, 2))
+    out, done = _gap_filled(complete)
+    assert out is complete and not done
+
+
+def test_a_late_starting_series_is_not_held_flat():
+    """A column that starts late (a long leading gap, within the caps) keeps
+    the checks running on the rows where it is observed, with no flat run."""
+    from causalts.inspection import _gap_filled
+
+    df = _latent_factor_frame()
+    T = len(df)
+    lead = int(0.4 * T)
+    df.iloc[:lead, 0] = np.nan
+    filled, done = _gap_filled(df.to_numpy(dtype=float))
+    assert done and filled.shape == (T - lead, df.shape[1])
+    np.testing.assert_allclose(filled[:, 0], df.iloc[lead:, 0].to_numpy())
+    out = inspect_df(df, max_lag=1)
+    assert out["facts"]["latent_factor"]["detected"] is not None
+    (note,) = [w for w in out["warnings"] if f"{lead} of {T} rows" in w]
+    assert "interpolated" not in note  # only the leading rows were left out
+
+
+def test_ends_dropped_in_different_columns_can_leave_too_little():
+    """Trimming adds up across columns: a late start in one and an early end in
+    another pass both caps but keep only the middle rows, so both checks stay
+    unchecked."""
+    from causalts.inspection import _gap_filled
+
+    df = _latent_factor_frame()
+    T = len(df)
+    df.iloc[: int(0.45 * T), 0] = np.nan
+    df.iloc[T - int(0.45 * T) :, 1] = np.nan
+    arr = df.to_numpy(dtype=float)
+    out_arr, done = _gap_filled(arr)
+    assert not done and out_arr is arr
+    out = inspect_df(df, max_lag=1)
+    assert out["facts"]["variance_dependence"]["reason"] == "unavailable"
+    assert out["facts"]["latent_factor"]["detected"] is None
+    assert not any("interpolated" in w for w in out["warnings"])
 
 
 def test_one_numeric_column_does_not_warn_about_untestable_linearity():
