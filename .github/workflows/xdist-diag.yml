@@ -1,0 +1,99 @@
+name: xdist-diag
+
+# Temporary: compare serial and parallel pytest on the hosted Linux runner while
+# recording memory, swap and CPU. Remove before merging.
+
+on:
+  pull_request:
+
+permissions: read-all
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: subset-serial
+            tests: "tests/test_mixed_cit.py tests/test_grace_ar_path.py tests/test_grace_effect_floor.py tests/test_skeleton_early_stop.py tests/test_raft.py"
+            xdist: ""
+            threads: ""
+          - name: subset-n2
+            tests: "tests/test_mixed_cit.py tests/test_grace_ar_path.py tests/test_grace_effect_floor.py tests/test_skeleton_early_stop.py tests/test_raft.py"
+            xdist: "-n 2"
+            threads: ""
+          - name: subset-n4
+            tests: "tests/test_mixed_cit.py tests/test_grace_ar_path.py tests/test_grace_effect_floor.py tests/test_skeleton_early_stop.py tests/test_raft.py"
+            xdist: "-n 4"
+            threads: ""
+          - name: subset-n4-1thread
+            tests: "tests/test_mixed_cit.py tests/test_grace_ar_path.py tests/test_grace_effect_floor.py tests/test_skeleton_early_stop.py tests/test_raft.py"
+            xdist: "-n 4"
+            threads: "1"
+          - name: full-serial
+            tests: "tests/"
+            xdist: ""
+            threads: ""
+          - name: full-n4-1thread
+            tests: "tests/"
+            xdist: "-n 4"
+            threads: "1"
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,dowhy,tigramite]"
+
+      - name: machine
+        run: |
+          nproc
+          lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core|Socket'
+          free -m
+          swapon --show || true
+          python -c "import os, psutil; print('physical', psutil.cpu_count(logical=False), 'logical', psutil.cpu_count())"
+
+      - name: run tests (${{ matrix.name }})
+        env:
+          THREADS: ${{ matrix.threads }}
+          XDIST: ${{ matrix.xdist }}
+          TESTS: ${{ matrix.tests }}
+        run: |
+          if [ -n "$THREADS" ]; then
+            export OMP_NUM_THREADS="$THREADS" MKL_NUM_THREADS="$THREADS" OPENBLAS_NUM_THREADS="$THREADS"
+          fi
+          (
+            set +e +o pipefail
+            while true; do
+              echo "=== $(date +%T)"
+              free -m | sed -n '2,3p'
+              vmstat 1 2 | tail -1
+              ps -eo rss,pcpu,nlwp,args --sort=-rss | head -6 | cut -c1-120
+              sleep 15
+            done
+          ) > monitor.log 2>&1 &
+          # shellcheck disable=SC2086
+          /usr/bin/time -v python -m pytest $TESTS $XDIST -q --tb=short --durations=25 -p no:cacheprovider
+          echo "exit=$?"
+
+      - name: monitor log
+        if: always()
+        run: cat monitor.log
