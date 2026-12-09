@@ -13,6 +13,8 @@ Laziness assertions must run in a fresh interpreter -- sibling test modules
 import grace/legacy, which would pollute ``sys.modules`` in-process.
 """
 
+import functools
+import json
 import subprocess
 import sys
 
@@ -88,18 +90,29 @@ def _run(code):
     return out.stdout.strip()
 
 
+@functools.lru_cache(maxsize=None)
+def _loaded_after(statement):
+    """The ``sys.modules`` keys after running *statement* in a clean interpreter
+    (one interpreter per statement, shared by its parametrized checks)."""
+    return frozenset(
+        json.loads(
+            _run(f"import json, sys; {statement}; print(json.dumps(list(sys.modules)))")
+        )
+    )
+
+
 @pytest.mark.parametrize("mod", HEAVY + LAZY_MODULES)
 def test_heavy_module_not_imported_eagerly(mod):
     """A plain ``import causalts`` must not drag in the expensive deps."""
-    loaded = _run(f"import sys, causalts; print({mod!r} in sys.modules)")
-    assert loaded == "False", f"{mod} was imported eagerly by `import causalts`"
+    loaded = _loaded_after("import causalts")
+    assert mod not in loaded, f"{mod} was imported eagerly by `import causalts`"
 
 
 @pytest.mark.parametrize("mod", CLI_LAZY_MODULES)
 def test_cli_import_does_not_load_discovery(mod):
     """Building the CLI choice lists must not import an implementation."""
-    loaded = _run(f"import sys, causalts.cli; print({mod!r} in sys.modules)")
-    assert loaded == "False", f"{mod} was imported by `import causalts.cli`"
+    loaded = _loaded_after("import causalts.cli")
+    assert mod not in loaded, f"{mod} was imported by `import causalts.cli`"
 
 
 def test_cli_help_and_version_do_not_load_torch():

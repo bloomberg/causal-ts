@@ -232,7 +232,7 @@ def test_saturated_design_raises_instead_of_independence():
 def test_factor_adjusted_handles_integer_columns():
     # CDNOTS would wrap integer-valued columns in StratifiedCIT, hiding the lag
     # layout; the factor-adjusted path opts out and treats them as continuous.
-    g = factor_panel(d=20, n_factors=3, T=600, seed=1)
+    g = factor_panel(d=12, n_factors=3, T=400, seed=1)
     df = g["X"].copy()
     df["X0"] = (df["X0"] > 0).astype(int)
     res = run_lucid(df, 1, pervasive_lagged="factor_adjusted")

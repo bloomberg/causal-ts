@@ -279,7 +279,11 @@ def test_run_lpcmci_recovers_the_chain_and_counts_marks(chain):
 
 
 def test_run_rpcmci_finds_regime_specific_links():
-    pytest.importorskip("ortools")  # tigramite.rpcmci imports it
+    # tigramite.rpcmci imports pywraplp; it fails to load if highspy loaded first
+    try:
+        from ortools.linear_solver import pywraplp  # noqa: F401
+    except ImportError as err:
+        pytest.skip(f"ortools unavailable: {err}")
     rng = np.random.default_rng(0)
     T = 300
     x = rng.standard_normal((T, 2))
@@ -310,7 +314,11 @@ def test_run_rpcmci_finds_regime_specific_links():
 
 
 def test_run_rpcmci_raises_when_no_annealing_converges(monkeypatch, chain):
-    pytest.importorskip("ortools")  # tigramite.rpcmci imports it
+    # tigramite.rpcmci imports pywraplp; it fails to load if highspy loaded first
+    try:
+        from ortools.linear_solver import pywraplp  # noqa: F401
+    except ImportError as err:
+        pytest.skip(f"ortools unavailable: {err}")
     import tigramite.rpcmci
 
     monkeypatch.setattr(tigramite.rpcmci.RPCMCI, "run_rpcmci", lambda self, **kw: None)
