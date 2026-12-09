@@ -64,7 +64,7 @@ _GAP_FILL_MIN_ROWS_KEPT = 0.5
 
 
 def _gap_filled(arr):
-    """``(arr, filled)``: ``arr`` with NaN gaps interpolated along time.
+    """``(arr, how)``: ``arr`` with NaN gaps interpolated along time.
 
     Gaps between observed rows are filled linearly. Rows before a column's
     first or after its last observation are dropped rather than held at the
@@ -76,6 +76,10 @@ def _gap_filled(arr):
     a column, or when leaving out the ends would keep fewer than
     ``_GAP_FILL_MIN_ROWS_KEPT`` of the rows; the checks then report it as not
     checked.
+
+    ``how`` is ``None`` when ``arr`` is returned unchanged, otherwise
+    ``"interpolated"``, ``"trimmed"`` (only leading or trailing rows were left
+    out) or ``"both"``.
     """
     nan = np.isnan(arr)
     if (
@@ -84,12 +88,18 @@ def _gap_filled(arr):
         or nan.mean() > _GAP_FILL_MAX_MISSING
         or nan.mean(axis=0).max() > _GAP_FILL_MAX_COL_MISSING
     ):
-        return arr, False
+        return arr, None
     filled = pd.DataFrame(arr).interpolate(method="linear", limit_area="inside")
     kept = filled.dropna()
     if len(kept) < _GAP_FILL_MIN_ROWS_KEPT * len(arr):
-        return arr, False  # leaving out the ends would leave too little data
-    return kept.to_numpy(dtype=np.float64), True
+        return arr, None  # leaving out the ends would leave too little data
+    # Cells the fill wrote, in the rows that are kept.
+    interior = bool((nan & filled.notna().to_numpy())[kept.index.to_numpy()].any())
+    trimmed = len(kept) < len(arr)
+    how = (
+        "both" if interior and trimmed else ("interpolated" if interior else "trimmed")
+    )
+    return kept.to_numpy(dtype=np.float64), how
 
 
 def _suggested_max_lag(arr, cap=5, default=3):
@@ -455,15 +465,17 @@ def _gap_fill_warning(facts, gap_filled, n_used, n_rows):
     if not ran:
         return []
     checks = " and ".join(ran) + (" checks" if len(ran) > 1 else " check")
-    dropped = (
-        f" and {n_rows - n_used} of {n_rows} rows (before a series starts or after "
-        "it ends) left out"
-        if n_used < n_rows
-        else ""
-    )
+    parts = []
+    if gap_filled in ("interpolated", "both"):
+        parts.append("the missing values linearly interpolated")
+    if n_used < n_rows:
+        parts.append(
+            f"{n_rows - n_used} of {n_rows} rows (before a series starts or after it "
+            "ends) left out"
+        )
     return [
-        f"The {checks} ran with the missing values linearly interpolated{dropped}, "
-        "so treat the result as approximate."
+        f"The {checks} ran with {' and '.join(parts)}, so treat the result as "
+        "approximate."
     ]
 
 

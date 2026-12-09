@@ -333,6 +333,28 @@ def test_mostly_missing_data_keeps_both_checks_unchecked(make_missing):
     assert "over 20% of all values or 50% of a column" in rationale
 
 
+def test_clustered_gaps_do_not_create_variance_only_parents():
+    """Null case: interpolated stretches are noise-free lines, which must not
+    read as a scale effect. Homoskedastic VAR(1) with whole-row outages, and
+    with one long interior gap near the per-column cap."""
+    rng = np.random.default_rng(0)
+    T, d = 500, 6
+    A = 0.4 * np.eye(d)
+    A[1, 0] = 0.3  # a mean link, not a variance one
+    x = np.zeros((T, d))
+    for t in range(1, T):
+        x[t] = A @ x[t - 1] + rng.normal(size=d)
+    base = pd.DataFrame(x, columns=[f"V{i}" for i in range(d)])
+    outages = base.copy()
+    for s in range(20, T - 20, 55):
+        outages.iloc[s : s + 10, :] = np.nan
+    long_gap = base.copy()
+    long_gap.iloc[140:360, 0] = np.nan
+    for df in (outages, long_gap):
+        vd = inspect_df(df, max_lag=1)["facts"]["variance_dependence"]
+        assert vd["detected"] is False
+
+
 def test_an_infinity_keeps_both_checks_unchecked():
     df = _with_nan(_latent_factor_frame(), [(10, 2)])
     df.iloc[100, 0] = np.inf
@@ -373,7 +395,8 @@ def test_a_late_starting_series_is_not_held_flat():
     np.testing.assert_allclose(filled[:, 0], df.iloc[lead:, 0].to_numpy())
     out = inspect_df(df, max_lag=1)
     assert out["facts"]["latent_factor"]["detected"] is not None
-    assert any(f"{lead} of {T} rows" in w for w in out["warnings"])
+    (note,) = [w for w in out["warnings"] if f"{lead} of {T} rows" in w]
+    assert "interpolated" not in note  # only the leading rows were left out
 
 
 def test_ends_dropped_in_different_columns_can_leave_too_little():
