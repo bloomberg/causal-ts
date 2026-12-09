@@ -20,14 +20,26 @@ import inspect
 import warnings
 
 import numpy as np
+import pandas as pd
 
 
 def _to_2d(data):
-    if hasattr(data, "values"):
+    if isinstance(data, pd.Series):
+        data = data.to_frame(name=data.name if data.name is not None else "X0")
+    if hasattr(data, "values") and hasattr(data, "columns"):
         cols = list(data.columns)
-        arr = data.values
+        arr = np.asarray(data.values)
     else:
         arr = np.asarray(data)
+        if arr.ndim == 1:
+            arr = arr.reshape(-1, 1)
+        cols = None
+    if arr.ndim != 2:
+        raise ValueError(
+            "Expected 2-D input of shape (T, N) (or a 1-D series/array), "
+            f"got shape {arr.shape}"
+        )
+    if cols is None:
         cols = [f"X{i}" for i in range(arr.shape[1])]
     return np.asarray(arr, dtype=np.float64), cols
 
@@ -41,8 +53,9 @@ def check_stationarity_observed(data, alpha=0.05):
 
     Parameters
     ----------
-    data : numpy.ndarray or pandas.DataFrame
-        Array of shape (T, N).
+    data : numpy.ndarray, pandas.DataFrame, or pandas.Series
+        Time series of shape ``(T, N)`` or ``(T,)``.  A 1-D array or ``Series``
+        is treated as a single column, using ``Series.name`` or ``"X0"``.
     alpha : float, optional
         Significance level (default 0.05).
 
@@ -50,6 +63,11 @@ def check_stationarity_observed(data, alpha=0.05):
     -------
     dict with keys ``results`` (list of per-column dicts), ``fraction_nonstationary``,
     ``nonstationary_cols`` (list of column names), and ``summary``.
+
+    Raises
+    ------
+    ValueError
+        If ``data`` is not 1-D or 2-D of shape ``(T, N)``.
     """
     from statsmodels.tsa.stattools import adfuller, kpss
 
@@ -145,6 +163,19 @@ def detect_trend_form(data, seasonal_band_frac=0.25):
       linear fit (the trend bends).
     - **trend**: a nonzero linear time slope but neither of the above.
     - **none**: no column shows any of the above.
+
+    Parameters
+    ----------
+    data : numpy.ndarray, pandas.DataFrame, or pandas.Series
+        Time series of shape ``(T, N)`` or ``(T,)``.
+    seasonal_band_frac : float, optional
+        Minimum share of detrended power in the seasonal band to classify a
+        column as ``"seasonal"`` (default 0.25).
+
+    Raises
+    ------
+    ValueError
+        If ``data`` is not 1-D or 2-D of shape ``(T, N)``.
     """
     arr, cols = _to_2d(data)
     T, N = arr.shape

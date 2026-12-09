@@ -181,6 +181,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `check_stationarity_observed` and `detect_trend_form` now accept a
+  `pandas.Series` (keeping `Series.name` or falling back to `"X0"`) and 1-D
+  arrays (named `"X0"`), instead of failing with `AttributeError` or
+  `IndexError`, and raise `ValueError` naming the expected `(T, N)` shape on
+  scalar or higher-dimensional inputs (#258).
 * `inspect_df` / `causal-ts inspect` run the variance-dependence and latent-factor
   checks on data with a few missing values, with the gaps linearly interpolated (rows
   before a series starts or after it ends left out) and a
