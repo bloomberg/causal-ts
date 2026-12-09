@@ -327,9 +327,8 @@ def test_mostly_missing_data_keeps_both_checks_unchecked(make_missing):
     assert not any("interpolated" in w for w in out["warnings"])
     # The rationale names missingness as a reason the check could not run.
     rationale = out["recommendation"]["rationale"]
-    assert (
-        "variance-dependence check could not run (too many missing values" in rationale
-    )
+    assert "variance-dependence check could not run (too few rows" in rationale
+    assert "or too many missing values: over" in rationale
     assert "over 20% of all values or 50% of a column" in rationale
 
 

@@ -578,13 +578,13 @@ def recommend_config(facts, data):
                 "causalts.utils.heteroskedasticity.check_variance_dependence directly"
             ),
             "unavailable": (
-                "variance-dependence check could not run (too many missing values -- "
-                f"over {_GAP_FILL_MAX_MISSING:.0%} of all values or "
+                "variance-dependence check could not run (too few rows, degenerate "
+                "columns, an infinite value, or too many missing values: over "
+                f"{_GAP_FILL_MAX_MISSING:.0%} of all values or "
                 f"{_GAP_FILL_MAX_COL_MISSING:.0%} of a column, or under "
                 f"{_GAP_FILL_MIN_ROWS_KEPT:.0%} of the rows left once the rows before a "
-                "series starts or after it ends are dropped -- an infinite value, "
-                "too few rows or degenerate columns), so variance-only parents are "
-                "not ruled out"
+                "series starts or after it ends are dropped), so variance-only parents "
+                "are not ruled out"
             ),
         }.get(vd.get("reason"))
         if vd.get("detected") is None
