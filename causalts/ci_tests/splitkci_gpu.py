@@ -10,8 +10,10 @@ import numpy as np
 import torch
 from scipy.stats import gamma as gamma_distr
 
-from .cit_test import CIT_Base
+from .cit_test import CIT_Base, _validate_bandwidth
 from .kci_gpu import normalize_gpu
+
+_VALID_PVAL_METHODS = ("gamma", "hbe", "bootstrap", "wild_bootstrap")
 
 
 def _median_bandwidth(x):
@@ -436,6 +438,14 @@ class SplitKCIGPU(CIT_Base):
 
     Uses train-test data splitting to control bias from kernel ridge
     regression, following Pogodin et al. (2024).
+
+    Parameters
+    ----------
+    pval_method : {"gamma", "hbe", "bootstrap", "wild_bootstrap"}, default="gamma"
+        Method used to compute p-values. Both ``"bootstrap"`` and
+        ``"wild_bootstrap"`` run the wild bootstrap.
+    bandwidth : {"median"} or float, default="median"
+        Kernel bandwidth heuristic (``"median"``) or a finite positive number.
     """
 
     rejects_inf = True  # an infinite tested value raises ValueError
@@ -453,6 +463,12 @@ class SplitKCIGPU(CIT_Base):
         seed=42,
         **kwargs,
     ):
+        if not isinstance(pval_method, str) or pval_method not in _VALID_PVAL_METHODS:
+            raise ValueError(
+                "pval_method must be one of 'gamma', 'hbe', 'bootstrap', "
+                f"or 'wild_bootstrap', got {pval_method!r}"
+            )
+        _validate_bandwidth(bandwidth, "median")
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self._data = data
         self.data_torch = torch.tensor(np.asarray(data).copy(), dtype=torch.float32).to(

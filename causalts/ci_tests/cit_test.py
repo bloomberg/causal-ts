@@ -5,6 +5,8 @@ import csv
 import difflib
 import hashlib
 import inspect
+import math
+import numbers
 import operator
 import os
 import sys
@@ -58,6 +60,22 @@ def _test_columns(X, Y, condition_set):
     elif condition_set is not None and len(condition_set) > 0:
         cols += list(condition_set)
     return [operator.index(c) for c in cols]
+
+
+def _validate_bandwidth(value, default_name):
+    """Validate a bandwidth option accepting ``default_name`` or a finite positive number."""
+    if isinstance(value, str) and value == default_name:
+        return
+    if (
+        isinstance(value, numbers.Real)
+        and not isinstance(value, (bool, np.bool_))
+        and math.isfinite(value)
+        and value > 0
+    ):
+        return
+    raise ValueError(
+        f"bandwidth must be {default_name!r} or a finite positive number, got {value!r}"
+    )
 
 
 class CIUntestableError(Exception):

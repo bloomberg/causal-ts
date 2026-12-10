@@ -11,7 +11,7 @@ import warnings
 import numpy as np
 import torch
 
-from .cit_test import CIT_Base
+from .cit_test import CIT_Base, _validate_bandwidth
 
 
 def _standardize_columns(z):
@@ -478,6 +478,19 @@ class DFCITGPU(CIT_Base):
         leave_one_out=True,
         **kwargs,
     ):
+        _validate_bandwidth(bandwidth, "silverman")
+        if sig_blocklength is not None and not (
+            isinstance(sig_blocklength, str) and sig_blocklength == "auto"
+        ):
+            if not (
+                isinstance(sig_blocklength, (int, np.integer))
+                and not isinstance(sig_blocklength, (bool, np.bool_))
+                and sig_blocklength >= 1
+            ):
+                raise ValueError(
+                    "sig_blocklength must be 'auto', None, or a positive integer, "
+                    f"got {sig_blocklength!r}"
+                )
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self._data = data
         self.data_torch = torch.tensor(np.asarray(data).copy(), dtype=torch.float32).to(

@@ -288,3 +288,42 @@ def test_splitkci_gamma_default_and_seeded_bootstrap_repeatability(independent_d
         x, y, z, pval_method="bootstrap", n_bootstrap=50, seed=42, boot_seed=17
     )
     assert c1 == c2
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "option_name"),
+    [
+        ({"pval_method": "gama"}, "pval_method"),
+        ({"pval_method": True}, "pval_method"),
+        ({"bandwidth": "silverman"}, "bandwidth"),
+        ({"bandwidth": "1.0"}, "bandwidth"),
+        ({"bandwidth": 0}, "bandwidth"),
+        ({"bandwidth": -1.5}, "bandwidth"),
+        ({"bandwidth": float("nan")}, "bandwidth"),
+        ({"bandwidth": float("inf")}, "bandwidth"),
+        ({"bandwidth": True}, "bandwidth"),
+    ],
+)
+def test_splitkci_invalid_options(kwargs, option_name):
+    data = np.random.default_rng(0).standard_normal((60, 3)).astype(np.float32)
+    with pytest.raises(ValueError, match=option_name):
+        SplitKCIGPU(data, device=DEVICE, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"pval_method": "gamma"},
+        {"pval_method": "hbe"},
+        {"pval_method": "bootstrap", "n_bootstrap": 20},
+        {"pval_method": "wild_bootstrap", "n_bootstrap": 20},
+        {"bandwidth": "median"},
+        {"bandwidth": 1.5},
+        {"bandwidth": np.float32(0.8)},
+    ],
+)
+def test_splitkci_valid_options(independent_data, kwargs):
+    data = independent_data(n=80)
+    ci = SplitKCIGPU(data, device=DEVICE, **kwargs)
+    p, _ = ci(0, 1, [2])
+    assert 0 <= p <= 1
