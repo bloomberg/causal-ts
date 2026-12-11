@@ -381,6 +381,9 @@ class RCOTGPU(CIT_Base):
 
     rejects_inf = True  # an infinite tested value raises ValueError
 
+    # Approximation methods the RCOT null supports ("hbe" is the default).
+    _APPROX_METHODS = ("hbe", "sw", "perm")
+
     # Passed on to CIT_Base in **kwargs and read back for the cache key.
     _kwargs_read_by_subclass = frozenset({"rcot_backend"})
 
@@ -434,6 +437,10 @@ class RCOTGPU(CIT_Base):
         device : str, optional
             Device to use ('cuda' or 'cpu'). Default is None.
         """
+        if approx not in self._APPROX_METHODS:
+            raise ValueError(
+                f"approx must be one of 'hbe', 'sw', 'perm', got {approx!r}"
+            )
         self.device = device
         if self.device is None:
             self.device = "cuda" if torch.cuda.is_available() else "cpu"

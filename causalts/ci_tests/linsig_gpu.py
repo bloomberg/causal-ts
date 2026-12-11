@@ -626,6 +626,9 @@ class LinSigCIGPU(CIT_Base):
 
     rejects_inf = True  # an infinite tested value raises ValueError
 
+    # Approximation methods the null supports ("hbe" is the default).
+    _APPROX_METHODS = ("hbe", "gamma", "perm")
+
     def __init__(
         self,
         data,
@@ -641,6 +644,10 @@ class LinSigCIGPU(CIT_Base):
         seed=42,
         **kwargs,
     ):
+        if approx not in self._APPROX_METHODS:
+            raise ValueError(
+                f"approx must be one of 'hbe', 'gamma', 'perm', got {approx!r}"
+            )
         if not (ridge > 0 and np.isfinite(ridge)):
             raise ValueError(f"ridge must be positive and finite, got {ridge!r}")
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")

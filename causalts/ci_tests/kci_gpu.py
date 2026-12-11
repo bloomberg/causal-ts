@@ -353,6 +353,9 @@ class KCIGPU(CIT_Base):
 
     rejects_inf = True  # an infinite tested value raises ValueError
 
+    # Approximation methods the KCI null supports ("hbe" is the default).
+    _APPROX_METHODS = ("hbe", "sw", "perm", "bootstrap")
+
     # Passed on to CIT_Base in **kwargs and read back below.
     _kwargs_read_by_subclass = frozenset(
         {
@@ -374,8 +377,16 @@ class KCIGPU(CIT_Base):
         Args:
             data (numpy.ndarray): Input data matrix.
             device (str, optional): Device to use ('cuda' or 'cpu'). Defaults to None.
-            kwargs: Additional parameters for KCI.
+            kwargs: Additional parameters for KCI. ``approx`` selects the
+                null approximation ('hbe', 'sw', 'perm', or 'bootstrap');
+                anything else raises ValueError.
         """
+        approx = kwargs.get("approx", "hbe")
+        if approx not in self._APPROX_METHODS:
+            raise ValueError(
+                "approx must be one of 'hbe', 'sw', 'perm', 'bootstrap', "
+                f"got {approx!r}"
+            )
         self.device = device
         if self.device is None:
             self.device = "cuda" if torch.cuda.is_available() else "cpu"

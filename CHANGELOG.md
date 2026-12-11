@@ -189,6 +189,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   more than 20% of all values, or half of a column, missing, fewer than half the rows
   left once those ends are dropped, or an infinite value, both
   checks stay not checked (#261).
+* `KCIGPU`, `RCOTGPU` and `LinSigCIGPU` reject an unknown `approx` method up
+  front with a `ValueError` naming the bad value, instead of silently running
+  a different approximation or failing later with an unrelated error (#274).
 * `var_em_impute` and `mi_impute` reject frames with duplicate column labels up
   front, naming the repeated labels, instead of failing with an unrelated pandas
   error or a misleading "not continuous numeric data" message (#250).
