@@ -155,6 +155,10 @@ def test_discover_json_without_c_is_unchanged(tmp_path, trend_csv):
     out = json.loads(res.stdout)
     (graph,) = tmp_path.glob("discover_cdnots_*/estimated_graph.npy")
     g = np.load(graph)
+    # Each edge carries its mark from edge_marks.npy; otherwise unchanged.
+    em = _edge_marks(tmp_path, "cdnots")
+    for e, (i, j, k) in zip(out["edges"], zip(*np.where(g))):
+        assert e.pop("mark") == str(em[i, j, k])
     assert out["edges"] == edges_from_graph(g, ["A", "C2"])
     assert out["diagnostics"] == diagnostics_from_graph(g, ["A", "C2"])
     assert not any("c_node" in e for e in out["edges"])
@@ -236,3 +240,67 @@ def test_discover_json_cedar_c_columns_without_names(tmp_path, trend_csv, monkey
     assert out["diagnostics"]["n_edges"] == 1
     assert out["diagnostics"]["contemporaneous"] == 0
     assert out["diagnostics"]["nonstationary_vars"] == ["A", "C2"]
+
+
+def _o_o_csv(tmp_path, cols=("x", "y", "z")):
+    # x - y at lag 0 (left unoriented), y(t-1) -> z; the example from #276.
+    rng = np.random.default_rng(0)
+    T = 500
+    x = rng.normal(size=T)
+    y = 0.8 * x + rng.normal(size=T)
+    z = np.r_[0, 0.6 * y[:-1]] + rng.normal(size=T)
+    path = tmp_path / "d.csv"
+    pd.DataFrame(dict(zip(cols, (x, y, z)))).to_csv(path, index=False)
+    return path
+
+
+def _edge_marks(tmp_path, algorithm):
+    (path,) = tmp_path.glob(f"discover_{algorithm}_*/edge_marks.npy")
+    return np.load(path)
+
+
+def test_discover_json_cdnots_marks_unoriented_edge(tmp_path):
+    csv = _o_o_csv(tmp_path)
+    res = _discover(tmp_path, csv, "--max-lag", "1", "--json", "--no-plot")
+    assert res.exit_code == 0, res.output
+    out = json.loads(res.stdout)
+    marks = {(e["source"], e["target"], e["lag"]): e["mark"] for e in out["edges"]}
+    # The o-o edge stays listed both ways, each with its mark (#276).
+    assert marks[("x", "y", 0)] == marks[("y", "x", 0)] == "o-o"
+    assert marks[("y", "z", 1)] == "-->"
+    assert out["output_files"]["edge_marks"] == "edge_marks.npy"
+    em = _edge_marks(tmp_path, "cdnots")
+    assert em[0, 1, 0] == em[1, 0, 0] == "o-o"
+    # n_edges still counts graph cells.
+    assert out["n_edges"] == 3
+    assert "unresolved_links" not in out
+
+
+def test_discover_json_marks_follow_numeric_edges_with_c(tmp_path):
+    # A data column named like a C label must not pull marks or p-values
+    # off the edges they belong to: marks are looked up by index.
+    csv = _o_o_csv(tmp_path, cols=("C_lin", "y", "z"))
+    res = _discover(
+        tmp_path, csv, "--include-c", "--max-lag", "1", "--json", "--no-plot",
+    )  # fmt: skip
+    assert res.exit_code == 0, res.output
+    out = json.loads(res.stdout)
+    (graph,) = tmp_path.glob("discover_cdnots_*/estimated_graph.npy")
+    g = np.load(graph)
+    em = _edge_marks(tmp_path, "cdnots")
+    assert em.shape == g.shape
+    for e, (i, j, k) in zip(out["edges"], zip(*np.where(g))):
+        assert e["mark"] == str(em[i, j, k])
+        assert e["lag"] == k
+
+
+def test_discover_json_lges_marks(tmp_path):
+    csv = _o_o_csv(tmp_path)
+    res = _discover(
+        tmp_path, csv, "-a", "lges", "--max-lag", "1", "--json", "--no-plot",
+    )  # fmt: skip
+    assert res.exit_code == 0, res.output
+    out = json.loads(res.stdout)
+    marks = {(e["source"], e["target"], e["lag"]): e["mark"] for e in out["edges"]}
+    assert marks[("x", "y", 0)] == marks[("y", "x", 0)] == "o-o"
+    assert "edge_marks" in out["output_files"]
