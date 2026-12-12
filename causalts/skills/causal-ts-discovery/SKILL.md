@@ -151,7 +151,12 @@ list**) to stdout — parse that directly. Artifacts (`estimated_graph.npy`,
 ## 5. Interpret the graph
 
 Read the `edges` list (`source → target @ lag`, with `pvalue` when present) and
-report it in plain English. Apply this diagnostic playbook.
+report it in plain English. Every edge has a `mark`: `-->` is a direction, while
+an edge listed both ways with `"mark": "o-o"` is **one unoriented lag-0
+adjacency, not a two-cycle** (report it as "x and y are linked at lag 0,
+direction not identified"). `n_edges` counts it twice. Entries in
+`unresolved_links` (e.g. `x-x`, an orientation conflict) are adjacencies with no
+direction either way. Apply this diagnostic playbook.
 
 Note on `pvalue`: for the CDNOTS family and CEDAR it is **`null` unless you asked
 for it**.

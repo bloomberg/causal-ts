@@ -163,7 +163,7 @@ They need complete data: missing values are an error unless you pass
 below are recorded under `method_params` in `summary.json`.
 `lges`, `tges`, `ges` and `varlingam` return lag-0 edges; an unoriented lag-0
 CPDAG edge appears in both directions in `estimated_graph.npy` and the edge
-list, and as `o-o` in `edge_marks.npy`. `lasso-var` and `granger` are lagged
+list, and as `o-o` in `edge_marks.npy` and in each of the two edges' `mark`. `lasso-var` and `granger` are lagged
 only, and `varlingam` fits a VAR, so all three need `--max-lag` ≥ 1; `lges`,
 `tges` and `ges` also run at `--max-lag 0` (plain score search on the
 variables). `lasso-var`, `granger` and `varlingam` also
@@ -313,7 +313,7 @@ Not every strategy works with every algorithm:
 | `--ground-truth PATH` | — | `.npy` ground truth for instant evaluation |
 | `--save-plot / --no-plot` | on | Save graph plot images |
 | `--plot-format` | `png` | `png`, `pdf`, or `svg` |
-| `--json` | off | Echo the run summary — including a named edge list and a `diagnostics` block — as JSON to stdout. Stdout then carries only the JSON (progress and warnings go to stderr), so it can be piped straight to `jq` or `json.loads` |
+| `--json` | off | Echo the run summary — including a named edge list and a `diagnostics` block — as JSON to stdout. Stdout then carries only the JSON (progress and warnings go to stderr), so it can be piped straight to `jq` or `json.loads`. Every edge has a `mark` (`-->`, `o-o`, ...) from `edge_marks.npy`, which every `discover` run writes: an unoriented lag-0 edge is listed in both directions, each with `"mark": "o-o"`, so it can be told apart from a two-cycle. `n_edges` and `diagnostics.contemporaneous` count graph cells, so such a pair counts as 2. Marks the binary graph does not hold (an `x-x` orientation conflict, or an `o-o` the graph dropped) are listed in `unresolved_links`. For Cedar, GRACE and GRACE-SS the marks come from the binary graph (`CausalResult.to_marks()`), so a symmetric lag-0 pair shows as `o-o` even where those algorithms mean a conflict |
 | `--pvalues / --no-pvalues` | off | Include per-edge p-values (CDNOTS family and CEDAR). Off by default as a memory safeguard on very high-dimensional data; safe to enable at low/moderate `d`. Not available for GRACE, GRACE-SS or REAP (GRACE emits gate values; REAP always writes `edge_pvalue.npy`). |
 
 With `--json`, the `edges` list gives `{source, target, lag, pvalue}` per edge
