@@ -181,6 +181,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `causal-ts discover` writes `edge_marks.npy` for every algorithm (CDNOTS,
+  CDNOTS+, Cedar and GRACE-SS included) and gives every `--json` edge its `mark`,
+  looked up by numeric index so C-node edges and column names that collide with
+  C labels stay attached to the right edge. An unoriented lag-0 edge stays listed
+  in both directions, now each with `"mark": "o-o"`, so it can be told apart from
+  a two-cycle; `n_edges` still counts graph cells. Marks the binary graph does
+  not hold (`x-x`, or an `o-o` it dropped) are listed in `unresolved_links`, as
+  tigramite runs already did (#276).
 * `inspect_df` / `causal-ts inspect` run the variance-dependence and latent-factor
   checks on data with a few missing values, with the gaps linearly interpolated (rows
   before a series starts or after it ends left out) and a

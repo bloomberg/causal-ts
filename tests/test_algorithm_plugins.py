@@ -257,7 +257,7 @@ def test_cli_plugin_json_has_edges_and_diagnostics(cli_with_plugin, csv, tmp_pat
     assert payload["n_edges"] == 1
     assert payload["output_files"]["graph"] == "estimated_graph.npy"
     assert payload["edges"] == [
-        {"source": "X0", "target": "X1", "lag": 1, "pvalue": None}
+        {"source": "X0", "target": "X1", "lag": 1, "pvalue": None, "mark": "-->"}
     ]
     assert payload["diagnostics"]["n_edges"] == 1
 

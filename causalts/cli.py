@@ -426,8 +426,7 @@ def _load_positions(path, var_names, n):
                 raise ValueError(xy)
         except (TypeError, ValueError):
             raise click.BadParameter(
-                f"position of {name!r} must be [x, y] with finite numbers, "
-                f"got {xy!r}.",
+                f"position of {name!r} must be [x, y] with finite numbers, got {xy!r}.",
                 param_hint="--positions",
             )
         xs.append(x)
@@ -1495,6 +1494,9 @@ def discover(
         _impute_kwargs = {**_impute_kwargs, "seed": ctx.obj["seed"]}
 
     _audited = None  # the result checked against --knowledge
+    # The result object of whichever branch runs; its to_marks() becomes
+    # edge_marks.npy and the per-edge "mark" in --json (#276).
+    _marks_res = None
     summary = {
         "algorithm": algorithm,
         "ci_test": None if is_baseline else ci_test,
@@ -1567,6 +1569,7 @@ def discover(
             **extra_kwargs,
         )
         _audited = res
+        _marks_res = res
 
         np.save(os.path.join(outdir, "estimated_graph.npy"), res.cg_tig)
         summary["output_files"]["graph"] = "estimated_graph.npy"
@@ -1644,6 +1647,7 @@ def discover(
             assume_ar1=assume_ar1,
         )
         _audited = cedar_result
+        _marks_res = cedar_result
 
         graph = cedar_result.cg_tig
         np.save(os.path.join(outdir, "estimated_graph.npy"), graph)
@@ -1749,6 +1753,7 @@ def discover(
             **grace_ci_kw,
         )
         _audited = grace_res
+        _marks_res = grace_res
 
         np.save(os.path.join(outdir, "estimated_graph.npy"), grace_res.cg_tig)
         summary["output_files"]["graph"] = "estimated_graph.npy"
@@ -1828,6 +1833,7 @@ def discover(
             impute_kwargs=_impute_kwargs,
             **grace_ci_kw,
         )
+        _marks_res = grace_ss_res
 
         np.save(os.path.join(outdir, "estimated_graph.npy"), grace_ss_res.cg_tig)
         np.save(
@@ -1877,6 +1883,7 @@ def discover(
         try:
             base_res = run_baseline(algorithm, df, max_lag, **baseline_kw)
             _audited = base_res
+            _marks_res = base_res
         except ValueError as e:
             raise click.ClickException(str(e))
         np.save(os.path.join(outdir, "estimated_graph.npy"), base_res.cg_tig)
@@ -1968,6 +1975,7 @@ def discover(
         try:
             tig_res = run_tigramite_algorithm(algorithm, df, max_lag, **tigramite_kw)
             _audited = tig_res
+            _marks_res = tig_res
         except ImportError as e:
             # gpdc_torch's gpytorch is not in the tigramite extra.
             hint = (
@@ -2022,6 +2030,7 @@ def discover(
 
         _log(ctx, f"Running {algorithm} (registered plugin)...")
         plugin_res = run_algorithm(algorithm, df=df, ci_test=ci, max_lag=max_lag)
+        _marks_res = plugin_res
         plugin_graph = np.asarray(plugin_res.cg_tig)
         np.save(os.path.join(outdir, "estimated_graph.npy"), plugin_graph)
         summary["output_files"]["graph"] = "estimated_graph.npy"
@@ -2035,6 +2044,18 @@ def discover(
             f"{algorithm} complete. Graph shape: {plugin_graph.shape}, "
             f"{n_edges} edges, {elapsed:.1f}s",
         )
+
+    # Every run writes its marks, so an unoriented lag-0 edge (o-o) is not
+    # mistaken for a two-cycle. Branches that already saved them keep theirs.
+    _marks = None
+    if _marks_res is not None and hasattr(_marks_res, "to_marks"):
+        try:
+            _marks = np.asarray(_marks_res.to_marks())
+        except Exception as e:  # a plugin result may not support marks
+            _log(ctx, f"Warning: could not compute edge marks: {e}")
+        if _marks is not None and "edge_marks" not in summary["output_files"]:
+            np.save(os.path.join(outdir, "edge_marks.npy"), _marks)
+            summary["output_files"]["edge_marks"] = "edge_marks.npy"
 
     # Named edge list for interpretation (agent-legible). Load the graph back
     # from disk so this works regardless of which algorithm branch ran.
@@ -2053,15 +2074,39 @@ def discover(
         summary["diagnostics"] = diagnostics_from_graph(
             _g, var_name_list, c_names=c_node_names
         )
+        # Each edge gets its mark by numeric index, in the np.where(_g) order
+        # edges_from_graph uses, so C-node rows and labels that collide with
+        # data columns stay attached to the right edge. An o-o edge stays
+        # listed in both directions (n_edges counts graph cells, as before);
+        # its mark is what tells it apart from a two-cycle.
+        _marks_ok = _marks is not None and _marks.shape == _g.shape
+        if _marks_ok:
+            for e, (i, j, k) in zip(summary["edges"], zip(*np.where(_g))):
+                e["mark"] = str(_marks[i, j, k])
+        if _marks_ok and not is_tigramite:
+            # Marks the binary graph does not hold (an x-x orientation
+            # conflict, or an o-o that cg_tig dropped) are listed the way
+            # tigramite runs list theirs; nothing is added when there are none.
+            from .inspection import c_node_labels
+            from .tigramite_result import unresolved_marks
+
+            _names = [str(v) for v in var_name_list]
+            _n_c = _g.shape[0] - len(_names)
+            if _n_c > 0:
+                _names += list(c_node_labels(var_name_list, _n_c, c_node_names))
+            _unres = [
+                {"source": u["a"], "target": u["b"], "lag": u["lag"], "mark": u["mark"]}
+                for u in unresolved_marks(_marks, _names, present=_g)
+            ]
+            if _unres:
+                summary["unresolved_links"] = _unres
+                summary["diagnostics"]["n_unresolved"] = len(_unres)
         if is_tigramite:
             # cg_tig renders LPCMCI's o-> (a possible cause) as directed, keeps
             # lagged o-o / x-x, and leaves out lag-0 o-o / x-x, <-> and conflict
-            # marks: give each edge tigramite's mark and list the links cg_tig
-            # does not hold.
+            # marks: each edge carries tigramite's mark (above) and the links
+            # cg_tig does not hold are listed.
             _marks = tig_res.to_marks()
-            _idx = {str(v): k for k, v in enumerate(var_name_list)}
-            for e in summary["edges"]:
-                e["mark"] = str(_marks[_idx[e["source"]], _idx[e["target"]], e["lag"]])
             from .tigramite_result import unresolved_marks
 
             # Keys renamed to match the edge records.
