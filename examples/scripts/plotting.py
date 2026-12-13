@@ -44,12 +44,12 @@ print(f"ex3: {data3['name']}, d={len(names3)}, T={len(df3)}, max_lag={data3['max
 
 # %%
 from causalts import run_cdnots_plus
-from causalts.ci_tests import RCOTGPU
+from causalts.ci_tests import RCoT
 
-# ex1_nl has nonlinear dependencies (x^2 terms) — use RCOTGPU which
+# ex1_nl has nonlinear dependencies (x^2 terms) — use RCoT which
 # handles nonlinearity well and is fast (Random Fourier Features).
 # seed fixes the random features, so the discovered graph is reproducible.
-ci_test = RCOTGPU(df1.values, num_f=100, num_f2=10, seed=42)
+ci_test = RCoT(df1.values, num_f=100, num_f2=10, seed=42)
 result = run_cdnots_plus(
     df1, ci_test, num_lags=data1["max_lag"],
     alpha=0.05, include_C=False, verbose=0,

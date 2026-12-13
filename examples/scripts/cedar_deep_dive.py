@@ -76,7 +76,7 @@ warnings.filterwarnings('ignore')
 import time
 import numpy as np
 import pandas as pd
-from causalts.ci_tests import ParCorrGPU, SplitKCIGPU, KCIGPU
+from causalts.ci_tests import ParCorr, SplitKCI, KCI
 from causalts.cedar import run_cedar
 from causalts import run_cdnots
 from causalts.synthetic_data import synthetic_datasets as sd
@@ -139,7 +139,7 @@ rows = []
 for name, data in datasets.items():
     df, gt, ml = data['df'], data['gt_clean'], data['max_lag']
     d = df.shape[1]
-    ci = ParCorrGPU(np.zeros((2,2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2,2)), device=DEVICE)
 
     for method, run_fn in [
         ('CDNOTS', lambda: run_cdnots(df, ci, num_lags=ml, alpha=0.05)),
@@ -285,7 +285,7 @@ for ds_name, ds_data in datasets.items():
 # %%
 data = load_dataset('ex3')
 df, gt, ml = data['df'], data['gt_clean'], data['max_lag']
-ci = ParCorrGPU(np.zeros((2,2)), device=DEVICE)
+ci = ParCorr(np.zeros((2,2)), device=DEVICE)
 
 configs = {
     'defaults (multi_lag, keep=first)': dict(),
@@ -328,7 +328,7 @@ cols = list(df.columns)
 
 from causalts.cedar.lag_selection import select_all_significant_lags
 
-ci_diag   = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+ci_diag   = ParCorr(np.zeros((2, 2)), device=DEVICE)
 res_diag  = run_cedar(df, ci_diag, max_lag=ml)   # defaults: partial_dcor + t_test
 lag_imp   = res_diag.lag_importance
 lag_pvals = res_diag.lag_pvalues
@@ -419,7 +419,7 @@ print(f'Erdos-Renyi: d={d_l}, T={df_l.shape[0]}, max_lag={ml_l}, GT edges={gt_ed
 print()
 
 #nonlinear tests are more appropriate for this nonlinear data, but let's keep it simple for the demo
-ci = ParCorrGPU(np.zeros((2,2)), device=DEVICE)
+ci = ParCorr(np.zeros((2,2)), device=DEVICE)
 print(f"{'Method':30s} | {'Time':>7s} | {'E':>3s} | {'Prec':>5s} {'Rec':>5s} {'F1':>5s} {'SHD':>4s}")
 print('-' * 70)
 
@@ -498,7 +498,7 @@ print('-' * 50)
 for n_vars in [10, 15, 20, 30]:
     data_s = sd.erdos_renyi(n_vars=n_vars, T=500, max_lag=2, seed=42)
     df_s = data_s['df']
-    ci_s = ParCorrGPU(np.zeros((2,2)), device=DEVICE)
+    ci_s = ParCorr(np.zeros((2,2)), device=DEVICE)
     target_s = df_s.columns[0]
 
     t0 = time.time()
@@ -530,9 +530,9 @@ print(f"{'Method':39s} | {'Time':>7s} | {'E':>3s} | {'Prec':>5s} {'Rec':>5s} {'F
 print('-' * 78)
 
 for ci_name, ci_obj in [
-    ('ParCorrGPU (linear)', ParCorrGPU(np.zeros((2,2)), device=DEVICE)),
-    ('SplitKCIGPU (kernel)', SplitKCIGPU(np.zeros((2,2)), device=DEVICE)),
-    ('KCIGPU (kernel, HBE)', KCIGPU(np.zeros((2,2)), device=DEVICE, approx='hbe')),
+    ('ParCorr (linear)', ParCorr(np.zeros((2,2)), device=DEVICE)),
+    ('SplitKCI (kernel)', SplitKCI(np.zeros((2,2)), device=DEVICE)),
+    ('KCI (kernel, HBE)', KCI(np.zeros((2,2)), device=DEVICE, approx='hbe')),
 ]:
     # CDNOTS
     t0 = time.time()
@@ -556,7 +556,7 @@ for ci_name, ci_obj in [
 
 # %%
 data_ex2 = load_dataset('ex2')
-ci = ParCorrGPU(np.zeros((2,2)), device=DEVICE)
+ci = ParCorr(np.zeros((2,2)), device=DEVICE)
 result = run_cedar(data_ex2['df'], ci, max_lag=3)
 print(result)
 result.plot(figsize=(8, 6));
@@ -583,7 +583,7 @@ data_ex2 = load_dataset('ex2')
 df_ex2   = data_ex2['df']
 gt_ex2   = data_ex2['gt_clean']
 cols_ex2 = list(df_ex2.columns)
-ci_bk    = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+ci_bk    = ParCorr(np.zeros((2, 2)), device=DEVICE)
 
 # Baseline — no background knowledge
 res_base = run_cedar(df_ex2, ci_bk, max_lag=3)
@@ -616,7 +616,7 @@ print(f"Forbidding {forbid} ({'false positive' if fps else 'edge found by the ba
       f"requiring {require}")
 
 # Apply background knowledge
-ci_bk2  = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+ci_bk2  = ParCorr(np.zeros((2, 2)), device=DEVICE)
 from causalts import CausalKnowledge
 
 kn = CausalKnowledge()
@@ -657,7 +657,7 @@ data_ex3 = load_dataset('ex3')
 df_ex3   = data_ex3['df']
 gt_ex3   = data_ex3['gt_clean']
 cols_ex3 = list(df_ex3.columns)
-ci_ex3   = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+ci_ex3   = ParCorr(np.zeros((2, 2)), device=DEVICE)
 
 # Discover the graph on ex3 (11 variables) with default settings
 res_ex3 = run_cedar(df_ex3, ci_ex3, max_lag=3)
@@ -707,9 +707,9 @@ arr[mask_mv] = np.nan
 df_miss = pd.DataFrame(arr, columns=df_full.columns)
 print(f"Missing: {mask_mv.sum()} / {mask_mv.size}  ({100*mask_mv.mean():.1f}%)")
 
-ci_full    = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
-ci_pw      = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
-ci_varem   = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+ci_full    = ParCorr(np.zeros((2, 2)), device=DEVICE)
+ci_pw      = ParCorr(np.zeros((2, 2)), device=DEVICE)
+ci_varem   = ParCorr(np.zeros((2, 2)), device=DEVICE)
 
 # Strategy 1: pairwise-complete (default) — NaN rows dropped per CI test
 res_full    = run_cedar(df_full, ci_full,  max_lag=3)
@@ -789,8 +789,8 @@ print(f"Variables: {cols_ct}")
 print(f"True causal edges (non-self): {int(gt_ct.astype(bool).sum())}  [only Temp(t-2)->Energy]")
 print()
 
-ci_no = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
-ci_c  = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+ci_no = ParCorr(np.zeros((2, 2)), device=DEVICE)
+ci_c  = ParCorr(np.zeros((2, 2)), device=DEVICE)
 
 # Without C: default include_autoreg=True adds AR(1) self-loops unconditionally.
 # Many are spurious -- trend-driven variables (Chocolate, IceCream, Airline)

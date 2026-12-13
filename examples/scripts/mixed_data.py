@@ -21,7 +21,7 @@
 # The library has two discrete-aware options:
 #
 # - **`StratifiedCIT`** wraps any continuous CI test. It partitions the sample by the values of the discrete conditioning variables and runs the inner test within each stratum. `run_cdnots` detects discrete columns in the DataFrame and applies this wrapper automatically, so no code changes are needed.
-# - **`CMIknnMixedGPU`** (`cmiknn-mixed-gpu`) is a k-NN conditional mutual information estimator for mixed discrete-continuous data. It is the test `inspect_df` recommends for discrete or mixed data. From the command line: `causal-ts discover data.csv --ci-test cmiknn-mixed-gpu`.
+# - **`CMIknnMixed`** (`cmiknn-mixed`) is a k-NN conditional mutual information estimator for mixed discrete-continuous data. It is the test `inspect_df` recommends for discrete or mixed data. From the command line: `causal-ts discover data.csv --ci-test cmiknn-mixed`.
 #
 # This notebook demonstrates the automatic `StratifiedCIT` wrapping.
 #
@@ -29,9 +29,14 @@
 # When binary regime variables (B1, B2) appear in the conditioning set during CI testing, treating them as continuous gives incorrect partial correlations. This causes spurious lagged edges *between* the binary variables themselves — edges that would be correctly rejected if the test operated within each discrete stratum.
 
 # %%
+import warnings
+
+# tqdm warns at import time when ipywidgets is not installed; ignore only that one
+warnings.filterwarnings("ignore", message="IProgress not found")
+
 from causalts.cdnots.phase3_utils import run_cdnots
 from causalts.synthetic_data.mixed_datasets import mixed_c
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.utils import evaluate_graph as _eval
 import numpy as np, warnings
 
@@ -47,7 +52,7 @@ print(f"Dataset: {d_mixed} variables, discrete={result_mixed['discrete_cols']}, 
       f"{int(gt_mixed.sum())} true edges, max_lag={result_mixed['max_lag']}")
 
 # --- With discrete handling (auto-detected, StratifiedCIT) ---
-ci_disc = ParCorrGPU(np.zeros((2, 2)), device='cpu')
+ci_disc = ParCorr(np.zeros((2, 2)), device='cpu')
 with warnings.catch_warnings(record=True) as w:
     warnings.simplefilter('always')
     res_disc = run_cdnots(
@@ -58,7 +63,7 @@ if w:
     print(f'\n⚠️  {w[0].message}')
 
 # --- Without discrete handling (treat everything as continuous) ---
-ci_cont = ParCorrGPU(np.zeros((2, 2)), device='cpu')
+ci_cont = ParCorr(np.zeros((2, 2)), device='cpu')
 with warnings.catch_warnings():
     warnings.simplefilter('ignore')
     res_cont = run_cdnots(
@@ -138,4 +143,4 @@ plt.show()
 # - You know the discrete variable has no outgoing edges
 # - T is small and sample splitting would hurt power more than incorrect conditioning
 #
-# **Alternative:** `CMIknnMixedGPU` estimates conditional mutual information on mixed data directly with a mixed-variable k-NN estimator, so it does not split the sample into strata. DFCIT, ParCorr and the kernel tests assume continuous data and should only be used on discrete columns through the `StratifiedCIT` wrapper.
+# **Alternative:** `CMIknnMixed` estimates conditional mutual information on mixed data directly with a mixed-variable k-NN estimator, so it does not split the sample into strata. DFCIT, ParCorr and the kernel tests assume continuous data and should only be used on discrete columns through the `StratifiedCIT` wrapper.

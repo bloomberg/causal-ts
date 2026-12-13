@@ -103,6 +103,7 @@ Experiments in the settings of the GRACE paper ([arXiv:2606.23880](https://arxiv
   <span class="ct-gallery-title">Elbe River Network</span>
 </a>
 
+
 </div>
 
 ## Discovery Features
@@ -153,6 +154,11 @@ Experiments in the settings of the GRACE paper ([arXiv:2606.23880](https://arxiv
 <a href="ci_test_selection.html" class="ct-gallery-item" data-tooltip="Which CI test, at which alpha? Regime maps, calibration and runtime from a 276k-run benchmark of 8 CI tests inside CDNOTS, the simulated mechanisms with their linear R², and a live ex1/ex2/ex3 check.">
   <img src="../_static/img/thumbnails/ci_test_selection_thumb.png" alt="Choosing a CI Test" />
   <span class="ct-gallery-title">Choosing a CI Test</span>
+</a>
+
+<a href="ci_backends.html" class="ct-gallery-item" data-tooltip="Let causal-ts pick NumPy or torch for a CI test, pin the backend yourself, see how close the two are and which is faster on your machine, and record the backend with the seed so a randomised test reproduces.">
+  <img src="../_static/img/thumbnails/ci_backends_thumb.png" alt="NumPy vs Torch Backends" />
+  <span class="ct-gallery-title">NumPy vs Torch Backends</span>
 </a>
 
 <a href="mixed_data.html" class="ct-gallery-item" data-tooltip="Automatic discrete column detection, stratified CI testing for mixed data types.">
@@ -295,6 +301,7 @@ latent_confounder_detection
 
 ci_test_comparison
 ci_test_selection
+ci_backends
 mixed_data
 ```
 

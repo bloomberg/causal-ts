@@ -313,7 +313,7 @@ plt.show()
 # %%
 import time
 from causalts import run_cdnots_plus, run_cdnots
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 from causalts.cdnots import make_background_knowledge
 from causalts.utils import evaluate_graph
 from causalts.plotting.compare import compare_graphs
@@ -323,7 +323,7 @@ df_wind      = df[wind_cols].copy()
 gt_wind_only = ground_truth[::2, ::2, :]  # (8, 8, 3) — wind variables only
 wind_labels  = [s.upper() for s in STATIONS]
 
-ci = PartialCorr(data=np.zeros((2, 2)))
+ci = ParCorr(data=np.zeros((2, 2)))
 
 # --- CDNOTS+ (unconstrained) ---
 t0 = time.time()
@@ -385,10 +385,10 @@ axes[1].set_title(f"CDNOTS+: F1={m_base['F1']:.3f}", fontsize=9);
 
 # %%
 from causalts.cedar import run_cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
-ci_cedar_pdcor = ParCorrGPU(np.zeros((2, 2)), device='cpu')
-ci_cedar_dcor  = ParCorrGPU(np.zeros((2, 2)), device='cpu')
+ci_cedar_pdcor = ParCorr(np.zeros((2, 2)), device='cpu')
+ci_cedar_dcor  = ParCorr(np.zeros((2, 2)), device='cpu')
 
 t0 = time.time()
 res_cedar_pdcor = run_cedar(df_wind, ci_cedar_pdcor, max_lag=2, alpha_cond1=0.01, alpha_cond2=0.01)
@@ -504,7 +504,7 @@ def _run_cdnots_plus(sub_df):
     return _res.cg_tig
 
 def _run_cedar(sub_df):
-    _ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    _ci = ParCorr(np.zeros((2, 2)), device="cpu")
     _res = run_cedar(
         sub_df, _ci, max_lag=2, alpha_cond1=0.01, alpha_cond2=0.01,
         lag_method="dcor",
@@ -652,7 +652,7 @@ print(f"  Spatial wind propagation         : {n_spatial}")
 print()
 
 # Baseline: no constraints
-ci_full = PartialCorr(data=np.zeros((2, 2)))
+ci_full = ParCorr(data=np.zeros((2, 2)))
 t0 = time.time()
 res_full_nc = run_cdnots_plus(df, ci_full, num_lags=2, include_C=False, alpha=0.01)
 t_nc = time.time() - t0
@@ -666,7 +666,7 @@ forbidden_phys = (
 bk_full = make_background_knowledge(
     var_names=var_names_full, num_lags=2, include_C=False, forbidden=forbidden_phys
 )
-ci_bk_full = PartialCorr(data=np.zeros((2, 2)))
+ci_bk_full = ParCorr(data=np.zeros((2, 2)))
 t0 = time.time()
 res_full_bk = run_cdnots_plus(df, ci_bk_full, num_lags=2, include_C=False, alpha=0.01,
                           background_knowledge=bk_full)
@@ -674,7 +674,7 @@ t_bk = time.time() - t0
 m_bk_full = evaluate_graph(res_full_bk.cg_tig[:d_full, :d_full, :], gt_full)
 
 # Opt-in LiNGAM orientation of contemporaneous edges
-ci_lg_full = PartialCorr(data=np.zeros((2, 2)))
+ci_lg_full = ParCorr(data=np.zeros((2, 2)))
 t0 = time.time()
 res_full_lg = run_cdnots_plus(df, ci_lg_full, num_lags=2, include_C=False, alpha=0.01,
                               lag0_orient="lingam")

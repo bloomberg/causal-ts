@@ -19,7 +19,7 @@
 #
 # | # | Module | Description |
 # |---|--------|-------------|
-# | 1 | [CI Tests](#1-conditional-independence-tests) | KCIGPU, RCOTGPU, PartialCorr, ParCorrGPU, CMIKNN, CMIknnGPU, GCMIGPU, SplitKCIGPU, DFCITGPU, LinSigCIGPU, GCM, WGCM, PCM, RAFTCI, RIFTCI, StratifiedCIT, CMIknnMixedGPU, causal-learn adapters |
+# | 1 | [CI Tests](#1-conditional-independence-tests) | KCI, RCoT, ParCorr, CMIknn, GCMI, SplitKCI, DFCIT, LinSig, GCM, WGCM, PCM, RAFTCI, RIFTCI, StratifiedCIT, CMIknnMixed, causal-learn adapters |
 # | 2 | [CDNOTS](#2-cdnots) | Constraint-based causal discovery for nonstationary time series |
 # | 3 | [CEDAR](#3-cedar) | Scalable discovery for autoregressive time series via minimum-lag selection |
 # | 4 | [GRACE and REAP](#4-grace-and-reap) | Refine a candidate graph: neural gates with L0 regularization (GRACE) or a regression-based grow-shrink (REAP) |
@@ -44,16 +44,14 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 import causalts.plotting as tp
-from causalts.ci_tests import KCIGPU
-from causalts.ci_tests import RCOTGPU
-from causalts.ci_tests import PartialCorr
-from causalts.ci_tests import ParCorrGPU
-from causalts.ci_tests import CMIKNN
-from causalts.ci_tests import CMIknnGPU
-from causalts.ci_tests import GCMIGPU
-from causalts.ci_tests import SplitKCIGPU
-from causalts.ci_tests import DFCITGPU
-from causalts.ci_tests import LinSigCIGPU
+from causalts.ci_tests import KCI
+from causalts.ci_tests import RCoT
+from causalts.ci_tests import ParCorr
+from causalts.ci_tests import CMIknn
+from causalts.ci_tests import GCMI
+from causalts.ci_tests import SplitKCI
+from causalts.ci_tests import DFCIT
+from causalts.ci_tests import LinSig
 from causalts.ci_tests import GCM, WGCM, PCM, RAFTCI, RIFTCI
 from causalts import run_cdnots
 
@@ -61,6 +59,15 @@ from causalts.cedar import run_cedar
 from causalts import run_grace, run_reap
 from causalts.utils import evaluate_graph
 from causalts.synthetic_data.synthetic_datasets import SCPGraphGenerator
+
+import importlib.util
+
+# run_grace (section 4) needs the grace extra: PyTorch and Lightning
+HAS_GRACE = all(importlib.util.find_spec(m) is not None
+                for m in ("torch", "pytorch_lightning"))
+if not HAS_GRACE:
+    print("PyTorch or Lightning is not installed: section 4 skips the run_grace "
+          'example (pip install "causalts[grace]").')
 
 # %matplotlib inline
 
@@ -139,35 +146,33 @@ print(f"Dataset B: {df_b.shape}, {len(names_b)} vars, max_lag={maxlag_b}")
 #
 # | Test | Class | Registry name | What it tests | Best for |
 # |------|-------|---------------|---------------|----------|
-# | Partial Correlation | `PartialCorr` | `parcorr` | Linear | Linear, CPU-only |
-# | Partial Correlation GPU | `ParCorrGPU` | `parcorr-gpu` | Linear | Linear, batched on GPU |
-# | Gaussian Copula | `GCMIGPU` | `gcmi` | Monotone dependence | Fast analytic, mild monotone nonlinearity |
+# | Partial Correlation | `ParCorr` | `parcorr` | Linear | Linear, batched; CPU or GPU |
+# | Gaussian Copula | `GCMI` | `gcmi` | Monotone dependence | Fast analytic, mild monotone nonlinearity |
 # | Random-feature F-test | `RAFTCI` | `raft` | Conditional mean | Fast nonlinear default |
 # | Random-feature F-test, interaction-adjusted | `RIFTCI` | `rift` | Conditional mean | Interactions among conditioning variables |
 # | Projected covariance measure | `PCM` | `pcm` | Conditional mean | Nonlinear mean dependence |
 # | Generalised covariance measure | `GCM` | `gcm` | Residual moment | Fast residual-covariance test |
 # | Weighted GCM | `WGCM` | `wgcm` | Residual moment | Dependence that changes sign with Z |
-# | Randomized CoT | `RCOTGPU` | `rcot` | Full conditional independence | Variance-only parents, large T |
-# | Kernel CI | `KCIGPU` | `kci` | Full conditional independence | General nonlinear, small to moderate T |
-# | Split KCI | `SplitKCIGPU` | `splitkci` | Full conditional independence | Kernel test with bias control, larger T |
-# | DFCIT | `DFCITGPU` | `dfcit` | Full conditional independence | Distribution-free, continuous data |
-# | CMI k-NN GPU | `CMIknnGPU` | `cmiknn-gpu` | Full conditional independence | Nonparametric CMI |
-# | CMI k-NN CPU | `CMIKNN` | `cmiknn` | Full conditional independence | Reference implementation / no GPU |
-# | CMI k-NN mixed | `CMIknnMixedGPU` | `cmiknn-mixed-gpu` | Full conditional independence | Discrete or mixed data |
-# | Linear signature kernel | `LinSigCIGPU` | `linsig` | Path increments | Path-structured (SDE-like) data |
+# | Randomized CoT | `RCoT` | `rcot` | Full conditional independence | Variance-only parents, large T |
+# | Kernel CI | `KCI` | `kci` | Full conditional independence | General nonlinear, small to moderate T |
+# | Split KCI | `SplitKCI` | `splitkci` | Full conditional independence | Kernel test with bias control, larger T |
+# | DFCIT | `DFCIT` | `dfcit` | Full conditional independence | Distribution-free, continuous data |
+# | CMI k-NN | `CMIknn` | `cmiknn` | Full conditional independence | Nonparametric CMI |
+# | CMI k-NN mixed | `CMIknnMixed` | `cmiknn-mixed` | Full conditional independence | Discrete or mixed data |
+# | Linear signature kernel | `LinSig` | `linsig` | Path increments | Path-structured (SDE-like) data |
 # | causal-learn Fisher-Z / Chi-squared / G-squared | `CausalLearnFisherZ`, `CausalLearnChisq`, `CausalLearnGsq` | `fisherz`, `chisq`, `gsquared` | Gaussian / categorical | Comparison with causal-learn |
 #
-# "Conditional mean" tests detect a parent that shifts the mean of the child; they miss a parent that changes only its variance. "Residual moment" tests check a moment of the out-of-fold residuals and share that blind spot. Use a full conditional-independence test (`rcot`, `kci`) when variance-only parents are possible. `SigKCIGPU` (`sigkci`) is a deprecated alias of `LinSigCIGPU`.
+# "Conditional mean" tests detect a parent that shifts the mean of the child; they miss a parent that changes only its variance. "Residual moment" tests check a moment of the out-of-fold residuals and share that blind spot. Use a full conditional-independence test (`rcot`, `kci`) when variance-only parents are possible. The retired `SigKCIGPU` (`sigkci`) is replaced by `LinSig`. Earlier releases named most of these classes with a `GPU` suffix (`ParCorrGPU`, `KCIGPU`, `RCOTGPU`, ...); those names still import. `PartialCorr` and `CMIKNN` (copies of tigramite's tests) were removed and now raise `ImportError`: use `ParCorr` / `CMIknn`, or tigramite's own test via `ci_test='tigramite:parcorr'` / `'tigramite:cmiknn'`.
 #
-# **Choosing a test.** `causalts.inspect_df` (section 11) recommends one from the data: discrete or mixed data → `cmiknn-mixed-gpu`; variance-only parents → `rcot`; nonlinear → `raft`; linear → `parcorr-gpu`. The [CI Test Comparison](ci_test_comparison.ipynb) notebook benchmarks several tests with CDNOTS on synthetic datasets.
+# **Choosing a test.** `causalts.inspect_df` (section 11) recommends one from the data: discrete or mixed data → `cmiknn-mixed`; variance-only parents → `rcot`; nonlinear → `raft`; linear → `parcorr`. The [CI Test Comparison](ci_test_comparison.ipynb) notebook benchmarks several tests with CDNOTS on synthetic datasets.
 #
 
 # %% [markdown]
-# <a id="kcigpu"></a>
-# ## KCIGPU
+# <a id="kci"></a>
+# ## KCI
 #
 # <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# <em>class</em> causalts.ci_tests.<strong>KCIGPU</strong>(<em>data, device=None, **kwargs</em>)
+# <em>class</em> causalts.ci_tests.<strong>KCI</strong>(<em>data, device=None, **kwargs</em>)
 # </div>
 #
 # GPU-accelerated Kernel-based Conditional Independence Test. Test options are passed as keyword arguments.
@@ -196,11 +201,11 @@ print(f"Dataset B: {df_b.shape}, {len(names_b)} vars, max_lag={maxlag_b}")
 #
 # ---
 #
-# <a id="rcotgpu"></a>
-# ## RCOTGPU
+# <a id="rcot"></a>
+# ## RCoT
 #
 # <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# <em>class</em> causalts.ci_tests.<strong>RCOTGPU</strong>(<em>data=None, num_f=25, num_f2=None, approx='hbe', nperm=200, max_sample_4_std_es=500, seed=42, n_avg=1, device=None, **kwargs</em>)
+# <em>class</em> causalts.ci_tests.<strong>RCoT</strong>(<em>data=None, num_f=25, num_f2=None, approx='hbe', nperm=200, max_sample_4_std_es=500, seed=42, n_avg=1, device=None, **kwargs</em>)
 # </div>
 #
 # GPU-accelerated Randomized Conditional Correlation Test using Random Fourier Features.
@@ -231,25 +236,14 @@ print(f"Dataset B: {df_b.shape}, {len(names_b)} vars, max_lag={maxlag_b}")
 #
 # ---
 #
-# <a id="partialcorr"></a>
-# ## PartialCorr
+# <a id="parcorr"></a>
+# ## ParCorr
 #
 # <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# <em>class</em> causalts.ci_tests.<strong>PartialCorr</strong>(<em>data=None, param_hash=None, workers=1, sig_samples=200, cache_dir=None, data_hash=None, **kwargs</em>)
+# <em>class</em> causalts.ci_tests.<strong>ParCorr</strong>(<em>data, device=None, enable_batching=True, method='precision', enable_caching=True, **kwargs</em>)
 # </div>
 #
-# Linear partial correlation test (tigramite-based) with an analytic p-value. CPU-only; appropriate when dependencies are linear.
-#
-# ---
-#
-# <a id="parcorrgpu"></a>
-# ## ParCorrGPU
-#
-# <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# <em>class</em> causalts.ci_tests.<strong>ParCorrGPU</strong>(<em>data, device=None, enable_batching=True, method='precision', enable_caching=True, **kwargs</em>)
-# </div>
-#
-# GPU-accelerated partial correlation test with batched evaluation. Computes partial correlation via precision matrix inversion on GPU. The `batch_test()` method evaluates thousands of CI tests in a single GPU kernel launch.
+# Linear partial correlation test with an analytic p-value and batched evaluation. Computes partial correlation via precision matrix inversion, with NumPy or (when installed) torch. The `batch_test()` method evaluates thousands of CI tests in one vectorized call.
 #
 # <div style="border-left: 3px solid #ddd; padding-left: 16px; margin: 12px 0;">
 #
@@ -275,47 +269,18 @@ print(f"Dataset B: {df_b.shape}, {len(names_b)} vars, max_lag={maxlag_b}")
 #
 # **Key method:** `batch_test(tests, max_batch_size=2048)` — evaluate a list of `(X, Y, condition_set)` tuples in vectorized GPU operations, grouped by conditioning set size.
 #
-# > **Note:** `ParCorrGPU` supports CUDA, MPS (Apple Silicon), and CPU. GRACE's candidate graph uses `ParCorrGPU` when CUDA is available, and the CPU `PartialCorr` otherwise.
+# > **Note:** `ParCorr` (registry name `parcorr`) runs on CPU, and with torch also on CUDA or MPS (Apple Silicon); it is GRACE's default candidate-graph test.
 #
 # ---
 #
 # <a id="cmiknn"></a>
-# ## CMIKNN
+# ## CMIknn
 #
 # <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# <em>class</em> causalts.ci_tests.<strong>CMIKNN</strong>(<em>data, k=0.2, workers=1, early_stop=True, sig_samples=500, target_quantile=0.05</em>)
+# <em>class</em> causalts.ci_tests.<strong>CMIknn</strong>(<em>data, device=None, k=0.2, shuffle_neighbors=5, sig_samples=500, transform='ranks', early_stop=True, target_quantile=0.05, chunk_size=4096, sig_blocklength=3</em>)
 # </div>
 #
-# Conditional mutual information test based on k-nearest neighbor density estimation (Frenzel-Pompe 2007). CPU-only reference implementation.
-#
-# <div style="border-left: 3px solid #ddd; padding-left: 16px; margin: 12px 0;">
-#
-# **Parameters:**
-#
-# <dl style="margin-left: 8px;">
-# <dt><strong>data</strong> : <em>ndarray</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Input data matrix (T, d).</dd>
-# <dt><strong>k</strong> : <em>float, default=0.2</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">k-NN fraction (or int for fixed k). See knn tuning notes below.</dd>
-# <dt><strong>workers</strong> : <em>int, default=1</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Number of parallel workers for cKDTree queries.</dd>
-# <dt><strong>early_stop</strong> : <em>bool, default=True</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Stop shuffle early if significance is clear.</dd>
-# <dt><strong>sig_samples</strong> : <em>int, default=500</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Maximum shuffle samples for null distribution. Early stopping means most tests use far fewer.</dd>
-# </dl>
-# </div>
-#
-# ---
-#
-# <a id="cmiknn-gpu"></a>
-# ## CMIknnGPU
-#
-# <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# <em>class</em> causalts.ci_tests.<strong>CMIknnGPU</strong>(<em>data, device=None, k=0.2, shuffle_neighbors=5, sig_samples=500, transform='ranks', early_stop=True, target_quantile=0.05, chunk_size=4096, sig_blocklength=3</em>)
-# </div>
-#
-# GPU-accelerated CMI estimator using `torch.cdist` with Chebyshev distance instead of scipy cKDTree. Same algorithm as `CMIKNN` but 3–9x faster. Uses float32 on CUDA for throughput; float64 on CPU for accuracy.
+# Conditional mutual information test with the Frenzel-Pompe k-NN estimator (Chebyshev distance) and a neighbour-preserving shuffle null. Runs on CPU (NumPy or torch) or CUDA; float32 on CUDA for throughput, float64 on CPU for accuracy.
 #
 # <div style="border-left: 3px solid #ddd; padding-left: 16px; margin: 12px 0;">
 #
@@ -349,18 +314,18 @@ print(f"Dataset B: {df_b.shape}, {len(names_b)} vars, max_lag={maxlag_b}")
 #
 # ---
 #
-# <a id="gcmi-gpu"></a>
-# ## GCMIGPU
+# <a id="gcmi"></a>
+# ## GCMI
 #
 # <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# <em>class</em> causalts.ci_tests.<strong>GCMIGPU</strong>(<em>data, device=None, jitter=1e-10</em>)
+# <em>class</em> causalts.ci_tests.<strong>GCMI</strong>(<em>data, device=None, jitter=1e-10</em>)
 # </div>
 #
 # Gaussian Copula Mutual Information — a fast analytic CI test. Rank-transforms each variable to Gaussian marginals, then computes CMI as the partial correlation of the copula-normalized data. **No shuffle test**: uses Student's t-distribution for p-values directly.
 #
 # **What it detects:** Linear dependencies and all monotone nonlinear relationships (any transformation preserving rank order, e.g. quadratic, logarithmic, sigmoid). Does NOT detect non-monotone relationships (oscillatory, U-shaped, XOR-type).
 #
-# **Speed:** O(T log T) sort + O(d²) matrix inversion. Typically 100–1000x faster than CMIknnGPU.
+# **Speed:** O(T log T) sort + O(d²) matrix inversion. Typically 100–1000x faster than CMIknn.
 #
 # <div style="border-left: 3px solid #ddd; padding-left: 16px; margin: 12px 0;">
 #
@@ -518,7 +483,7 @@ np.random.seed(42)
 demo_data = np.random.randn(100, 5)
 demo_data = np.hstack((demo_data, (demo_data[:, 2]**2 + demo_data[:, 3]).reshape(-1, 1)))
 
-kci = KCIGPU(demo_data, device="cpu")
+kci = KCI(demo_data, device="cpu")
 print("Conditioned on collider (spurious dependence):")
 print(f"  p-value = {kci(X=2, Y=3, condition_set=[5])[0]:.4f}")
 print("Unconditional (true independence):")
@@ -527,20 +492,19 @@ print(f"  p-value = {kci(X=2, Y=3, condition_set=[])[0]:.4f}")
 # %%
 # Compare all CI tests on the same pair
 tests = {
-    "KCIGPU":      KCIGPU(demo_data, device="cpu"),
-    "RCOTGPU":     RCOTGPU(demo_data, device="cpu"),
-    "PartialCorr": PartialCorr(demo_data),
-    "GCMIGPU":     GCMIGPU(demo_data, device="cpu"),
-    "SplitKCIGPU": SplitKCIGPU(demo_data, device="cpu"),
-    "DFCITGPU":    DFCITGPU(demo_data, device="cpu", n_perm=200),
-    "LinSigCIGPU": LinSigCIGPU(demo_data, device="cpu", time_delay_dim=2),
+    "KCI":      KCI(demo_data, device="cpu"),
+    "RCoT":     RCoT(demo_data, device="cpu"),
+    "ParCorr":  ParCorr(demo_data, device="cpu"),
+    "GCMI":     GCMI(demo_data, device="cpu"),
+    "SplitKCI": SplitKCI(demo_data, device="cpu"),
+    "DFCIT":    DFCIT(demo_data, device="cpu", n_perm=200),
+    "LinSig": LinSig(demo_data, device="cpu", time_delay_dim=2),
     "RAFTCI":      RAFTCI(demo_data),
     "RIFTCI":      RIFTCI(demo_data),
     "PCM":         PCM(demo_data),
     "GCM":         GCM(demo_data),
     "WGCM":        WGCM(demo_data),
-    "CMIKNN":      CMIKNN(demo_data, k=0.2, early_stop=True),
-    "CMIknnGPU":   CMIknnGPU(demo_data, device="cpu", k=0.2, early_stop=True),
+    "CMIknn":   CMIknn(demo_data, device="cpu", k=0.2, early_stop=True),
 }
 
 print(f"{'Test':<14} {'Time':>8} {'P-value':>10} {'Statistic':>12}")
@@ -575,7 +539,7 @@ for name, test in tests.items():
 # <dt><strong>discrete_cols</strong> : <em>list[int]</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Column indices (in the lag-embedded matrix) that are discrete. Use <code>compute_discrete_indices()</code> to convert from original column names, or let <code>run_cdnots</code> auto-detect and set these.</dd>
 # <dt><strong>inner_cit</strong> : <em>CIT_Base instance</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Any CI test (ParCorrGPU, KCIGPU, DFCITGPU, etc.) used within each stratum.</dd>
+# <dd style="margin-left: 24px; margin-bottom: 8px;">Any CI test (ParCorr, KCI, DFCIT, etc.) used within each stratum.</dd>
 # <dt><strong>max_strata</strong> : <em>int, default=8</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Maximum number of strata before falling back to the inner test on full data. Prevents exponential explosion with many binary conditioning columns.</dd>
 # <dt><strong>min_stratum</strong> : <em>int, default=30</em></dt>
@@ -594,16 +558,16 @@ for name, test in tests.items():
 #
 # ---
 #
-# <a id="cmiknn-mixed-gpu"></a>
-# ## CMIknnMixedGPU
+# <a id="cmiknn-mixed"></a>
+# ## CMIknnMixed
 #
 # <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# <em>class</em> causalts.ci_tests.<strong>CMIknnMixedGPU</strong>(<em>data, discrete_cols, device=None, k=0.2, sig_samples=500, ...</em>)
+# <em>class</em> causalts.ci_tests.<strong>CMIknnMixed</strong>(<em>data, discrete_cols, device=None, k=0.2, sig_samples=500, ...</em>)
 # </div>
 #
 # GPU CMI k-NN with the **MSinf distance strategy** (Popescu, Gerhardus, Runge 2023). Pairs where any discrete dimension disagrees get infinite distance — they are never considered neighbors. Within same-discrete-value observations, standard Chebyshev distance over continuous dimensions is used.
 #
-# Takes the same keyword parameters as `CMIknnGPU`. Use when you want a nonparametric CI test that handles mixed data directly, without the per-stratum Fisher combination of `StratifiedCIT`. `CMIknnMixedGPU` and `StratifiedCIT` are the only discrete-aware tests; the others (including `DFCITGPU`) assume continuous data.
+# Takes the same keyword parameters as `CMIknn`. Use when you want a nonparametric CI test that handles mixed data directly, without the per-stratum Fisher combination of `StratifiedCIT`. `CMIknnMixed` and `StratifiedCIT` are the only discrete-aware tests; the others (including `DFCIT`) assume continuous data.
 #
 # <div style="border-left: 3px solid #ddd; padding-left: 16px; margin: 12px 0;">
 #
@@ -627,7 +591,7 @@ for name, test in tests.items():
 # 1. All non-NaN values are integer-valued (`x == round(x)`)
 # 2. Number of unique values < `min(20, sqrt(T))`
 #
-# If discrete columns are found and the CI test is not already discrete-aware (`StratifiedCIT` or `CMIknnMixedGPU`), CDNOTS wraps the test in `StratifiedCIT` and issues a `UserWarning`.
+# If discrete columns are found and the CI test is not already discrete-aware (`StratifiedCIT` or `CMIknnMixed`), CDNOTS wraps the test in `StratifiedCIT` and issues a `UserWarning`.
 #
 # **Control:**
 # - `discrete_cols=None` (default) — auto-detect
@@ -637,16 +601,16 @@ for name, test in tests.items():
 # ---
 
 # %% [markdown]
-# <a id="splitkci-gpu"></a>
-# ## SplitKCIGPU
+# <a id="splitkci"></a>
+# ## SplitKCI
 #
 # <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# <em>class</em> causalts.ci_tests.<strong>SplitKCIGPU</strong>(<em>data, device=None, split_ratio=0.5, ridge_lambda=1e-3, pval_method='gamma', n_bootstrap=500, use_all_data=False, seed=42</em>)
+# <em>class</em> causalts.ci_tests.<strong>SplitKCI</strong>(<em>data, device=None, split_ratio=0.5, ridge_lambda=1e-3, pval_method='gamma', n_bootstrap=500, use_all_data=False, seed=42</em>)
 # </div>
 #
 # Bias-controlled kernel CI test. Splits data into train/test halves: fits kernel ridge regression (KRR) on train to learn E[K_Y|Z] and E[K_X|Z], then computes HSIC on the CME-centered residual kernels on the test set. Eliminates KRR overfitting bias at the cost of using only n/2 points for the HSIC test.
 #
-# Typically much faster than `KCIGPU` at the same T. Because the HSIC test uses only the test half, it needs larger T than KCI for the same power.
+# Typically much faster than `KCI` at the same T. Because the HSIC test uses only the test half, it needs larger T than KCI for the same power.
 #
 # <div style="border-left: 3px solid #ddd; padding-left: 16px; margin: 12px 0;">
 #
@@ -676,11 +640,11 @@ for name, test in tests.items():
 #
 # ---
 #
-# <a id="dfcit-gpu"></a>
-# ## DFCITGPU
+# <a id="dfcit"></a>
+# ## DFCIT
 #
 # <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# <em>class</em> causalts.ci_tests.<strong>DFCITGPU</strong>(<em>data, device=None, n_perm=500, bandwidth='silverman', alpha=0.05, early_stop=True, whiten_z=False, residualize=False, seed=42, sig_blocklength='auto'</em>)
+# <em>class</em> causalts.ci_tests.<strong>DFCIT</strong>(<em>data, device=None, n_perm=500, bandwidth='silverman', alpha=0.05, early_stop=True, whiten_z=False, residualize=False, seed=42, sig_blocklength='auto'</em>)
 # </div>
 #
 # Distribution-Free Conditional Independence Test (Cai, Li, Zhang, JMLR 2022). Estimates conditional CDFs via Nadaraya-Watson kernel smoothing, builds an exponential kernel matrix from CDF values, then tests independence using a batched permutation test with early stopping.
@@ -717,16 +681,16 @@ for name, test in tests.items():
 #
 # ---
 #
-# <a id="linsigcigpu"></a>
-# ## LinSigCIGPU
+# <a id="linsig"></a>
+# ## LinSig
 #
 # <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# <em>class</em> causalts.ci_tests.<strong>LinSigCIGPU</strong>(<em>data, device=None, sigma='median', dyadic_order=0, path_transform='time_delay', time_delay_dim=3, approx='hbe', nperms=200, ridge=0.001, normalize=True, seed=42, **kwargs</em>)
+# <em>class</em> causalts.ci_tests.<strong>LinSig</strong>(<em>data, device=None, sigma='median', dyadic_order=0, path_transform='time_delay', time_delay_dim=3, approx='hbe', nperms=200, ridge=0.001, normalize=True, seed=42, **kwargs</em>)
 # </div>
 #
 # Linear-signature-kernel CI test. Embeds each observation as a short path (a time-delay window), computes a signature kernel with a **linear** static kernel on the path increments (closed-form Goursat recursion), and applies the KCI conditioning framework with a moment-matched null. When CDNOTS supplies the lag structure, paths are built from consecutive rows of the same variable; without it the test falls back to an RBF kernel on the values. It is not the published SigKCI method of Manten et al. (2024).
 #
-# A conditioning variable that is affine in time (a linear trend, or CDNOTS's time-index node C) has constant increments and is invisible to the linear signature kernel, so LinSig does not detect C-adjacency. `SigKCIGPU` / `sigkci` is a deprecated alias of this class.
+# A conditioning variable that is affine in time (a linear trend, or CDNOTS's time-index node C) has constant increments and is invisible to the linear signature kernel, so LinSig does not detect C-adjacency. The former `SigKCIGPU` / `sigkci` alias of this class was removed.
 #
 # <div style="border-left: 3px solid #ddd; padding-left: 16px; margin: 12px 0;">
 #
@@ -781,7 +745,7 @@ for name, test in tests.items():
 # <dt><strong>df</strong> : <em>DataFrame</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Time series data (T × d).</dd>
 # <dt><strong>indep_test</strong> : <em>CI test instance</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Any CI test (KCIGPU, PartialCorr, SplitKCIGPU, etc.).</dd>
+# <dd style="margin-left: 24px; margin-bottom: 8px;">Any CI test (KCI, ParCorr, SplitKCI, etc.).</dd>
 # <dt><strong>num_lags</strong> : <em>int, default=1</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Maximum lag. Ignored when <code>lag_list</code> is provided.</dd>
 # <dt><strong>include_C</strong> : <em>bool, default=True</em></dt>
@@ -846,7 +810,7 @@ for name, test in tests.items():
 
 # %%
 # CDNOTS with nonstationarity (Dataset A)
-parcorr_a = PartialCorr(data=df_a.values)
+parcorr_a = ParCorr(data=df_a.values)
 result_a = run_cdnots(
     df=df_a, indep_test=parcorr_a, num_lags=maxlag_a,
     include_C=True, alpha=0.1, stable=True,
@@ -860,7 +824,7 @@ print(f"C node labels: {result_a.c_node_names}")
 
 # %%
 # CDNOTS without nonstationarity (Dataset B)
-parcorr_b = PartialCorr(data=df_b.values)
+parcorr_b = ParCorr(data=df_b.values)
 result_b = run_cdnots(
     df=df_b, indep_test=parcorr_b, num_lags=maxlag_b,
     include_C=False, alpha=0.05, stable=True, return_pvals=True,
@@ -1050,7 +1014,7 @@ result_b.plot(var_names=names_b, node_layout="circular", node_size=0.2, show_col
 # %%
 from causalts import CausalKnowledge
 
-ci_b = PartialCorr(data=df_b.values)
+ci_b = ParCorr(data=df_b.values)
 
 # --- Functional API ---
 cedar_result = run_cedar(
@@ -1083,7 +1047,7 @@ plt.show()
 # --- target_var mode: O(d) tests instead of O(d^2) ---
 cedar_target = run_cedar(
     df=df_b,
-    ci_test=PartialCorr(data=df_b.values),
+    ci_test=ParCorr(data=df_b.values),
     max_lag=maxlag_b,
     target_var="Mek",
     verbose=False,
@@ -1093,7 +1057,7 @@ print(f"\ntarget_var='Mek': {int((cedar_target.cg_tig == 1).sum())} edges, {ceda
 # --- Background knowledge ---
 cedar_bk = run_cedar(
     df=df_b,
-    ci_test=PartialCorr(data=df_b.values),
+    ci_test=ParCorr(data=df_b.values),
     max_lag=maxlag_b,
     knowledge=(
         CausalKnowledge()
@@ -1109,8 +1073,8 @@ arr_miss = df_b.to_numpy(dtype=float).copy()
 arr_miss[np.random.default_rng(42).random(arr_miss.shape) < 0.15] = np.nan
 df_b_miss = pd.DataFrame(arr_miss, columns=df_b.columns)
 
-cedar_pw    = run_cedar(df_b_miss, PartialCorr(data=np.zeros((2,2))), max_lag=maxlag_b)
-cedar_varem = run_cedar(df_b_miss, PartialCorr(data=np.zeros((2,2))), max_lag=maxlag_b,
+cedar_pw    = run_cedar(df_b_miss, ParCorr(data=np.zeros((2,2))), max_lag=maxlag_b)
+cedar_varem = run_cedar(df_b_miss, ParCorr(data=np.zeros((2,2))), max_lag=maxlag_b,
                       impute="var_em")
 print(f"\nPairwise-complete: {cedar_pw.n_tests} tests, {int(cedar_pw.cg_tig.sum())} edges")
 print(f"VAR-EM imputed:    {cedar_varem.n_tests} tests, {int(cedar_varem.cg_tig.sum())} edges")
@@ -1240,48 +1204,50 @@ print(f"VAR-EM imputed:    {cedar_varem.n_tests} tests, {int(cedar_varem.cg_tig.
 gen = SCPGraphGenerator(n_vars=25, max_lag=5)
 result = gen.sample(seed=42, T=2000)
 
-res = run_grace(
-    result["df"], max_lag=result["max_lag"],
-    verbose=False, device="cpu", model_seed=42,
-)
-G_hat, gate_vals = res.cg_tig, res.gate_values  # self-loops: F-tested, gate value 0
-print(res)
-print(f"lambda rule {res.lambda_rule}, cutoff rule {res.gate_threshold_rule}, "
-      f"grow history {res.grow_history}, removed by the effect floor: {res.n_effect_pruned}")
+if HAS_GRACE:
+    res = run_grace(
+        result["df"], max_lag=result["max_lag"],
+        verbose=False, device="cpu", model_seed=42,
+    )
+    G_hat, gate_vals = res.cg_tig, res.gate_values  # self-loops: F-tested, gate value 0
+    print(res)
+    print(f"lambda rule {res.lambda_rule}, cutoff rule {res.gate_threshold_rule}, "
+          f"grow history {res.grow_history}, removed by the effect floor: {res.n_effect_pruned}")
 
 # %%
-fig, axes = plt.subplots(1, 2, figsize=(10, 8))
-_,_,pos = tp.compare_graphs(
-    graph_true=result["ground_truth"], graph_discovered=res.candidate_graph,
-    var_names=result["var_names"], node_layout="fdp",
-    node_size=0.15, arrow_linewidth=3, link_label_fontsize=6,
-    title="Candidate set (after the grow round) vs True Graph",
-    legend_loc="lower left",
-    tp_color='black',
-    fig_ax=(fig, axes[0]),
-    return_pos=True, node_label_size=8,
-)
-tp.compare_graphs(
-    graph_true=result["ground_truth"], graph_discovered=G_hat,
-    var_names=result["var_names"],
-    node_size=0.15, arrow_linewidth=3, link_label_fontsize=6,
-    title="GRACE vs True Graph",
-    legend_loc="lower left",
-    tp_color='black',
-    fig_ax=(fig, axes[1]),
-    node_pos=pos,
-    node_label_size=8,
-)
+if HAS_GRACE:
+    fig, axes = plt.subplots(1, 2, figsize=(10, 8))
+    _,_,pos = tp.compare_graphs(
+        graph_true=result["ground_truth"], graph_discovered=res.candidate_graph,
+        var_names=result["var_names"], node_layout="fdp",
+        node_size=0.15, arrow_linewidth=3, link_label_fontsize=6,
+        title="Candidate set (after the grow round) vs True Graph",
+        legend_loc="lower left",
+        tp_color='black',
+        fig_ax=(fig, axes[0]),
+        return_pos=True, node_label_size=8,
+    )
+    tp.compare_graphs(
+        graph_true=result["ground_truth"], graph_discovered=G_hat,
+        var_names=result["var_names"],
+        node_size=0.15, arrow_linewidth=3, link_label_fontsize=6,
+        title="GRACE vs True Graph",
+        legend_loc="lower left",
+        tp_color='black',
+        fig_ax=(fig, axes[1]),
+        node_pos=pos,
+        node_label_size=8,
+    )
 
-plt.tight_layout()
-plt.show()
+    plt.tight_layout()
+    plt.show()
 
-skel_metrics = evaluate_graph(res.skeleton, result["ground_truth"])
-grace_metrics = evaluate_graph(G_hat, result["ground_truth"])
+    skel_metrics = evaluate_graph(res.skeleton, result["ground_truth"])
+    grace_metrics = evaluate_graph(G_hat, result["ground_truth"])
 
-print(f"{'Metric':<12} {'Candidates':>10} {'GRACE':>10}")
-for k in ["Precision", "TPR", "F1", "SHD"]:
-    print(f"{k:<12} {skel_metrics[k]:>10.3f} {grace_metrics[k]:>10.3f}")
+    print(f"{'Metric':<12} {'Candidates':>10} {'GRACE':>10}")
+    for k in ["Precision", "TPR", "F1", "SHD"]:
+        print(f"{k:<12} {skel_metrics[k]:>10.3f} {grace_metrics[k]:>10.3f}")
 
 # %%
 # REAP on the same data: regression-based grow-shrink, nothing trained
@@ -1328,7 +1294,7 @@ print(f"REAP: Precision={m_reap['Precision']:.3f}  TPR={m_reap['TPR']:.3f}  "
 # <dt><strong>max_lag</strong> : <em>int</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Maximum lag.</dd>
 # <dt><strong>ci</strong> : <em>CIT_Base, default=None</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">CI test for the base skeleton search (default: <code>ParCorrGPU</code>).</dd>
+# <dd style="margin-left: 24px; margin-bottom: 8px;">CI test for the base skeleton search (default: <code>ParCorr</code>).</dd>
 # <dt><strong>discovery</strong> : <em>CausalResult, ndarray or callable, default=None</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Reuse an existing discovery instead of re-running the skeleton search. Exact, because both regimes run the <em>same</em> base engine — routing changes only the correction applied afterwards.</dd>
 # </dl>
@@ -1371,7 +1337,7 @@ for (i, j, lag) in true_edges_l:
     true_l[i, j, lag] = 1
 
 # 1) Plain discovery — the latent factor shows up as spurious contemporaneous edges.
-cd_l = run_cdnots(df_l, ParCorrGPU(df_l.values.copy()), num_lags=1,
+cd_l = run_cdnots(df_l, ParCorr(df_l.values.copy()), num_lags=1,
                   include_C=False, alpha=0.01, verbose=False)
 g_plain = np.asarray(cd_l.cg_tig)[:d_l, :d_l, :2]
 
@@ -2328,7 +2294,7 @@ for lag, info in sorted(result_pw['by_lag'].items()):
 #
 # Checks the data (linearity, stationarity, a suggested max lag, latent-factor and variance-dependence diagnostics) and recommends a configuration. Returns `{schema_version, data, facts, recommendation, cost_class, warnings}`. `max_lag` overrides the suggested lag. The CLI equivalent is `causal-ts inspect`.
 #
-# `recommendation` holds `algorithm` (always `'cdnots'`), `ci_test`, `refine` (the optional refinement of the graph's lagged edges: `'reap'` by default, `'grace'` when variance-only parents are detected), `refine_params` (`{'contemporaneous': True}` for REAP, which re-adds lag-0 edges), `include_C`, `c_preset`, `max_lag`, `params` and a `rationale` string. The CI test follows the facts: discrete or mixed data → `cmiknn-mixed-gpu`; variance-only parents (`facts['variance_dependence']`) → `rcot`; nonlinear → `raft`; linear → `parcorr-gpu`.
+# `recommendation` holds `algorithm` (always `'cdnots'`), `ci_test`, `refine` (the optional refinement of the graph's lagged edges: `'reap'` by default, `'grace'` when variance-only parents are detected), `refine_params` (`{'contemporaneous': True}` for REAP, which re-adds lag-0 edges), `include_C`, `c_preset`, `max_lag`, `params` and a `rationale` string. The CI test follows the facts: discrete or mixed data → `cmiknn-mixed`; variance-only parents (`facts['variance_dependence']`) → `rcot`; nonlinear → `raft`; linear → `parcorr`.
 #
 # ## `recommend_config`
 #

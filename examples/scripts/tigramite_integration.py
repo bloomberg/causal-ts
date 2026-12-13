@@ -19,7 +19,7 @@
 #
 # **Features demonstrated:**
 # 1. PCMCI+ with tigramite's ParCorr (+ CDNOTS+ baseline comparison)
-# 2. PCMCI+ with causal-ts CI tests (ParCorrGPU, SplitKCIGPU, RCOTGPU)
+# 2. PCMCI+ with causal-ts CI tests (ParCorr, SplitKCI, RCoT)
 # 3. LPCMCI for latent confounder detection
 # 4. Generic dispatcher (`run_tigramite`) for other algorithms
 # 5. Head-to-head comparison: CDNOTS and CDNOTS+ vs PCMCI+ and PCMCI on ex3, plus a nonlinear example
@@ -51,7 +51,7 @@ disable_progress_bars()
 
 # %%
 from causalts import run_pcmciplus, run_cdnots, run_cdnots_plus
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 
 result = ex2(seed=42, T=300)
 df = result['df']
@@ -60,11 +60,11 @@ var_names = df.columns.tolist()
 print(f'{result["name"]}, T={len(df)}, max_lag={result["max_lag"]}')
 
 # Run PCMCI+ with tigramite's ParCorr
-G_pcmci, info = run_pcmciplus(df, tau_max=3, ci_test='parcorr', pc_alpha=0.01)
+G_pcmci, info = run_pcmciplus(df, tau_max=3, ci_test='tigramite:parcorr', pc_alpha=0.01)
 m_pcmci = evaluate_graph(G_pcmci, true_graph)
 
 # Run CDNOTS+ as baseline
-ci = PartialCorr(data=df.values)
+ci = ParCorr(data=df.values)
 _res = run_cdnots_plus(df, ci, num_lags=3, include_C=False, alpha=0.01)
 G_cdnots_ex2 = _res.cg_tig
 m_cdnots = evaluate_graph(G_cdnots_ex2, true_graph)
@@ -108,32 +108,32 @@ plt.tight_layout(); plt.show()
 # This lets you use causal-ts's tests (GPU-capable ones such as SplitKCI, KCI, DFCIT, RCOT, and CPU ones such as RAFT or GCM) with PCMCI+'s discovery algorithm. `device='cpu'` is used below so the notebook runs without a GPU.
 
 # %%
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
-# ParCorrGPU — GPU-accelerated partial correlation
-gpu_parcorr = ParCorrGPU(data=df.values, device='cpu')
+# ParCorr — GPU-accelerated partial correlation
+gpu_parcorr = ParCorr(data=df.values, device='cpu')
 G_gpu_parcorr, info_gpu = run_pcmciplus(df, tau_max=3, ci_test=gpu_parcorr, pc_alpha=0.01)
 
 m_gpu = evaluate_graph(G_gpu_parcorr, true_graph)
-print(f'PCMCI+ (ParCorrGPU): F1={m_gpu["F1"]:.3f}, '
+print(f'PCMCI+ (ParCorr): F1={m_gpu["F1"]:.3f}, '
       f'Precision={m_gpu["Precision"]:.3f}, Recall={m_gpu["TPR"]:.3f}')
 
 # %%
-from causalts.ci_tests import SplitKCIGPU, RCOTGPU
+from causalts.ci_tests import SplitKCI, RCoT
 
 
-# SplitKCIGPU — nonlinear kernel CI test, 10-20x faster than KCI
-# RCOTGPU — random-feature approximation of a kernel CI test
-gpu_splitkci = SplitKCIGPU(data=df.values, device='cpu')
-rcot = RCOTGPU(data=df.values, num_f=25, num_f2=10, device='cpu')
+# SplitKCI — nonlinear kernel CI test, 10-20x faster than KCI
+# RCoT — random-feature approximation of a kernel CI test
+gpu_splitkci = SplitKCI(data=df.values, device='cpu')
+rcot = RCoT(data=df.values, num_f=25, num_f2=10, device='cpu')
 G_splitkci, _ = run_pcmciplus(df, tau_max=3, ci_test=gpu_splitkci, pc_alpha=0.05)
 G_rcot, _ = run_pcmciplus(df, tau_max=3, ci_test=rcot, pc_alpha=0.05)
 
 m_sk = evaluate_graph(G_splitkci, true_graph)
 m_rcot = evaluate_graph(G_rcot, true_graph)
-print(f'PCMCI+ (SplitKCIGPU, T=300): F1={m_sk["F1"]:.3f}, '
+print(f'PCMCI+ (SplitKCI, T=300): F1={m_sk["F1"]:.3f}, '
       f'Precision={m_sk["Precision"]:.3f}, Recall={m_sk["TPR"]:.3f}')
-print(f'PCMCI+ (RCOTGPU, T=300): F1={m_rcot["F1"]:.3f}, '
+print(f'PCMCI+ (RCoT, T=300): F1={m_rcot["F1"]:.3f}, '
       f'Precision={m_rcot["Precision"]:.3f}, Recall={m_rcot["TPR"]:.3f}')
 
 # %% [markdown]
@@ -150,7 +150,7 @@ print(f'PCMCI+ (RCOTGPU, T=300): F1={m_rcot["F1"]:.3f}, '
 # %%
 from causalts import run_lpcmci
 
-G_lpcmci, info_lpc = run_lpcmci(df, tau_max=3, ci_test='parcorr', pc_alpha=0.05)
+G_lpcmci, info_lpc = run_lpcmci(df, tau_max=3, ci_test='tigramite:parcorr', pc_alpha=0.05)
 
 m_lpc = evaluate_graph(G_lpcmci, true_graph)
 print(f'LPCMCI: F1={m_lpc["F1"]:.3f}, Precision={m_lpc["Precision"]:.3f}, '
@@ -195,7 +195,7 @@ methods_to_test = ['pcmciplus', 'pcmci', 'lpcmci']
 
 results = {}
 for method in methods_to_test:
-    G, info = run_tigramite(df, method=method, tau_max=3, ci_test='parcorr')
+    G, info = run_tigramite(df, method=method, tau_max=3, ci_test='tigramite:parcorr')
     m = evaluate_graph(G, true_graph)
     results[method] = {'G': G, 'info': info, 'metrics': m}
     print(f'{method:12s}: F1={m["F1"]:.3f}, Prec={m["Precision"]:.3f}, '
@@ -207,7 +207,7 @@ for method in methods_to_test:
 # With `return_result=True`, `run_pcmciplus`, `run_pcmci` and `run_lpcmci` return a `TigramiteResult` instead of the `(G_hat, info)` tuple (the tuple stays the default). It is a causal-ts result object: `.cg_tig` is the same binary graph, `.to_marks()` keeps tigramite's own edge marks (`o-o`, `x-x`, `o->`, `<->`), and `.plot()` draws them.
 
 # %%
-res = run_pcmciplus(df, tau_max=3, ci_test='parcorr', pc_alpha=0.01, return_result=True)
+res = run_pcmciplus(df, tau_max=3, ci_test='tigramite:parcorr', pc_alpha=0.01, return_result=True)
 print(type(res).__name__, res.cg_tig.shape)
 print('cg_tig equals the tuple graph:', np.array_equal(res.cg_tig, G_pcmci))
 
@@ -249,23 +249,23 @@ var3 = df3.columns.tolist()
 print(f'ex3: d={df3.shape[1]}, T={len(df3)}, true edges={int(true3.sum())}')
 
 # CDNOTS
-ci = PartialCorr(data=np.zeros((2, 2)))
+ci = ParCorr(data=np.zeros((2, 2)))
 _res = run_cdnots(df3, ci, num_lags=3, priority=2,include_C=False, alpha=0.01)
 G_cdnots3 = _res.cg_tig
 m_cdn = evaluate_graph(G_cdnots3, true3)
 
 # CDNOTS+
-ci = PartialCorr(data=np.zeros((2, 2)))
+ci = ParCorr(data=np.zeros((2, 2)))
 _resp = run_cdnots_plus(df3, ci, num_lags=3, include_C=False, alpha=0.01)
 G_cdnotsp3 = _resp.cg_tig
 m_cdnotsp = evaluate_graph(G_cdnotsp3, true3)
 
 # PCMCI+
-G_pcmci3, _ = run_pcmciplus(df3, tau_max=3, ci_test='parcorr', pc_alpha=0.01)
+G_pcmci3, _ = run_pcmciplus(df3, tau_max=3, ci_test='tigramite:parcorr', pc_alpha=0.01)
 m_pcmci3 = evaluate_graph(G_pcmci3, true3)
 
 # PCMCI
-G_pcmci_orig, _ = run_pcmci(df3, tau_max=3, ci_test='parcorr', alpha_level=0.01)
+G_pcmci_orig, _ = run_pcmci(df3, tau_max=3, ci_test='tigramite:parcorr', alpha_level=0.01)
 m_pcmci_orig = evaluate_graph(G_pcmci_orig, true3)
 
 print(f'\n{"Method":<12} {"F1":>6} {"Prec":>6} {"Rec":>6} {"SHD":>5} {"Edges":>6}')
@@ -324,13 +324,13 @@ tp.compare_graphs(
 plt.tight_layout(); plt.show()
 
 # %% [markdown]
-# ### 5b. Nonlinear dataset: 5-Node Nonlinear System (ex1_nl, d=5) with SplitKCIGPU
+# ### 5b. Nonlinear dataset: 5-Node Nonlinear System (ex1_nl, d=5) with SplitKCI
 #
-# ex1_nl has nonlinear dependencies. Here we run CDNOTS, CDNOTS+, PCMCI+ and PCMCI with SplitKCIGPU (a split-sample kernel CI test), and CDNOTS and PCMCI+ with ParCorr for comparison.
+# ex1_nl has nonlinear dependencies. Here we run CDNOTS, CDNOTS+, PCMCI+ and PCMCI with SplitKCI (a split-sample kernel CI test), and CDNOTS and PCMCI+ with ParCorr for comparison.
 
 # %%
 from causalts.synthetic_data.synthetic_datasets import ex1_nl
-from causalts.ci_tests import SplitKCIGPU
+from causalts.ci_tests import SplitKCI
 from causalts import run_pcmci
 
 result_nl = ex1_nl(seed=42, T=300)
@@ -339,32 +339,32 @@ true_nl = result_nl['ground_truth']
 var_nl = df_nl.columns.tolist()
 print(f'ex1_nl: d={df_nl.shape[1]}, T={len(df_nl)}, true edges={int(true_nl.sum())}')
 
-# CDNOTS+ with SplitKCIGPU
-splitkci = SplitKCIGPU(data=df_nl.values, device='cpu')
+# CDNOTS+ with SplitKCI
+splitkci = SplitKCI(data=df_nl.values, device='cpu')
 _res = run_cdnots_plus(df_nl, splitkci, num_lags=3, include_C=False, alpha=0.05)
 G_cdnp_nl = _res.cg_tig
 m_cdnp_nl = evaluate_graph(G_cdnp_nl, true_nl)
 
-# CDNOTS with SplitKCIGPU
+# CDNOTS with SplitKCI
 _res = run_cdnots(df_nl, splitkci, num_lags=3, include_C=False, alpha=0.05)
 G_cdn_nl = _res.cg_tig
 m_cdn_nl = evaluate_graph(G_cdn_nl, true_nl)
 
-# PCMCI+ with SplitKCIGPU
-splitkci2 = SplitKCIGPU(data=df_nl.values, device='cpu')
+# PCMCI+ with SplitKCI
+splitkci2 = SplitKCI(data=df_nl.values, device='cpu')
 G_pcmci_nl, _ = run_pcmciplus(df_nl, tau_max=3, ci_test=splitkci2, pc_alpha=0.05)
 m_pcmci_nl = evaluate_graph(G_pcmci_nl, true_nl)
 
-# PCMCI with SplitKCIGPU
+# PCMCI with SplitKCI
 G_pcmci_o_nl, _ = run_pcmci(df_nl, tau_max=3, ci_test=splitkci2, alpha_level=0.05)
 m_pcmci_o_nl = evaluate_graph(G_pcmci_o_nl, true_nl)
 
 # Linear baselines: CDNOTS and PCMCI+ with ParCorr
-_res = run_cdnots(df_nl, PartialCorr(data=np.zeros((2, 2))), num_lags=3,
+_res = run_cdnots(df_nl, ParCorr(data=np.zeros((2, 2))), num_lags=3,
                   include_C=False, alpha=0.05)
 G_cdn_nl_pc = _res.cg_tig
 m_cdn_nl_pc = evaluate_graph(G_cdn_nl_pc, true_nl)
-G_pcmci_nl_pc, _ = run_pcmciplus(df_nl, tau_max=3, ci_test='parcorr', pc_alpha=0.05)
+G_pcmci_nl_pc, _ = run_pcmciplus(df_nl, tau_max=3, ci_test='tigramite:parcorr', pc_alpha=0.05)
 m_pcmci_nl_pc = evaluate_graph(G_pcmci_nl_pc, true_nl)
 
 print(f'\n{"Method":<18} {"F1":>6} {"Prec":>6} {"Rec":>6} {"SHD":>5} {"Edges":>6}')
@@ -379,7 +379,7 @@ for name, m, G in [('CDNOTS (SplitKCI)', m_cdn_nl, G_cdn_nl),
           f'{m["SHD"]:>5} {int(G.sum()):>6}')
 
 # %%
-# Compare graphs side-by-side for ex1_nl with SplitKCIGPU
+# Compare graphs side-by-side for ex1_nl with SplitKCI
 fig, axes = plt.subplots(1, 4, figsize=(12, 4))
 
 pos_nl = tp.compare_graphs(
@@ -421,11 +421,11 @@ tp.compare_graphs(
     title=f'PCMCI: F1={m_pcmci_o_nl["F1"]:.2f}',
 )
 
-plt.suptitle('ex1_nl (nonlinear, d=5) — all methods use SplitKCIGPU (kernel CI test)', y=1.02)
+plt.suptitle('ex1_nl (nonlinear, d=5) — all methods use SplitKCI (kernel CI test)', y=1.02)
 plt.tight_layout(); plt.show()
 
 # %% [markdown]
-# On this dataset the kernel test improves on ParCorr for both CDNOTS (F1 0.57 vs 0.38) and PCMCI+ (0.67 vs 0.56), but with T=300 every method recovers only about half of the 9 true edges. For nonlinear data the library's recommended default CI test is `raft` (fast, but it tests conditional-mean dependence only); SplitKCI is used here as a full conditional-independence test.
+# On this dataset the kernel test improves on ParCorr for both CDNOTS (F1 0.50 vs 0.38) and PCMCI+ (0.71 vs 0.56), but with T=300 no method recovers more than two thirds of the 9 true edges. For nonlinear data the library's recommended default CI test is `raft` (fast, but it tests conditional-mean dependence only); SplitKCI is used here as a full conditional-independence test.
 
 # %% [markdown]
 # ## 6. Downstream Integration
@@ -435,7 +435,7 @@ plt.tight_layout(); plt.show()
 # PCMCI+ leaves one contemporaneous pair unoriented (`o-o`). The DoWhy bridge will not pick a direction for it (`bridge_policy="refuse"`, the default), so the first call fails with an explanation. With `bridge_policy="drop_unresolved"` it bridges without that pair, which is the same graph as `G_pcmci3` (its binary rendering leaves the pair out too).
 
 # %%
-res3 = run_pcmciplus(df3, tau_max=3, ci_test='parcorr', pc_alpha=0.01, return_result=True)
+res3 = run_pcmciplus(df3, tau_max=3, ci_test='tigramite:parcorr', pc_alpha=0.01, return_result=True)
 print(type(res3).__name__, '| same graph as G_pcmci3:', np.array_equal(res3.cg_tig, G_pcmci3))
 
 try:
@@ -510,7 +510,7 @@ for col in pred.columns[:5]:
 # Both tigramite's own tests and causal-ts CI tests can be used. See the CI-tests guide in the docs for which test suits which data.
 
 # %%
-print('Tigramite CI tests (pass as string):')
+print('Tigramite CI tests (pass as "tigramite:<name>"; names only tigramite has also work bare):')
 print('  "parcorr"        — Partial correlation (fast, linear)')
 print('  "robust_parcorr" — Robust partial correlation (handles outliers)')
 print('  "parcorr_mult"   — Partial correlation for multivariate X/Y')
@@ -520,15 +520,15 @@ print('  "gpdc"           — Gaussian process distance correlation')
 print('  "gpdc_torch"     — GPDC with PyTorch backend')
 print('  "gsquared"       — G-squared test for discrete data')
 print()
-print('Causal-TS CI tests (pass instance):')
+print('Causal-TS CI tests (pass an instance, or the registry name, e.g. "parcorr"):')
 print('  GPU-capable (CUDA or CPU):')
-print('  ParCorrGPU(data)    — Partial correlation (linear)')
-print('  SplitKCIGPU(data)   — Split kernel CI (nonlinear, 10-20x faster than KCI)')
-print('  KCIGPU(data)        — Full kernel CI (nonlinear)')
-print('  RCOTGPU(data)       — Randomized conditional correlation test (kernel CI approximation)')
-print('  DFCITGPU(data)      — Distribution-free CI')
-print('  LinSigCIGPU(data)   — Linear signature-kernel CI (stochastic processes)')
-print('  CMIknnGPU(data)     — Conditional mutual information via k-NN')
+print('  ParCorr(data)    — Partial correlation (linear)')
+print('  SplitKCI(data)   — Split kernel CI (nonlinear, 10-20x faster than KCI)')
+print('  KCI(data)        — Full kernel CI (nonlinear)')
+print('  RCoT(data)       — Randomized conditional correlation test (kernel CI approximation)')
+print('  DFCIT(data)      — Distribution-free CI')
+print('  LinSig(data)     — Linear signature-kernel CI (stochastic processes)')
+print('  CMIknn(data)     — Conditional mutual information via k-NN')
 print('  CPU-only:')
 print('  RAFTCI(data)        — Random-feature F-test, additive (conditional mean, fast)')
 print('  RIFTCI(data)        — RAFT with interaction-aware adjustment for Z (conditional mean)')

@@ -56,7 +56,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.patches import FancyArrowPatch
 
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.plotting import corrplot
 
 plt.rcParams.update({"figure.dpi": 110, "savefig.facecolor": "white",
@@ -285,7 +285,7 @@ plt.show()
 # ### The test we will use
 #
 # To ask *"are `X` and `Y` independent given `S`?"* we need a **conditional independence
-# (CI) test**. We use `causal-ts`'s `ParCorrGPU` — partial correlation with a Fisher
+# (CI) test**. We use `causal-ts`'s `ParCorr` — partial correlation with a Fisher
 # z-transform — because the data are linear Gaussian. Nonlinear data needs a different
 # test ([comparison here](ci_test_comparison.ipynb)); the search logic is unchanged.
 #
@@ -309,7 +309,7 @@ plt.show()
 # now; Section 7 turns it into orientation.
 
 # %%
-ci = ParCorrGPU(X, device="cpu")
+ci = ParCorr(X, device="cpu")
 
 
 def test(x, y, S=()):
@@ -898,7 +898,7 @@ print("\nExact match. PC reconstructed the DAG from 19 CI tests and two rules.")
 def pc(data, alpha=0.05, names=VARS):
     """Small PC-style teaching implementation for this example."""
     ind = {v: i for i, v in enumerate(names)}
-    cit = ParCorrGPU(data, device="cpu")
+    cit = ParCorr(data, device="cpu")
 
     def t(x, y, S):
         return float(cit(ind[x], ind[y], [ind[s] for s in S])[0])
@@ -1034,7 +1034,7 @@ for t in range(1, T):
     d[t] = 1.2 * c[t - 1] + r.standard_normal()
 
 df_ts = pd.DataFrame({"A": a, "B": b, "C": c, "D": d})
-res = run_cdnots(df=df_ts, indep_test=ParCorrGPU(df_ts.values, device="cpu"),
+res = run_cdnots(df=df_ts, indep_test=ParCorr(df_ts.values, device="cpu"),
                  num_lags=1, include_C=False, alpha=0.05, stable=True)
 
 d_ = len(VARS)

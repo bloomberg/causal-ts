@@ -46,7 +46,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 from causalts import run_cdnots, run_cdnots_plus
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.synthetic_data.synthetic_datasets import topology_scp
 from causalts.utils import evaluate_graph
 
@@ -66,7 +66,7 @@ for seed in range(3):
     ds = topology_scp('scale_free', seed=seed, n_vars=30, T=500, max_lag=3, ba_m=7)
     gt = ds['ground_truth']
     for name, fn in [('CDNOTS', run_cdnots), ('CDNOTS+', run_cdnots_plus)]:
-        ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+        ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
         kw = dict(stable=True) if name == 'CDNOTS' else {}
         g = fn(ds['df'], ci, num_lags=3, include_C=False, alpha=ALPHA,
                show_progress=False, **kw).cg_tig

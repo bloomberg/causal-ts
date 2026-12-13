@@ -34,7 +34,7 @@ import matplotlib.pyplot as plt
 from tqdm.auto import tqdm
 
 from causalts.synthetic_data.synthetic_datasets import SCPGraphGenerator
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 from causalts import run_cdnots_plus
 from causalts.cedar import run_cedar
 from causalts.utils.helpers import precision_recall_3d, shd_3d
@@ -69,10 +69,10 @@ def eval_graph(est, gt):
 # %% [markdown]
 # ## Algorithms
 #
-# - **CDNOTS+** — `run_cdnots_plus(df, ci, num_lags=2, alpha=0.01)` with `PartialCorr`.
+# - **CDNOTS+** — `run_cdnots_plus(df, ci, num_lags=2, alpha=0.01)` with `ParCorr`.
 #   PCMCI+-style two-phase skeleton: Phase 1 discovers a parent superset per variable,
 #   Phase 2 MCI-retests each edge conditioning only on those parents — fewer FPs than CDNOTS.
-# - **CEDAR** — `run_cedar(df, ci, max_lag=2)` with `PartialCorr`.
+# - **CEDAR** — `run_cedar(df, ci, max_lag=2)` with `ParCorr`.
 #   Pairwise minimum-lag; O(d²) CI tests; precise at any d.
 
 # %%
@@ -82,7 +82,7 @@ def run_one(d, T=300, seed=42):
                             dependency_funcs=('lin','lin','nl1','nl2'))
     res = gen.sample(seed=seed, T=T, n_links=None, max_tries=10000)
     df, gt = res['df'], res['ground_truth']
-    ci = PartialCorr(df.values)
+    ci = ParCorr(df.values)
 
     results = {}
 
@@ -112,7 +112,7 @@ for algo, vals in out20['results'].items():
     print(f"{algo:<10} {p:6.3f} {r:6.3f} {f:6.3f} {s:5d} {e:6d} {t:7.2f}s")
 
 # Re-run with same alpha=0.01 used in the benchmark for consistent visualization
-ci20 = PartialCorr(df20.values)
+ci20 = ParCorr(df20.values)
 r_cdnots_plus = run_cdnots_plus(df20, ci20, num_lags=2, alpha=0.01)
 r_cedar        = run_cedar(df20, ci20, alpha_cond1=0.01, alpha_cond2=0.01, max_lag=2)
 
@@ -188,22 +188,21 @@ axes[1].set_xlabel('d (variables)'); axes[1].set_ylabel('Runtime (s)')
 axes[1].set_title('Runtime vs Dimensionality'); axes[1].legend()
 axes[1].set_xticks(D_VALUES)
 
-plt.suptitle('SCP benchmark — PartialCorr, T=300, max_lag=2, 4 seeds', fontsize=11)
+plt.suptitle('SCP benchmark — ParCorr, T=300, max_lag=2, 4 seeds', fontsize=11)
 plt.tight_layout()
 plt.show()
 
 # %% [markdown]
 # ## Key Takeaways
 #
-# These are findings from this benchmark (sparse SCP, PartialCorr, T=300, max_lag=2,
+# These are findings from this benchmark (sparse SCP, ParCorr, T=300, max_lag=2,
 # 4 seeds), not a general recommendation.
 #
-# - **Runtime.** In the sweep, CEDAR is about 2x faster than CDNOTS+ at every d
-#   (d=40: 0.62 s vs 1.22 s). Its pairwise design uses O(d²) CI tests, while
-#   CDNOTS+'s cost grows with the conditioning-set size. The single d=20 run above
-#   shows the opposite (CEDAR 2.07 s vs CDNOTS+ 0.30 s) because it is the first CEDAR
-#   call in the session and includes one-off setup cost; the sweep's d=20 mean for
-#   CEDAR is 0.17 s.
+# - **Runtime.** Both take well under a second per run in the sweep, and CDNOTS+ is
+#   the faster of the two at every d above 5 (d=40: 0.36 s vs 0.52 s). The single d=20
+#   run above shows a much larger gap (CEDAR 2.29 s vs CDNOTS+ 0.09 s) because it is
+#   the first CEDAR call in the session and includes one-off setup cost; the sweep's
+#   d=20 mean for CEDAR is 0.14 s.
 # - **Accuracy.** Mean F1 is close at most d (d=20: CEDAR 0.815 vs CDNOTS+ 0.805; d=40: CEDAR
 #   0.764 vs CDNOTS+ 0.766; d=15: CDNOTS+ slightly ahead). CEDAR is ahead at d=10
 #   (0.824 vs 0.750) and d=35 (0.805 vs 0.784). With only 4 seeds per d, differences

@@ -32,7 +32,7 @@
 # | `ex1_nonstationary` | 5+C | 2 | Nonlinear + trend | Quadratic & periodic trends; C=time node |
 #
 # > **See also:** `tutorial.ipynb` for a narrative walkthrough of CDNOTS/CEDAR/GRACE with a subset of these tests.
-# > For mixed discrete-continuous data see `mixed_data.ipynb`. `LinSigCIGPU` (covered below) is designed for SDE/stochastic-process data.
+# > For mixed discrete-continuous data see `mixed_data.ipynb`. `LinSig` (covered below) is designed for SDE/stochastic-process data.
 
 # %%
 import time
@@ -105,46 +105,44 @@ plt.show()
 # %% [markdown]
 # ## CI Tests
 #
-# All tests share a common interface. `CMIknnGPU` is left out of this grid: it took
+# All tests share a common interface. `CMIknn` is left out of this grid: it took
 # more than an hour on its own here, far longer than all other tests combined.
 #
 # | Test | Registry name | What it tests | Notes |
 # |------|---------------|---------------|-------|
-# | `PartialCorr` | `parcorr` | Linear partial correlation (CPU) | Analytic p-value |
-# | `ParCorrGPU` | `parcorr-gpu` | Linear partial correlation | Torch implementation |
-# | `GCMIGPU` | `gcmi` | Gaussian-copula partial correlation | Rank-normalised ParCorr, not a general MI estimator |
+# | `ParCorr` | `parcorr` | Linear partial correlation | Analytic p-value, batched |
+# | `GCMI` | `gcmi` | Gaussian-copula partial correlation | Rank-normalised ParCorr, not a general MI estimator |
 # | `RAFTCI` | `raft` | Conditional mean only | Random-feature F-test; fast |
 # | `GCM` | `gcm` | Residual moment | Generalised covariance measure |
 # | `PCM` | `pcm` | Conditional mean only | Projected covariance measure |
-# | `SplitKCIGPU` | `splitkci` | Full CI (kernel) | Faster than KCI |
-# | `DFCITGPU` | `dfcit` | Full CI (distribution-free) | Assumes continuous data |
-# | `RCOTGPU` | `rcot` | Full CI (random Fourier features) | Also detects variance-only dependence |
-# | `LinSigCIGPU` | `linsig` | Linear signature kernel on increments | Designed for stochastic processes / SDEs |
-# | `KCIGPU` | `kci` | Full CI (kernel) | Slow at large T |
+# | `SplitKCI` | `splitkci` | Full CI (kernel) | Faster than KCI |
+# | `DFCIT` | `dfcit` | Full CI (distribution-free) | Assumes continuous data |
+# | `RCoT` | `rcot` | Full CI (random Fourier features) | Also detects variance-only dependence |
+# | `LinSig` | `linsig` | Linear signature kernel on increments | Designed for stochastic processes / SDEs |
+# | `KCI` | `kci` | Full CI (kernel) | Slow at large T |
 #
 # > **Mixed data:** none of the tests above is discrete-aware. The discrete-aware tests are
-# > `CMIknnMixedGPU` and `StratifiedCIT`; CDNOTS wraps other tests in `StratifiedCIT`
+# > `CMIknnMixed` and `StratifiedCIT`; CDNOTS wraps other tests in `StratifiedCIT`
 # > automatically when it detects discrete columns. See `mixed_data.ipynb` for a worked example.
 
 # %%
 from causalts.ci_tests import (
-    DFCITGPU, GCM, GCMIGPU, KCIGPU, PCM, RAFTCI, RCOTGPU,
-    LinSigCIGPU, ParCorrGPU, PartialCorr, SplitKCIGPU,
+    DFCIT, GCM, GCMI, KCI, PCM, RAFTCI, RCoT,
+    LinSig, ParCorr, SplitKCI,
 )
 
 # (test_name, constructor, kwargs, skip_at_T)
 CI_TESTS = [
-    ("PartialCorr",  PartialCorr,  {}, None),
-    ("ParCorrGPU",   ParCorrGPU,   {}, None),
-    ("GCMIGPU",      GCMIGPU,      {}, None),
+    ("ParCorr",   ParCorr,   {}, None),
+    ("GCMI",      GCMI,      {}, None),
     ("RAFTCI",       RAFTCI,       {}, None),
     ("GCM",          GCM,          {}, None),
     ("PCM",          PCM,          {}, None),
-    ("SplitKCIGPU",  SplitKCIGPU, {}, None),
-    ("DFCITGPU",     DFCITGPU,    {}, None),
-    ("RCOTGPU",      RCOTGPU,     {"num_f": 100, "num_f2": 10}, None),
-    ("LinSigCIGPU",  LinSigCIGPU, {}, None),
-    ("KCIGPU",       KCIGPU,      {"approx": "hbe"}, None),
+    ("SplitKCI",  SplitKCI, {}, None),
+    ("DFCIT",     DFCIT,    {}, None),
+    ("RCoT",      RCoT,     {"num_f": 100, "num_f2": 10}, None),
+    ("LinSig",  LinSig, {}, None),
+    ("KCI",       KCI,      {"approx": "hbe"}, None),
 ]
 
 # %% [markdown]
@@ -280,25 +278,25 @@ plt.show()
 # behaviour rather than a general ranking.
 #
 # - **On the linear datasets, partial correlation is competitive.** On `ex3` with CDNOTS,
-#   `PartialCorr`/`ParCorrGPU` have the best F1 at both sample sizes (0.840 and 0.964); on
-#   `ex2` they are within 0.12 of the best test in every column. They run in well under a
+#   `ParCorr` has the best F1 at both sample sizes (0.840 and 0.964); on
+#   `ex2` it is within 0.12 of the best test in every column. It runs in well under a
 #   second.
 #
 # - **On the nonlinear dataset (`ex1`), the linear tests fall behind.** With CDNOTS, partial
-#   correlation reaches F1 0.35–0.38, while `DFCITGPU` (0.71/0.70) and `RAFTCI` (0.67/0.78)
-#   do much better. With CDNOTS+, `PCM` (0.75/0.94) and `RAFTCI` (0.71/0.89) lead at
-#   T=200/500. `RAFTCI` gets there at close to partial-correlation cost.
+#   correlation reaches F1 0.35–0.38, while `RAFTCI` (0.67/0.78) does much better and `DFCIT`
+#   (0.67/0.57) and `KCI` (0.57/0.59) sit in between. With CDNOTS+, `PCM` leads at
+#   T=200/500 (0.75/0.94), with `RAFTCI` second at T=500 (0.89). `RAFTCI` gets there at close to partial-correlation cost.
 #
 # - **CDNOTS+'s effect depends on the test.** Its MCI phase conditions each edge on the
 #   whole phase-1 parent set rather than PC's small, adaptively chosen sets. Several tests
-#   gain from it (e.g. `PCM` and `RAFTCI` on `ex1`, `RCOTGPU` on `ex3` at T=500: 0.902 →
-#   0.963), while `DFCITGPU` loses accuracy under CDNOTS+ on every dataset (e.g. `ex2` at
-#   T=500: 0.737 → 0.200). Algorithm choice and CI-test choice are not independent.
+#   gain from it (e.g. `PCM` and `RAFTCI` on `ex1`, `KCI` on `ex2` at T=500: 0.800 →
+#   0.952), while others lose accuracy in some columns (e.g. `LinSig` on `ex2` at
+#   T=500: 0.818 → 0.645, `ParCorr` on `ex3` at T=500: 0.964 → 0.903). Algorithm choice and CI-test choice are not independent.
 #
 # - **The kernel and signature tests are the slowest here without a consistent accuracy
-#   gain.** `KCIGPU`, `SplitKCIGPU` and `LinSigCIGPU` take about 95–145 s on `ex3` at T=500
-#   with CDNOTS, against 0.2–38 s for the other tests, and none of them is the best on
-#   that dataset. `LinSigCIGPU` is designed for path-valued SDE data, not these
+#   gain.** `KCI`, `SplitKCI` and `LinSig` take about 40–95 s on `ex3` at T=500
+#   with CDNOTS, against 0.1–31 s for the other tests, and none of them is the best on
+#   that dataset. `LinSig` is designed for path-valued SDE data, not these
 #   lag-embedded benchmarks.
 
 # %% [markdown]

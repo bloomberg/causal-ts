@@ -364,11 +364,11 @@ plt.show()
 
 # %%
 from causalts import run_cdnots
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 from causalts.utils import evaluate_graph
 
 # Discover
-ci = PartialCorr(data=np.zeros((2, 2)))
+ci = ParCorr(data=np.zeros((2, 2)))
 _res = run_cdnots(
     df_train, ci, num_lags=3, include_C=False, alpha=0.05, stable=True
 )
