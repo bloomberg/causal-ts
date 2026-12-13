@@ -17,7 +17,7 @@ import pytest
 from causalts.cdnots.phase3_utils import run_cdnots
 from causalts.cedar.discovery import run_cedar
 from causalts.cedar.result import CedarResult
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 from causalts.confounders import (
     LucidResult,
     deconfound,
@@ -161,7 +161,7 @@ def test_apply_confounding_removes_nodes():
 
 # ── run_lucid / LucidResult ──────────────────────────────────────────────────
 def _cdnots_result(df, max_lag=MAX_LAG, alpha=0.05):
-    ci = ParCorrGPU(df.values.copy())
+    ci = ParCorr(df.values.copy())
     return run_cdnots(
         df,
         ci,
@@ -340,6 +340,8 @@ def test_keep_undirected_is_a_no_op_on_the_naive_base():
 # be reused across every test below instead of re-running GRACE/CEDAR discovery per test.
 @pytest.fixture(scope="module")
 def grace_result():
+    pytest.importorskip("torch")
+    pytest.importorskip("pytorch_lightning")
     gen = SCPGraphGenerator(n_vars=6, max_lag=1)
     data = gen.sample(seed=1, T=400)
     return run_cdnots_gated(
@@ -355,7 +357,7 @@ def grace_result():
 def cedar_result():
     gen = SCPGraphGenerator(n_vars=6, max_lag=1)
     data = gen.sample(seed=2, T=400)
-    ci = ParCorrGPU(data["df"].values.copy())
+    ci = ParCorr(data["df"].values.copy())
     return run_cedar(data["df"], ci, data["max_lag"])
 
 

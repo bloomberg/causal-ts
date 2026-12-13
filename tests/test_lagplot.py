@@ -767,9 +767,9 @@ def test_min_score_filters_markers(chain_df):
 
 def test_cedar_lag_importance_uses_readable_layout(lagged_df):
     from causalts import run_cedar
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
-    res = run_cedar(lagged_df, ParCorrGPU(lagged_df.values), max_lag=3)
+    res = run_cedar(lagged_df, ParCorr(lagged_df.values), max_lag=3)
     fig = res.plot_lag_importance(figsize=(5, 5), wrap_labels=6)
     texts = [t.get_text() for t in fig.texts]
     assert "causes" in texts and "targets at time t" in texts
@@ -827,9 +827,9 @@ def test_layout_input_validation(lagged_df):
     with pytest.raises(ValueError, match="positive integer"):
         plot_lag_dependence(lagged_df, max_lag=2, wrap_labels=-1)
     from causalts import run_cedar
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
-    res = run_cedar(lagged_df, ParCorrGPU(lagged_df.values), max_lag=2)
+    res = run_cedar(lagged_df, ParCorr(lagged_df.values), max_lag=2)
     fig = res.plot_lag_importance(figsize=None)
     assert tuple(fig.get_size_inches()) == tuple(plt.rcParams["figure.figsize"])
     plt.close("all")

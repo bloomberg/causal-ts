@@ -17,16 +17,38 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from click.core import ParameterSource  # noqa: E402
 
-from .ci_tests import create_ci_test, list_ci_tests  # noqa: E402
+from .ci_tests import create_ci_test, list_ci_tests, resolve_ci_test  # noqa: E402
 
 CI_TEST_CHOICES = list_ci_tests()
+# Former CI-test names: accepted, not listed in --help.
+_CI_TEST_ALIASES = sorted(set(list_ci_tests(aliases=True)) - set(CI_TEST_CHOICES))
+
+
+class _NameChoice(click.Choice):
+    """A ``click.Choice`` that also accepts the former CI-test names.
+
+    The value is kept as typed (so a summary can say an alias was used);
+    help and error messages list the current names only.
+    """
+
+    def convert(self, value, param, ctx):
+        if value in _CI_TEST_ALIASES:
+            return value
+        return super().convert(value, param, ctx)
+
 
 CI_TEST_GUIDE = """
 Conditional Independence Test Selection Guide
 =============================================
 
-  parcorr-gpu  Linear partial correlation. Near-instant (analytic p-value).
+  parcorr      Linear partial correlation. Near-instant (analytic p-value).
                Works at any T and any d. Misses nonlinear edges.
+
+  parcorr-hac  Partial correlation with a HAC (Bartlett, Andrews bandwidth)
+               variance and an F(1, n - rank([1, Z]) - 1) reference. Linear dependence
+               only. Use when residuals are autocorrelated or heteroskedastic,
+               where parcorr's t-test is over-confident. Close to
+               parcorr on i.i.d. data.
 
   gcmi         Gaussian Copula + Partial Correlation. Near-instant (analytic).
                Rank-normalises then runs partial correlation. Handles mild
@@ -49,16 +71,19 @@ Conditional Independence Test Selection Guide
                dependence through the conditional variance. X/Y features
                sized to the sample; deterministic (seed=42).
 
-  cmiknn-gpu   k-NN conditional mutual information. Nonparametric, no bandwidth.
+  cmiknn       k-NN conditional mutual information. Nonparametric, no bandwidth.
                Sensitive to many dependency types but slow (O(T^2) k-NN search).
                The permutation null stops early once the p-value is decided.
+
+  cmiknn-mixed cmiknn for mixed discrete-continuous data: discrete columns
+               are matched exactly (MSinf distances, Popescu et al. 2023).
 
   linsig       Linear-signature-kernel CI for path-valued data (SDEs,
                diffusions). Fast, dependency-free: a closed-form linear
                signature kernel + classic KCI (Zhang et al. 2011) + gamma/HBE
                null. Captures temporal structure that pointwise tests ignore.
-
-  sigkci       Deprecated alias for linsig; will be removed in a future release.
+               Its kernel is always linear, independent of whether 'sigkernel'
+               is installed. See docs/ci_tests.md.
 
   gcm          Generalised covariance measure (Shah & Peters 2020). Fast,
                analytic p-value. Residual moment, not full CI: blind to
@@ -89,19 +114,8 @@ Conditional Independence Test Selection Guide
                about 2x raft per graph. Rough interactions only partly
                absorbed.
 
-  cmiknn-mixed-gpu  k-NN CMI for mixed discrete-continuous data, using MSinf
-               stratification so k-NN balls never cross discrete values. Use
-               when some columns are categorical and others continuous.
-
-  parcorr      CPU partial correlation (tigramite implementation). Same
-               estimator as parcorr-gpu; use when torch is unavailable.
-
-  cmiknn       CPU k-NN conditional mutual information (tigramite
-               implementation, with early stopping). Same estimator as
-               cmiknn-gpu but markedly slower.
-
   fisherz      Gaussian Fisher-Z test (causal-learn adapter). Analytic p-value,
-               same normality assumption as parcorr-gpu.
+               same normality assumption as parcorr.
 
   chisq        Chi-squared test for categorical data (causal-learn adapter).
                All columns must be discrete. Reports a p-value only.
@@ -112,30 +126,37 @@ Conditional Independence Test Selection Guide
 When to use what
 ----------------
   (causal-ts inspect applies the first four rows automatically.)
-  Linear data, any T               -> parcorr-gpu (recommended), then gcmi
+  Linear data, any T               -> parcorr (recommended), then gcmi
   Nonlinear mean effects           -> raft (fast; conditional mean only)
   Dependence through the variance  -> rcot (full CI), or kci (slow, robust)
-  Mixed discrete and continuous    -> cmiknn-mixed-gpu (CDNOTS wraps other
+  Mixed discrete-continuous        -> cmiknn-mixed (CDNOTS wraps other
                                        tests in StratifiedCIT)
+  Linear, autocorrelated residuals -> parcorr-hac
   Interacting or wiggly cond. vars -> rift (adaptive-adjustment raft)
   Nonlinear, high collinearity     -> kci (uses all data, most robust)
   Nonlinear, large T, full CI      -> splitkci
   Monotone nonlinear, fast needed  -> gcmi (analytic, near-instant)
   Stochastic processes / SDEs      -> linsig
   All columns categorical          -> chisq or gsquared
-  Runtime-constrained              -> parcorr-gpu or gcmi
-  No GPU / torch unavailable       -> parcorr or cmiknn (CPU implementations)
+  Runtime-constrained              -> parcorr or gcmi
 
 Key tradeoffs
 -------------
   - Large variable sets: kernel tests lose power as conditioning sets grow;
-    parcorr-gpu and gcmi scale better.
+    parcorr and gcmi scale better.
   - Weak edges: nonlinear tests need more data than linear tests to detect
     low-coefficient edges.
   - Near-collinear conditioning: kci is most robust; dfcit can over-discover;
     splitkci can be noisy.
     Use seed averaging if results look unstable.
   - gcmi is NOT a true MI estimator: cannot detect non-monotone relationships.
+
+With --algorithm pcmci / pcmciplus / lpcmci
+-------------------------------------------
+  These names run the causal-ts test through an adapter. tigramite's own
+  tests are tigramite:<name> (tigramite:parcorr, tigramite:cmiknn,
+  tigramite:gpdc, ...); names only tigramite has (gpdc, robust_parcorr, ...)
+  work without the prefix. Left unset, --ci-test is the causal-ts parcorr.
 """
 from .algorithms import list_algorithms as _list_algorithms  # noqa: E402
 
@@ -161,6 +182,23 @@ from .tigramite_result import TIGRAMITE_CI_TESTS as _TIG_CI  # noqa: E402
 _TIGRAMITE_ONLY_CI_TESTS = [
     t for t in _TIG_CI if t not in CI_TEST_CHOICES and t != "cmiknn_mixed"
 ]
+# tigramite's own test of any name, e.g. tigramite:parcorr
+_TIGRAMITE_PREFIXED_CI_TESTS = [
+    "tigramite:" + t for t in _TIG_CI if t != "cmiknn_mixed"
+]
+
+
+class _PcmciNameChoice(_NameChoice):
+    """``_NameChoice`` that also takes ``tigramite:<name>`` in any case, with
+    hyphens or underscores (stored as ``tigramite:<name_with_underscores>``)."""
+
+    def convert(self, value, param, ctx):
+        if isinstance(value, str) and value.strip().lower().startswith("tigramite:"):
+            rest = value.strip()[len("tigramite:") :].strip()
+            value = "tigramite:" + rest.lower().replace("-", "_")
+        return super().convert(value, param, ctx)
+
+
 from .synthetic_data.synthetic_datasets import DATASET_FUNCS  # noqa: E402
 
 PLOT_FORMAT_CHOICES = ["png", "pdf", "svg"]
@@ -170,23 +208,39 @@ LAG_PVALUE_CHOICES = ["t_test", "circular_shift"]
 DENSITY_CHOICES = ["sparse", "dense"]
 
 
-def _make_ci_test(name, data, device, seed=None, alpha=None):
+def _make_ci_test(name, data, device, seed=None, alpha=None, backend=None):
     """Build a CI test, passing ``device`` and the global ``-s`` seed when given.
 
     ``dfcit`` also gets the run's ``alpha``: it sizes its block-shuffle null so
-    that p-values below it are reachable.
+    that p-values below it are reachable. ``backend`` (``--ci-backend``) is
+    passed to tests that take one; ``None`` or ``"auto"`` leaves the default.
 
     A test whose constructor does not take one of them (CPU-only tests take no
     device; some tests have no seed or fix it themselves) is built without it.
     """
+    from .ci_tests import ci_test_class
+
     kwargs = {"device": device}
     if seed is not None:
         kwargs["seed"] = seed
-    if name == "dfcit" and alpha is not None:
+    spec = resolve_ci_test(name)
+    if spec.name == "dfcit" and spec.builtin and alpha is not None:
         kwargs["alpha"] = alpha
+    if backend not in (None, "auto"):
+        known = getattr(ci_test_class(name), "_known_kwargs", None)
+        if known is not None and "backend" in known():
+            kwargs["backend"] = backend
+        else:
+            warnings.warn(
+                f"CI test '{name}' has no backend choice; --ci-backend {backend} "
+                "is not applied to it.",
+                stacklevel=2,
+            )
     while True:
         try:
             return create_ci_test(name, data, **kwargs)
+        except ImportError as e:  # e.g. --ci-backend torch without torch
+            raise click.ClickException(str(e)) from e
         except TypeError as e:
             # Not taken at all, or already fixed by the class (CPU ParCorr's seed).
             bad = [
@@ -612,15 +666,32 @@ def _json_only_stdout(ctx):
     return real_stdout
 
 
+def _grace_attr(name, neural=True):
+    """A GRACE entry point; for the neural paths (``neural``) without
+    torch/Lightning a clean CLI error, not a traceback (the ImportError already
+    says what to install). REAP (``neural=False``) needs neither."""
+    try:
+        import causalts.grace as grace
+
+        if neural:
+            grace.gated_discovery._require_neural()
+    except ImportError as err:
+        raise click.ClickException(str(err)) from err
+    return getattr(grace, name)
+
+
 def _seed_all(seed):
     if seed is not None:
         np.random.seed(seed)
-        try:
+        # Through the backend's cached import: a missing or broken torch (e.g. an
+        # OSError from a shared library) must not stop a NumPy-backend run, and a
+        # broken torch is tried only once per process.
+        from .ci_tests._backend import _import_torch, torch_available
+
+        if torch_available() and _import_torch() is None:
             import torch
 
             torch.manual_seed(seed)
-        except ImportError:
-            pass
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
@@ -637,7 +708,8 @@ def _seed_all(seed):
     "--device",
     type=str,
     default=None,
-    help="Torch device: cpu, cuda, cuda:0, mps. Auto-detected if omitted.",
+    help="Torch device: cpu, cuda, cuda:0, mps or auto. If omitted, each CI test "
+    "picks CPU or CUDA from the data size (see docs/ci_tests.md).",
 )
 @click.option(
     "-v", "--verbose", count=True, help="Increase verbosity (repeat for more)."
@@ -664,7 +736,7 @@ def main(ctx, output_dir, seed, device, verbose, quiet):
 @main.command("ci-test-info")
 @click.option(
     "--test",
-    type=click.Choice(CI_TEST_CHOICES + ["all"]),
+    type=_NameChoice(CI_TEST_CHOICES + ["all"]),
     default="all",
     help="Show info for a specific test or all (default).",
 )
@@ -673,6 +745,10 @@ def ci_test_info(test):
     if test == "all":
         click.echo(CI_TEST_GUIDE)
         return
+    spec = resolve_ci_test(test)
+    if spec.is_alias:
+        click.echo(f"'{test}' is a former name of '{spec.name}'.")
+    test = spec.name
 
     for section in CI_TEST_GUIDE.split("\n\n"):
         if section.startswith(f"  {test} "):
@@ -731,12 +807,23 @@ def inspect(data, var_names, index_col, max_lag):
 )
 @click.option(
     "--ci-test",
-    type=click.Choice(CI_TEST_CHOICES + _TIGRAMITE_ONLY_CI_TESTS),
-    default="parcorr-gpu",
+    type=_PcmciNameChoice(
+        CI_TEST_CHOICES + _TIGRAMITE_ONLY_CI_TESTS + _TIGRAMITE_PREFIXED_CI_TESTS
+    ),
+    default="parcorr",
     help="Conditional independence test. Run 'ci-test-info' for selection guidance. "
-    f"{', '.join(_TIGRAMITE_ONLY_CI_TESTS)}: tigramite's own, "
-    "--algorithm pcmci/pcmciplus/lpcmci only. With those algorithms parcorr, "
-    "cmiknn and gsquared also run tigramite's own test.",
+    "tigramite:<name> (and "
+    f"{', '.join(_TIGRAMITE_ONLY_CI_TESTS)}): tigramite's own tests, "
+    "--algorithm pcmci/pcmciplus/lpcmci only. With those algorithms the other "
+    "names, the default parcorr included, run the causal-ts test.",
+)
+@click.option(
+    "--ci-backend",
+    type=click.Choice(["auto", "numpy", "torch"]),
+    default="auto",
+    show_default=True,
+    help="Array library of the CI test: auto (NumPy on the CPU, torch on a GPU), "
+    "numpy or torch. Tests without a backend choice ignore it.",
 )
 @click.option(
     "--max-lag", type=click.IntRange(min=0), default=3, help="Maximum time lag."
@@ -1066,6 +1153,7 @@ def discover(
     data,
     algorithm,
     ci_test,
+    ci_backend,
     max_lag,
     alpha,
     lag_list,
@@ -1335,7 +1423,9 @@ def discover(
             )
         include_c = False
     is_tigramite = algorithm in _TIGRAMITE_ALGORITHMS
-    if ci_test in _TIGRAMITE_ONLY_CI_TESTS and not is_tigramite:
+    if (
+        ci_test in _TIGRAMITE_ONLY_CI_TESTS or ci_test.startswith("tigramite:")
+    ) and not is_tigramite:
         raise click.BadParameter(
             f"{ci_test} is a tigramite CI test; it runs only with --algorithm "
             f"{'/'.join(_TIGRAMITE_ALGORITHMS)}.",
@@ -1418,46 +1508,44 @@ def discover(
         f"max_lag: {max_lag}",
     )
 
-    from .tigramite_result import is_tigramite_ci_test
+    from .tigramite_result import TIGRAMITE_PARCORR, is_tigramite_ci_test
 
-    tigramite_native_ci = is_tigramite and (
-        ctx.get_parameter_source("ci_test") == click.core.ParameterSource.DEFAULT
-        or is_tigramite_ci_test(ci_test)
-    )
+    # With a PCMCI algorithm a causal-ts name (the default parcorr included)
+    # runs the causal-ts test; tigramite:<name> or a tigramite-only name runs
+    # tigramite's own.
+    tigramite_native_ci = is_tigramite and is_tigramite_ci_test(ci_test)
+    tigramite_ci_name = ci_test
     # With --impute mi on data with gaps, run_pcmci / run_pcmciplus swap
-    # tigramite's parcorr for a Rubin-pooled causal-ts ParCorrGPU.
+    # tigramite's parcorr for a Rubin-pooled causal-ts ParCorr.
     tigramite_mi_pooled = (
-        tigramite_native_ci and impute == "mi" and bool(df.isna().any().any())
-    )
-    if (
         tigramite_native_ci
-        and not tigramite_mi_pooled
-        and ctx.get_parameter_source("ci_test") != click.core.ParameterSource.DEFAULT
-        and ci_test in CI_TEST_CHOICES
-    ):
-        # parcorr / cmiknn / gsquared: tigramite implements them, so its own
-        # test runs (as run_tigramite_algorithm does), not causal-ts's.
-        _log(
-            ctx,
-            f"Note: with --algorithm {algorithm}, --ci-test {ci_test} runs "
-            f"tigramite's own {ci_test}, not causal-ts's.",
-        )
-    if is_tigramite and not tigramite_native_ci and ci_test == "parcorr-gpu":
-        # Same value as the default, different engine: say which one runs.
-        _log(
-            ctx,
-            f"Note: --ci-test parcorr-gpu with --algorithm {algorithm} runs "
-            "causal-ts ParCorrGPU through an adapter; leave --ci-test unset for "
-            "tigramite's own ParCorr.",
-        )
-    if tigramite_native_ci and device is not None:
+        and tigramite_ci_name == TIGRAMITE_PARCORR
+        and impute == "mi"
+        and bool(df.isna().any().any())
+    )
+    if tigramite_native_ci and not tigramite_mi_pooled and device is not None:
         _log(ctx, f"Note: --device {device} does not apply to tigramite's CI tests.")
-    if is_baseline or tigramite_native_ci:
+
+    def _mi_pooled_parcorr(data):
+        # impute="mi" runs tigramite's ParCorr as pooled causal-ts ParCorr copies:
+        # built here (main run and --validate windows) so --device and
+        # --ci-backend reach it. The built-in class, not the registry entry: a
+        # test registered over "parcorr" is not tigramite's ParCorr.
+        from .ci_tests.parcorr import ParCorr
+
+        try:
+            return ParCorr(data, device=device, backend=ci_backend or "auto")
+        except ImportError as e:  # --ci-backend torch without torch
+            raise click.ClickException(str(e)) from e
+
+    if tigramite_mi_pooled:
+        ci = _mi_pooled_parcorr(df.to_numpy(dtype=float))
+    elif is_baseline or tigramite_native_ci:
         ci = None
-    elif ci_test == "cmiknn-mixed-gpu":
+    elif resolve_ci_test(ci_test).auto_discrete_cols:
         if algorithm in ("cedar", "grace-ss"):
             raise click.BadParameter(
-                f"cmiknn-mixed-gpu is not supported with --algorithm {algorithm} "
+                f"{ci_test} is not supported with --algorithm {algorithm} "
                 "(it does not track which columns are discrete); use cdnots, "
                 "cdnots+, grace or reap.",
                 param_hint="--ci-test",
@@ -1469,11 +1557,17 @@ def discover(
             device,
             seed=ctx.obj["seed"],
             alpha=ci_alpha,
+            backend=ci_backend,
         )
     else:
         placeholder = np.zeros((2, 2))
         ci = _make_ci_test(
-            ci_test, placeholder, device, seed=ctx.obj["seed"], alpha=ci_alpha
+            ci_test,
+            placeholder,
+            device,
+            seed=ctx.obj["seed"],
+            alpha=ci_alpha,
+            backend=ci_backend,
         )
 
     import json as _json
@@ -1495,9 +1589,16 @@ def discover(
         _impute_kwargs = {**_impute_kwargs, "seed": ctx.obj["seed"]}
 
     _audited = None  # the result checked against --knowledge
+    ran_execution = None  # device record of the copy an engine ran, if it kept one
     summary = {
         "algorithm": algorithm,
         "ci_test": None if is_baseline else ci_test,
+        # --ci-backend does not reach tigramite's own tests
+        "ci_backend": (
+            None
+            if is_baseline or (tigramite_native_ci and not tigramite_mi_pooled)
+            else ci_backend
+        ),
         "data_file": os.path.abspath(data),
         "data_shape": list(df.shape),
         "index_col": index_col,
@@ -1511,15 +1612,43 @@ def discover(
     }
 
     # GRACE builds the candidate-graph test itself, on its transformed data: pass
-    # an explicit --ci-test through, else let it pick (and record that it did).
+    # an explicit --ci-test / --device / --ci-backend through, else let it pick
+    # (and record that it did).
     grace_ci_kw = {}
+    grace_built = []  # the tests GRACE built through the factory below
     if is_grace or algorithm == "grace-ss":
-        if ctx.get_parameter_source("ci_test") == click.core.ParameterSource.DEFAULT:
-            summary["ci_test"] = "auto (parcorr-gpu on CUDA, else parcorr)"
+        if (
+            ctx.get_parameter_source("ci_test") == click.core.ParameterSource.DEFAULT
+            and device is None
+            and ci_backend == "auto"
+        ):
+            summary["ci_test"] = "parcorr"
+
+            def _grace_ci(data, **kw):
+                # GRACE's own default (the registry's "parcorr", built with
+                # GRACE's arguments), kept so the summary can record it
+                built = create_ci_test("parcorr", data, **kw)
+                grace_built.append(built)
+                return built
+
+            grace_ci_kw["ci_test_class"] = _grace_ci
         else:
-            grace_ci_kw["ci_test_class"] = lambda data, **_: _make_ci_test(
-                ci_test, data, device, seed=ctx.obj["seed"], alpha=ci_alpha
-            )
+
+            def _grace_ci(data, **_):
+                built = _make_ci_test(
+                    ci_test,
+                    data,
+                    device,
+                    seed=ctx.obj["seed"],
+                    alpha=ci_alpha,
+                    backend=ci_backend,
+                )
+                grace_built.append(built)
+                return built
+
+            grace_ci_kw["ci_test_class"] = _grace_ci
+        # ``ci`` is not the test GRACE ran; record the one it built, if any.
+        ci = None
 
     if impute is not None and algorithm not in (
         "cdnots",
@@ -1717,8 +1846,7 @@ def discover(
                 else "Running GRACE (gated refinement)..."
             ),
         )
-        from .grace import run_cdnots_gated
-
+        run_cdnots_gated = _grace_attr("run_cdnots_gated", neural=refine == "gates")
         grace_res = run_cdnots_gated(
             df=df,
             knowledge=kn,
@@ -1808,8 +1936,7 @@ def discover(
 
     elif algorithm == "grace-ss":
         _log(ctx, "Running GRACE with stability selection...")
-        from .grace import run_stability_selection
-
+        run_stability_selection = _grace_attr("run_stability_selection")
         grace_ss_res = run_stability_selection(
             df=df,
             max_lag=max_lag,
@@ -1941,24 +2068,25 @@ def discover(
             tigramite_kw["impute_kwargs"] = _impute_kwargs
         summary["impute"] = impute
         summary["impute_kwargs"] = _impute_kwargs
-        # Default --ci-test, or a name tigramite implements: tigramite's own test.
-        if tigramite_native_ci:
-            tigramite_kw["ci_test"] = None if ci_test == "parcorr-gpu" else ci_test
+        # tigramite:<name>, or a name only tigramite has: tigramite's own test.
+        if tigramite_native_ci and not tigramite_mi_pooled:
+            tigramite_kw["ci_test"] = tigramite_ci_name
             if ctx.obj["seed"] is not None and impute != "mi":
                 # Every tigramite CI test takes seed= (its shuffle tests); with
-                # impute="mi" the wrapper pools a ParCorrGPU (analytic) and
+                # impute="mi" the wrapper pools a ParCorr (analytic) and
                 # refuses ci_kwargs, while --seed already seeds the imputation.
                 tigramite_kw["ci_kwargs"] = {"seed": ctx.obj["seed"]}
         else:
             tigramite_kw["ci_test"] = ci
         if tigramite_mi_pooled:
-            summary["ci_test"] = "parcorr-gpu (MI-pooled)"
+            summary["ci_test"] = "parcorr (causal-ts, MI-pooled)"
+            summary["ci_test_provider"] = "causal-ts"
+        elif tigramite_native_ci:
+            summary["ci_test"] = tigramite_ci_name
+            summary["ci_test_provider"] = "tigramite"
         else:
-            summary["ci_test"] = (
-                f"{tigramite_kw['ci_test'] or 'parcorr'} (tigramite)"
-                if tigramite_native_ci
-                else ci_test
-            )
+            summary["ci_test"] = ci_test
+            summary["ci_test_provider"] = "causal-ts"
         fn_name, alpha_key = _TIGRAMITE_METHODS[algorithm]
         summary["alpha"] = tigramite_kw.get(
             "alpha",
@@ -1968,6 +2096,14 @@ def discover(
         try:
             tig_res = run_tigramite_algorithm(algorithm, df, max_lag, **tigramite_kw)
             _audited = tig_res
+            # the wrapper records the copy of the test tigramite ran, and who
+            # implemented it ("user" for a class registered over a built-in)
+            ran_ci = tig_res.info.get("ci_test") or {}
+            ran_execution = ran_ci.get("execution")
+            if ran_ci.get("provider"):
+                summary["ci_test_provider"] = ran_ci["provider"]
+            if ran_ci.get("class"):
+                summary["ci_test_class"] = ran_ci["class"]
         except ImportError as e:
             # gpdc_torch's gpytorch is not in the tigramite extra.
             hint = (
@@ -2129,7 +2265,9 @@ def discover(
                     from .tigramite_result import run_tigramite_algorithm
 
                     _kw = dict(tigramite_kw)
-                    if not tigramite_native_ci:
+                    if tigramite_mi_pooled:
+                        _kw["ci_test"] = _mi_pooled_parcorr(sub.values)
+                    elif not tigramite_native_ci:
                         # Fresh causal-ts test per window (no full-sample state
                         # or caches), at the main run's alpha.
                         _kw["ci_test"] = _make_ci_test(
@@ -2138,6 +2276,7 @@ def discover(
                             device,
                             seed=ctx.obj["seed"],
                             alpha=ci_alpha,
+                            backend=ci_backend,
                         )
                     return run_tigramite_algorithm(
                         algorithm, sub, max_lag, **_kw
@@ -2145,7 +2284,12 @@ def discover(
                 # Fresh CI test per window; mirror the main run's exact config
                 # by closing over this command's parameters.
                 _ci = _make_ci_test(
-                    ci_test, sub.values, device, seed=ctx.obj["seed"], alpha=ci_alpha
+                    ci_test,
+                    sub.values,
+                    device,
+                    seed=ctx.obj["seed"],
+                    alpha=ci_alpha,
+                    backend=ci_backend,
                 )
                 if algorithm in ("cdnots", "cdnots+"):
                     from .cdnots.phase3_utils import run_cdnots, run_cdnots_plus
@@ -2257,6 +2401,35 @@ def discover(
             # An audit failure must not lose the summary of a finished run.
             _log(ctx, f"Warning: could not check the result against --knowledge: {err}")
             summary["knowledge_check"] = {"error": str(err)}
+
+    if grace_built:
+        ci = grace_built[-1]
+    if ci is not None:
+        from .ci_tests import device_record
+
+        # the registry name, backend and device of the test that ran
+        rec = device_record(ci)
+        name = rec.pop("ci_test", None)
+        requested = rec.pop("ci_test_requested", None)
+        if ran_execution is not None:
+            # tigramite deep-copies the test it is given; the copy ran (and,
+            # under device "auto", chose its device), not this template
+            rec.update(
+                {k: ran_execution[k] for k in ("device", "device_probe", "backend")}
+            )
+        if name is not None and not tigramite_mi_pooled:
+            summary["ci_test"] = name
+            if requested is not None:
+                summary["ci_test_requested"] = requested
+        if impute == "mi" and bool(df.isna().any().any()):
+            # The engine pooled per-imputation copies of the test; this one
+            # never ran, so its device says nothing about theirs.
+            rec["device"] = rec["device_probe"] = None
+            rec["note"] = (
+                "impute='mi': the test ran as per-imputation copies, whose "
+                "device is not recorded"
+            )
+        summary["ci_execution"] = rec
 
     _save_json(summary, os.path.join(outdir, "summary.json"))
     _log(ctx, f"Results saved to {outdir}")

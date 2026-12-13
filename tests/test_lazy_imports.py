@@ -13,6 +13,8 @@ Laziness assertions must run in a fresh interpreter -- sibling test modules
 import grace/legacy, which would pollute ``sys.modules`` in-process.
 """
 
+import functools
+import json
 import subprocess
 import sys
 
@@ -39,8 +41,10 @@ LAZY_MODULES = [
     "causalts.tigramite_discovery",
 ]
 LAZY_NAMES = ["SYPI", "run_cdnots_gated", "run_stability_selection", "GraceResult"]
+# GRACE's neural entry points leave ``__all__`` / ``dir()`` without torch and Lightning.
+_NEURAL_EXPORTS = {"run_grace", "run_stability_selection"}
 
-# Public names that ``causalts/__init__`` used to import eagerly.
+# Public names that ``causalts/__init__`` exports lazily.
 LAZY_EXPORT_NAMES = [
     "AncestralKnowledge",
     "CausalKnowledge",
@@ -88,18 +92,29 @@ def _run(code):
     return out.stdout.strip()
 
 
+@functools.lru_cache(maxsize=None)
+def _loaded_after(statement):
+    """The ``sys.modules`` keys after running *statement* in a clean interpreter
+    (one interpreter per statement, shared by its parametrized checks)."""
+    return frozenset(
+        json.loads(
+            _run(f"import json, sys; {statement}; print(json.dumps(list(sys.modules)))")
+        )
+    )
+
+
 @pytest.mark.parametrize("mod", HEAVY + LAZY_MODULES)
 def test_heavy_module_not_imported_eagerly(mod):
     """A plain ``import causalts`` must not drag in the expensive deps."""
-    loaded = _run(f"import sys, causalts; print({mod!r} in sys.modules)")
-    assert loaded == "False", f"{mod} was imported eagerly by `import causalts`"
+    loaded = _loaded_after("import causalts")
+    assert mod not in loaded, f"{mod} was imported eagerly by `import causalts`"
 
 
 @pytest.mark.parametrize("mod", CLI_LAZY_MODULES)
 def test_cli_import_does_not_load_discovery(mod):
     """Building the CLI choice lists must not import an implementation."""
-    loaded = _run(f"import sys, causalts.cli; print({mod!r} in sys.modules)")
-    assert loaded == "False", f"{mod} was imported by `import causalts.cli`"
+    loaded = _loaded_after("import causalts.cli")
+    assert mod not in loaded, f"{mod} was imported by `import causalts.cli`"
 
 
 def test_cli_help_and_version_do_not_load_torch():
@@ -172,7 +187,13 @@ def test_lazy_name_resolves_by_from_import(name):
     assert _run(f"from causalts import {name}; print({name}.__name__)")
 
 
-@pytest.mark.parametrize("name", LAZY_NAMES)
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(n, marks=pytest.mark.grace) if n in _NEURAL_EXPORTS else n
+        for n in LAZY_NAMES
+    ],
+)
 def test_lazy_name_exported_by_star_import(name):
     """Regression: __getattr__ alone does not feed ``from causalts import *``."""
     assert _run(f"exec('from causalts import *'); print({name}.__name__)")
@@ -193,7 +214,8 @@ def test_lazy_name_exported_by_star_import(name):
     ],
 )
 def test_submodule_attribute_access(sub):
-    """Regression: eager imports used to bind these as package attributes."""
+    """These subpackages stay reachable as package attributes without eager
+    imports."""
     assert _run(f"import causalts; print(causalts.{sub}.__name__)") == f"causalts.{sub}"
 
 
@@ -245,15 +267,23 @@ def test_dir_lists_lazy_names():
     import causalts
 
     listed = dir(causalts)
+    neural_ok = causalts._grace_installed()
     for name in LAZY_NAMES + LAZY_EXPORT_NAMES + ["grace"]:
+        if name in _NEURAL_EXPORTS and not neural_ok:
+            assert name not in listed, name
+            continue
         assert name in listed, f"{name} missing from dir(causalts)"
 
 
 def test_all_keeps_the_eager_surface():
-    """``__all__`` used to include two incidentally imported subpackages."""
+    """``__all__`` keeps the public surface without incidentally imported
+    subpackages."""
+    import causalts
+
     out = _run(
         "import causalts; print(len(causalts.__all__), "
         "'ci_tests' in causalts.__all__, 'utils' in causalts.__all__, "
         "'tigramite_discovery' in causalts.__all__)"
     )
-    assert out == "45 True True False"
+    n = 45 if causalts._grace_installed() else 45 - len(_NEURAL_EXPORTS)
+    assert out == f"{n} True True False"

@@ -3078,6 +3078,7 @@ def test_tigramite_result_plot_marks_accepts_array_like_var_names(names_kind):
         ("empty_ndarray", ["X0", "X1"]),
     ],
 )
+@pytest.mark.grace
 def test_stability_selector_plot_stability_path_var_names(names_kind, expected_x):
     import matplotlib.pyplot as plt
     import pandas as pd

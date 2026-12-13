@@ -55,8 +55,8 @@ def temporal_bootstrap(
             # CDNOTS
             import numpy as np
             from causalts import run_cdnots, run_grace
-            from causalts.ci_tests.parcorr import PartialCorr
-            ci = PartialCorr(data=np.zeros((2, 2)))
+            from causalts.ci_tests import ParCorr
+            ci = ParCorr(np.zeros((2, 2)))
             def my_discovery(sub):
                 res = run_cdnots(sub, ci, num_lags=2, include_C=False, alpha=0.05)
                 return res.cg_tig
@@ -123,10 +123,10 @@ def temporal_bootstrap(
     Examples
     --------
     >>> from causalts import run_cdnots, temporal_bootstrap
-    >>> from causalts.ci_tests import PartialCorr
+    >>> from causalts.ci_tests import ParCorr
     >>> import numpy as np
     >>>
-    >>> ci = PartialCorr(data=np.zeros((2, 2)))
+    >>> ci = ParCorr(np.zeros((2, 2)))
     >>> def my_discovery(sub):
     ...     res = run_cdnots(sub, ci, num_lags=2, include_C=False, alpha=0.05)
     ...     return res.cg_tig

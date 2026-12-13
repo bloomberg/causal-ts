@@ -18,7 +18,7 @@ causal-learn's ``CIT_Base.__call__`` contract returns a single p-value,
 while causal-ts CI tests return ``(p_value, statistic)``; the adapter below
 unwraps that tuple.
 
-``CMIknnMixedGPU`` and ``StratifiedCIT`` are deliberately excluded: both
+``CMIknnMixed`` and ``StratifiedCIT`` are deliberately excluded: both
 have required constructor arguments (``discrete_cols``, and for
 ``StratifiedCIT`` also a pre-built ``inner_cit``) with no defaults, so they
 cannot be selected by bare name the way the tests below are — a caller would
@@ -27,26 +27,24 @@ point there is no benefit over instantiating them directly. ``StratifiedCIT``
 is also documented as an internal wrapper not meant for factory selection.
 """
 
-from .cmiknn_gpu import CMIknnGPU
-from .dfcit_gpu import DFCITGPU
-from .gcmi_gpu import GCMIGPU
-from .kci_gpu import KCIGPU
-from .linsig_gpu import LinSigCIGPU
-from .parcorr_gpu import ParCorrGPU
-from .pyRcot_gpu import RCOTGPU
-from .sigkci_gpu import SigKCIGPU
-from .splitkci_gpu import SplitKCIGPU
+from .cmiknn import CMIknn
+from .dfcit import DFCIT
+from .gcmi import GCMI
+from .kci import KCI
+from .linsig import LinSig
+from .parcorr import ParCorr
+from .rcot import RCoT
+from .splitkci import SplitKCI
 
 _REGISTRY = {
-    "parcorr_gpu": ParCorrGPU,
-    "kci_gpu": KCIGPU,
-    "splitkci_gpu": SplitKCIGPU,
-    "dfcit_gpu": DFCITGPU,
-    "rcot_gpu": RCOTGPU,
-    "cmiknn_gpu": CMIknnGPU,
-    "gcmi_gpu": GCMIGPU,
-    "linsig_gpu": LinSigCIGPU,
-    "sigkci_gpu": SigKCIGPU,  # deprecated alias for linsig_gpu
+    "parcorr_gpu": ParCorr,
+    "kci_gpu": KCI,
+    "splitkci_gpu": SplitKCI,
+    "dfcit_gpu": DFCIT,
+    "rcot_gpu": RCoT,
+    "cmiknn_gpu": CMIknn,
+    "gcmi_gpu": GCMI,
+    "linsig_gpu": LinSig,
 }
 
 

@@ -69,7 +69,7 @@ from sklearn.cluster import KMeans
 from sklearn.linear_model import LassoLarsIC
 
 from ..cdnots.phase3_utils import run_cdnots, run_cdnots_plus
-from ..ci_tests.parcorr_gpu import ParCorrGPU
+from ..ci_tests.parcorr import ParCorr
 from ..utils.tetrad import apply_tetrad_lag0_filter
 from .result import LucidResult
 
@@ -941,7 +941,7 @@ def orient_lag0_pair(xa, xb, ua, ub, rule=None):
 
     (1) A 20-seed ablation (`run_orient_lag0only.py`) reported llcca beating "leadlag" by
     +0.032 on the lag-0 slice, and the default was switched on it. That ablation called
-    `routed_deconfound_lucid(df, ml, ci=ParCorrGPU(...))` with NO `base_discovery`, building
+    `routed_deconfound_lucid(df, ml, ci=ParCorr(...))` with NO `base_discovery`, building
     its own skeleton instead of the shipped `base_discovery=_reuse_base("naive_cdnots",
     cdnots@alpha=0.05)`. A different skeleton yields a different lag-0 candidate set, and the
     rules ranked differently on it. Fix: any orientation comparison MUST run the shipped
@@ -1390,7 +1390,7 @@ def routed_deconfound(
     ----------
     df_obs : DataFrame (T, d) of observed variables only.
     max_lag : int.
-    ci : optional CI test; defaults to ParCorrGPU(df_obs.values).
+    ci : optional CI test; defaults to ParCorr(df_obs.values).
     router : "auto" (default; MP-null sparse boundary + robust sub-regime split),
         "spectral" (fixed calibrated thresholds), or "mp" (factor count; ablation).
     thresholds : optional (tau, tau2); with router="auto" only tau2 is used (expert).
@@ -1472,7 +1472,7 @@ def routed_deconfound(
             )
     user_ci = ci is not None
     if ci is None:
-        ci = ParCorrGPU(X)
+        ci = ParCorr(X)
     regime, info = _route(
         X,
         router=router,
@@ -1733,7 +1733,7 @@ def run_lucid(df_obs, max_lag, ci=None, discovery=None, **kwargs):
         Maximum lag to consider.
     ci : ~causalts.ci_tests.cit_test.CIT_Base, optional
         Conditional-independence test for the base skeleton search. Defaults to
-        :class:`ParCorrGPU` on ``df_obs``.
+        :class:`ParCorr` on ``df_obs``.
     discovery : CausalResult | ndarray | callable, optional
         Skip LUCID's own skeleton search and reuse an existing discovery. Because both
         branches run the *same* base engine, reuse is exact -- the routing decision does

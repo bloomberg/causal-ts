@@ -27,7 +27,7 @@ from causalts.cdnots.meek import meek
 from causalts.cdnots.phase3_utils import run_cdnots, run_cdnots_plus
 from causalts.cdnots.skeleton_discovery import c_lag_cnst, initialize_graph
 from causalts.cdnots.uc_sepset import uc_sepset
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 from causalts.ci_tests.stratified_cit import StratifiedCIT
 
 
@@ -146,7 +146,7 @@ def test_cdnots_plus_orients_contemporaneous_edge_between_ar_series():
     df = pd.DataFrame(x, columns=["X0", "X1"])
     res = run_cdnots_plus(
         df,
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         num_lags=2,
         include_C=False,
         alpha=0.01,
@@ -238,7 +238,7 @@ class _Recording(StratifiedCIT):
         super().__init__(
             data=np.zeros((2, 2)),
             discrete_cols=[],
-            inner_cit=ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+            inner_cit=ParCorr(np.zeros((2, 2)), device="cpu"),
         )
         self.seen = []
 
@@ -504,7 +504,7 @@ def test_sepset_search_falls_back_to_full_search_without_a_sepset():
 def test_run_cdnots_collider_search_sepset_runs_and_differs_only_in_lag0():
     full = run_cdnots(
         _ar_pair(),
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         num_lags=1,
         include_C=False,
         alpha=0.01,
@@ -513,7 +513,7 @@ def test_run_cdnots_collider_search_sepset_runs_and_differs_only_in_lag0():
     )
     cheap = run_cdnots(
         _ar_pair(),
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         num_lags=1,
         include_C=False,
         alpha=0.01,
@@ -543,7 +543,9 @@ def test_phase_three_does_not_orient_a_conflict_edge(monkeypatch):
     cg = _graph([(0, 1), (2, 0), (2, 1)], n_nodes=3, num_lags=0)
     for c_end in (0, 1):
         cg.G.graph[2, c_end], cg.G.graph[c_end, 2] = -1, 1
-    monkeypatch.setattr(P, "infer_nonsta_dir", lambda cau, eff, c, w: float(eff.name))
+    monkeypatch.setattr(
+        P, "infer_nonsta_dir", lambda cau, eff, c, w, **kw: float(eff.name)
+    )
     data = np.random.default_rng(0).standard_normal((50, 3))
     oriented = P.phase_three(cg, data, num_lags=0, include_C=True, num_c_cols=1)
     assert not _undirected(oriented, 0, 1)  # control: the C step does orient it
@@ -576,7 +578,7 @@ def test_run_cdnots_passes_its_skeleton_budget_to_the_vote(monkeypatch):
     monkeypatch.setattr(P, "uc_sepset", spy)
     run_cdnots(
         _ar_pair(T=300),
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         num_lags=1,
         include_C=False,
         discrete_cols=[],

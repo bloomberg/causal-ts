@@ -16,6 +16,8 @@ uv pip install causalts
 
 :::{tab-item} With extras
 ```bash
+pip install "causalts[torch]"      # PyTorch: CI tests on GPU (CUDA / Apple MPS)
+pip install "causalts[grace]"      # GRACE's neural gates (PyTorch + Lightning)
 pip install "causalts[dowhy]"      # effect estimation (DoWhy)
 pip install "causalts[tigramite]"  # PCMCI / PCMCI+ / LPCMCI wrappers
 pip install "causalts[parquet]"    # read Parquet files
@@ -26,15 +28,16 @@ pip install "causalts[parquet]"    # read Parquet files
 ```bash
 git clone https://github.com/bloomberg/causal-ts.git
 cd causal-ts
-pip install -e ".[dev,dowhy,tigramite]"
+pip install -e ".[dev,grace,dowhy,tigramite]"
 ```
 :::
 
 ::::
 
 :::{note}
-PyTorch is installed automatically. **CUDA** and **Apple MPS** are auto-detected at runtime — CPU is the fallback.
-The `dowhy` extra needs Python 3.13 or older until DoWhy supports 3.14; on newer Python leave it out (e.g. `.[dev,tigramite]`).
+PyTorch is optional. Without it everything runs except GRACE's neural gates, with the CI tests on NumPy (CPU).
+With the `torch` (or `grace`) extra the CI tests can also run on **CUDA** or **Apple MPS** through PyTorch (see [device selection](../ci_tests.md#device-selection)); on the CPU they use NumPy unless asked for `backend="torch"`.
+The `dowhy` extra needs Python 3.13 or older until DoWhy supports 3.14; on newer Python leave it out (e.g. `.[dev,grace,tigramite]`).
 The [stable](https://causal-ts.readthedocs.io/en/stable/) docs match the latest PyPI release; the
 [latest](https://causal-ts.readthedocs.io/en/latest/) docs follow the `main` branch and can describe features not yet released.
 :::
@@ -61,9 +64,9 @@ df, ground_truth = data["df"], data["ground_truth"]
 :shadow: sm
 
 ```python
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
-ci_test = ParCorrGPU(df.values, device="cpu")
+ci_test = ParCorr(df.values, device="cpu")
 ```
 :::
 
@@ -127,10 +130,10 @@ The same report is available from the terminal with `causal-ts inspect data.csv`
 
 | Data | CI test | Refinement |
 |---|---|---|
-| Discrete or mixed discrete-continuous columns | `cmiknn-mixed-gpu` | REAP |
+| Discrete or mixed discrete-continuous columns | `cmiknn-mixed` | REAP |
 | Some lagged variable changes another's noise scale only (`facts["variance_dependence"]`) | `rcot` (full conditional independence) | GRACE (keeps variance-only parents) |
 | Nonlinear mean effects | `raft` (fast, conditional mean only) | REAP |
-| Approximately linear | `parcorr-gpu` | REAP |
+| Approximately linear | `parcorr` | REAP |
 
 Both refinements refine **lagged** edges: REAP re-adds lag-0 edges with `contemporaneous=True` (in
 `rec["refine_params"]`); with GRACE, keep the CDNOTS graph's lag-0 edges. Discovery itself is CDNOTS at any dimension: its cost in the number of variables is set by the CI test,
@@ -148,7 +151,7 @@ causal-ts -o out generate --dataset ex1 -T 500
 causal-ts inspect out/generate_*/data.csv
 
 # Run discovery -> out/discover_cdnots_<timestamp>/estimated_graph.npy
-causal-ts -o out discover out/generate_*/data.csv --algorithm cdnots --ci-test parcorr-gpu --max-lag 3
+causal-ts -o out discover out/generate_*/data.csv --algorithm cdnots --ci-test parcorr --max-lag 3
 
 # Evaluate against the ground truth
 causal-ts -o out evaluate out/generate_*/ground_truth.npy out/discover_cdnots_*/estimated_graph.npy

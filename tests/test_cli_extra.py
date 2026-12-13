@@ -989,9 +989,19 @@ def test_align_graphs_cuts_extra_variables_and_pads_lags():
 
 
 def test_make_ci_test_drops_an_unsupported_seed_with_a_warning():
-    with warnings.catch_warnings(record=True) as w:
-        warnings.simplefilter("always")
-        test = cli._make_ci_test("parcorr", np.zeros((2, 2)), "cpu", seed=3)
+    from causalts.ci_tests import _REGISTRY, register_ci_test
+
+    class NoSeed:  # a custom test whose constructor takes no seed
+        def __init__(self, data):
+            self.data = data
+
+    register_ci_test("_no_seed_test")(NoSeed)
+    try:
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            test = cli._make_ci_test("_no_seed_test", np.zeros((2, 2)), "cpu", seed=3)
+    finally:
+        _REGISTRY.pop("_no_seed_test", None)
     assert test is not None
     assert any("does not take a seed" in str(x.message) for x in w)
     # A test that accepts the seed is built silently.

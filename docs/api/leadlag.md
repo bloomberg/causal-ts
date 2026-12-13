@@ -16,10 +16,10 @@ versions.
 
 ```python
 from causalts import run_cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.experimental.leadlag import lead_lag_profile
 
-res = run_cedar(df, ParCorrGPU(df.values), max_lag=8)
+res = run_cedar(df, ParCorr(df.values), max_lag=8)
 prof = res.lead_lag_profile()          # same as lead_lag_profile(res, df)
 prof.table                             # one row per linked cause-effect pair
 prof.plot_surface("A", "B")            # lag-score surface with the lag path

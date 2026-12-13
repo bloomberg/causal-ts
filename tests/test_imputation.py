@@ -296,7 +296,7 @@ def test_markov_blanket_maps_lag_slots_to_lag_list():
 
 
 def test_iterative_causal_impute_stepped_lag_list():
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
     rng = np.random.default_rng(7)
     x = rng.normal(size=300)
@@ -306,7 +306,7 @@ def test_iterative_causal_impute_stepped_lag_list():
     missing = np.arange(20, 280, 9)
     df.loc[missing, "Y"] = np.nan
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     out = iterative_causal_impute(
         df, ci, lag_list=[2], include_C=False, n_iter=1, var_em_kwargs={"max_iter": 10}
     )
@@ -317,7 +317,7 @@ def test_iterative_causal_impute_stepped_lag_list():
 def test_iterative_causal_impute_uses_lagged_regressors():
     # Y(t) = 2 X(t-1): regressing Y on X(t) instead of X(t-1) wrecked the
     # VAR warm start (RMSE 0.0103 -> 2.37 on this seed).
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
     rng = np.random.default_rng(2026)
     x = rng.normal(size=200)
@@ -327,7 +327,7 @@ def test_iterative_causal_impute_uses_lagged_regressors():
     missing = np.arange(20, 180, 8)
     df.loc[missing, "Y"] = np.nan
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     out = iterative_causal_impute(
         df,
         ci,
@@ -343,7 +343,7 @@ def test_iterative_causal_impute_uses_lagged_regressors():
 
 def test_cdnots_discovery_impute_var_em():
     from causalts.cdnots.phase3_utils import run_cdnots
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
     rng = np.random.default_rng(0)
     T, K = 80, 3
@@ -354,7 +354,7 @@ def test_cdnots_discovery_impute_var_em():
     arr_masked[mask] = np.nan
     df_masked = pd.DataFrame(arr_masked, columns=df.columns)
 
-    ci = ParCorrGPU(data=np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(data=np.zeros((2, 2)), device="cpu")
     res = run_cdnots(
         df=df_masked,
         indep_test=ci,
@@ -371,11 +371,11 @@ def test_cdnots_discovery_impute_var_em():
 
 def test_cdnots_discovery_warns_no_nans():
     from causalts.cdnots.phase3_utils import run_cdnots
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
     rng = np.random.default_rng(1)
     df = pd.DataFrame(rng.standard_normal((60, 3)), columns=["A", "B", "C"])
-    ci = ParCorrGPU(data=np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(data=np.zeros((2, 2)), device="cpu")
 
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")

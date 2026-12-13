@@ -17,7 +17,7 @@ from causalts.cdnots.skeleton_discovery import (
     initialize_graph,
     mci_skeleton,
 )
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 
 
 def test_deep_lags():
@@ -89,7 +89,7 @@ def test_collider_step_reads_a_deep_lag():
     assert zs and all(9 in Z for Z in zs)
 
 
-class _Checked(ParCorrGPU):
+class _Checked(ParCorr):
     """ParCorr that checks every column it reads is ``df[var]`` at the lag
     its registered lag structure claims, on the window's rows."""
 

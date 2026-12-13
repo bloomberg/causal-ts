@@ -278,7 +278,7 @@ def _check_outcome(report):
     "make, expected",
     [
         (_variance_parent_frame, (True, None, "rcot", "grace")),
-        (_latent_factor_frame, (False, True, "parcorr-gpu", "reap")),
+        (_latent_factor_frame, (False, True, "parcorr", "reap")),
     ],
     ids=["variance_parent", "latent_factor"],
 )

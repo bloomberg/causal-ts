@@ -6,10 +6,11 @@
 import numpy as np
 import pandas as pd
 import pytest
-import torch
 
-from causalts.ci_tests.linsig_gpu import (
-    LinSigCIGPU,
+torch = pytest.importorskip("torch")
+
+from causalts.ci_tests.linsig import (
+    LinSig,
     _cond_pval,
     _kci_residual_maker,
     _linear_sig_gram_batch,
@@ -25,7 +26,7 @@ def test_unconditional_independent():
     x = rng.standard_normal(n).astype(np.float32)
     y = rng.standard_normal(n).astype(np.float32)
     data = np.column_stack([x, y])
-    ci = LinSigCIGPU(data, device=DEVICE, approx="gamma", time_delay_dim=2)
+    ci = LinSig(data, device=DEVICE, approx="gamma", time_delay_dim=2)
     p, stat = ci(0, 1)
     assert isinstance(p, float)
     assert isinstance(stat, float)
@@ -34,21 +35,21 @@ def test_unconditional_independent():
 
 def test_conditional_independent(independent_data):
     data = independent_data(n=60)
-    ci = LinSigCIGPU(data, device=DEVICE, approx="gamma", time_delay_dim=2)
+    ci = LinSig(data, device=DEVICE, approx="gamma", time_delay_dim=2)
     p, stat = ci(0, 1, [2])
     assert 0 <= p <= 1
 
 
 def test_conditional_dependent(dependent_data):
     data = dependent_data(n=60)
-    ci = LinSigCIGPU(data, device=DEVICE, approx="gamma", time_delay_dim=2)
+    ci = LinSig(data, device=DEVICE, approx="gamma", time_delay_dim=2)
     p, stat = ci(0, 1, [2])
     assert 0 <= p <= 1
 
 
 def test_cache(independent_data):
     data = independent_data(n=50)
-    ci = LinSigCIGPU(data, device=DEVICE, time_delay_dim=2)
+    ci = LinSig(data, device=DEVICE, time_delay_dim=2)
     p1, s1 = ci(0, 1, [2])
     n_after = ci.n_actual_tests
     p2, s2 = ci(0, 1, [2])
@@ -72,7 +73,7 @@ def test_selfloop_not_fabricated():
             r = np.random.default_rng(seed)
             s = r.standard_normal(T + gap + 4)
             data = np.column_stack([s[gap:][:T], s[:-gap][:T]]).astype(float)
-            ci = LinSigCIGPU(data, device=DEVICE, time_delay_dim=3)
+            ci = LinSig(data, device=DEVICE, time_delay_dim=3)
             ci.set_lag_structure(n_vars=1, lags=[0, gap])
             p, _ = ci(0, 1, [])
             n_reject += int(p < 0.05)
@@ -88,7 +89,7 @@ def test_selfloop_true_ar_detected():
         r = np.random.default_rng(seed)
         x = np.cumsum(r.standard_normal(T + 1))
         data = np.column_stack([x[1:][:T], x[:-1][:T]]).astype(float)
-        ci = LinSigCIGPU(data, device=DEVICE, time_delay_dim=3)
+        ci = LinSig(data, device=DEVICE, time_delay_dim=3)
         ci.set_lag_structure(n_vars=1, lags=[0, 1])
         p, _ = ci(0, 1, [])
         n_reject += int(p < 0.05)
@@ -170,7 +171,7 @@ def test_conditioning_on_a_trend_changes_nothing():
     trend = np.linspace(0.0, 1.0, T)
     data = np.column_stack([x, y, z, trend])
     for path in (True, False):
-        ci = LinSigCIGPU(data, device=DEVICE, time_delay_dim=3 if path else 1)
+        ci = LinSig(data, device=DEVICE, time_delay_dim=3 if path else 1)
         if path:
             ci.set_lag_structure(4, [0])
         p_plain, _ = ci(0, 1, [])
@@ -219,8 +220,8 @@ def test_residual_maker_is_scale_invariant():
 
 def test_ridge_is_part_of_the_cache_key():
     data = np.random.default_rng(0).standard_normal((50, 3))
-    a = LinSigCIGPU(data, device=DEVICE)
-    b = LinSigCIGPU(data, device=DEVICE, ridge=1e-2)
+    a = LinSig(data, device=DEVICE)
+    b = LinSig(data, device=DEVICE, ridge=1e-2)
     assert a.param_hash != b.param_hash
 
 
@@ -237,17 +238,19 @@ def test_cdnots_with_time_index_node_recovers_a_chain():
         z[t] = 0.6 * x[t - 1] + 0.3 * rng.standard_normal()
         y[t] = np.tanh(z[t - 1]) + 0.3 * rng.standard_normal()
     df = pd.DataFrame({"x": x, "z": z, "y": y})
-    ci = LinSigCIGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = LinSig(np.zeros((2, 2)), device=DEVICE)
     g = run_cdnots(df=df, indep_test=ci, num_lags=2, alpha=0.05).cg_tig
     edges = {(int(i), int(j), int(lag)) for i, j, lag in zip(*np.nonzero(g))}
     assert edges == {(0, 1, 1), (1, 2, 1)}
 
 
-def test_invalid_ridge_is_rejected():
+def test_removed_thresh_rel_and_invalid_ridge_are_rejected():
     data = np.random.default_rng(0).standard_normal((40, 3))
+    with pytest.raises(TypeError, match="ridge"):
+        LinSig(data, device=DEVICE, thresh_rel=1e-5)
     for bad in (0.0, -1e-3, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="ridge"):
-            LinSigCIGPU(data, device=DEVICE, ridge=bad)
+            LinSig(data, device=DEVICE, ridge=bad)
         with pytest.raises(ValueError, match="ridge"):
             _kci_residual_maker(torch.eye(5), ridge=bad)
 
@@ -269,11 +272,11 @@ def test_trend_fallback_after_new_data():
     x, y = rng.standard_normal(T), rng.standard_normal(T)
     trend = np.column_stack([x, y, np.linspace(0, 1, T)])
     noise = np.column_stack([x, y, rng.standard_normal(T)])
-    ci = LinSigCIGPU(trend, device=DEVICE)
+    ci = LinSig(trend, device=DEVICE)
     ci.set_lag_structure(3, [0])
     assert ci(0, 1, [2])[0] == ci(0, 1, [])[0]
     ci.data = noise
-    fresh = LinSigCIGPU(noise, device=DEVICE)
+    fresh = LinSig(noise, device=DEVICE)
     fresh.set_lag_structure(3, [0])
     assert ci(0, 1, [2])[0] == fresh(0, 1, [2])[0]
     assert fresh(0, 1, [2])[0] != fresh(0, 1, [])[0]
@@ -287,9 +290,9 @@ def test_trend_fallback_with_missing_values_uses_the_kernels_rows():
     y = 0.3 * x + rng.standard_normal(T)
     trend = np.linspace(0, 1, T)
     trend[40:] = np.nan  # complete rows 0..39: still a trend -> unconditional there
-    ci = LinSigCIGPU(np.column_stack([x, y, trend]), device=DEVICE)
+    ci = LinSig(np.column_stack([x, y, trend]), device=DEVICE)
     ci.set_lag_structure(3, [0])
-    head = LinSigCIGPU(np.column_stack([x, y, trend])[:40], device=DEVICE)
+    head = LinSig(np.column_stack([x, y, trend])[:40], device=DEVICE)
     head.set_lag_structure(3, [0])
     assert ci(0, 1, [2])[0] == head(0, 1, [])[0]
 
@@ -304,7 +307,7 @@ def test_trend_is_kept_when_missing_x_rows_break_its_spacing():
     x = t + 0.02 * rng.standard_normal(T)
     y = t + 0.02 * rng.standard_normal(T)
     x[rng.choice(T, 60, replace=False)] = np.nan
-    ci = LinSigCIGPU(np.column_stack([x, y, t]), device=DEVICE)
+    ci = LinSig(np.column_stack([x, y, t]), device=DEVICE)
     ci.set_lag_structure(3, [0])
     assert ci(0, 1, [2])[0] != ci(0, 1, [])[0]
 
@@ -316,13 +319,13 @@ def test_trend_fallback_does_not_depend_on_bandwidth(sigma):
     x = rng.standard_normal(T)
     y = 0.3 * x + rng.standard_normal(T)
     data = np.column_stack([x, y, np.linspace(-1, 1, T)])
-    ci = LinSigCIGPU(data, device=DEVICE, sigma=sigma)
+    ci = LinSig(data, device=DEVICE, sigma=sigma)
     ci.set_lag_structure(3, [0])
     assert ci(0, 1, [2])[0] == ci(0, 1, [])[0]
 
 
 def test_affine_in_time():
-    from causalts.ci_tests.linsig_gpu import _affine_in_time
+    from causalts.ci_tests.linsig import _affine_in_time
 
     t = np.arange(300, dtype=float)
     assert _affine_in_time(3.0 - 0.2 * t)
@@ -342,108 +345,206 @@ def test_smooth_trend_in_z_is_conditioned_on():
     z = t + 0.1 * t**2  # top eigenvalue ~1.4e-4, between sqrt(T) and T floors
     x = z + 0.001 * rng.standard_normal(T)
     y = z + 0.001 * rng.standard_normal(T)
-    ci = LinSigCIGPU(np.column_stack([x, y, z]), device=DEVICE)
+    ci = LinSig(np.column_stack([x, y, z]), device=DEVICE, backend="torch")
     ci.set_lag_structure(3, [0])
     assert ci(0, 1, [])[0] < 0.01
     assert ci(0, 1, [2])[0] > 0.05
     # The p-value alone would also pass with no residualization (p=1), so check
     # the residual-maker the test builds for this Z directly.
-    from causalts.ci_tests.kci_gpu import normalize_gpu
-    from causalts.ci_tests.linsig_gpu import _compute_linear_gram, _median_bandwidth
+    from causalts.ci_tests.kci import normalize_gpu
+    from causalts.ci_tests.linsig import _compute_linear_gram, _median_bandwidth
 
     paths = ci._build_row_paths(normalize_gpu(ci.data_torch), [2])
     Gz = _compute_linear_gram(paths, _median_bandwidth(paths))
     assert not torch.allclose(_kci_residual_maker(Gz), torch.eye(Gz.shape[0]))
 
 
-def test_sigkci_is_a_deprecated_alias_for_linsig():
-    from causalts.ci_tests import create_ci_test
-    from causalts.ci_tests.sigkci_gpu import SigKCIGPU
-
-    data = np.random.default_rng(0).standard_normal((60, 3))
-    with pytest.warns(DeprecationWarning, match="linsig"):
-        old = create_ci_test("sigkci", data, device="cpu", lamda=0.001)
-    assert isinstance(old, SigKCIGPU) and isinstance(old, LinSigCIGPU)
-    new = LinSigCIGPU(data, device="cpu")
-    assert old(0, 1, [2]) == new(0, 1, [2])
+# ---- NumPy fast path (T >= _FAST_MIN_N) ---------------------------------------
 
 
-def test_sigkci_pickled_by_0_27_0_still_works():
-    """A 0.27.0 SigKCIGPU pickle has ``lamda`` and no ``ridge``; after the upgrade
-    it must unpickle into a working test that matches a fresh LinSigCIGPU and
-    does not serve p-values cached by the old conditioning."""
-    import pickle
-    import warnings
+def _main_operations(monkeypatch):
+    """Run main's NumPy operations: every size limit of the fast path off."""
+    from causalts.ci_tests import kci, linsig
 
-    from causalts.ci_tests.sigkci_gpu import SigKCIGPU
-
-    data = np.random.default_rng(0).standard_normal((80, 3))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        old = SigKCIGPU(data, device="cpu")
-    state = old.__dict__
-    del state["ridge"]
-    state["lamda"] = 0.001
-    state["method"] = "sigkci"
-    state["param_hash"] = state["param_hash"].rsplit("-rr", 1)[0]
-    stale_key = f"sigkci-{old._get_array_hash(0, 1, [2])}", state["param_hash"]
-    state["pvalue_cache"] = {stale_key: (0.123, 9.0)}
-
-    loaded = pickle.loads(pickle.dumps(old))
-    fresh = LinSigCIGPU(data, device="cpu")
-    assert loaded.ridge == fresh.ridge and not hasattr(loaded, "lamda")
-    assert loaded.param_hash == fresh.param_hash
-    assert loaded(0, 2, [1]) == fresh(0, 2, [1])
-    assert loaded(0, 1, [2])[0] != 0.123
-
-    state["lamda"] = 0.25  # a tuned 0.27.0 object: migrating it must say so
-    with pytest.warns(UserWarning, match="lamda=0.25 is ignored"):
-        pickle.loads(pickle.dumps(old))
+    monkeypatch.setattr(linsig, "_FAST_MIN_N", 10**9)
+    monkeypatch.setattr(kci, "_NUMBA_MIN_N", 10**9)
+    monkeypatch.setattr(kci, "_PARTIAL_MIN_N", 10**9)
 
 
-def test_sigkci_functions_and_lamda_still_work():
-    import warnings
-
-    from causalts.ci_tests.linsig_gpu import linsig_cind, linsig_uind
-    from causalts.ci_tests.sigkci_gpu import SigKCIGPU, sigkci_cind, sigkci_uind
-
-    rng = np.random.default_rng(0)
-    x, y, z = (torch.tensor(rng.standard_normal((60, 1))) for _ in range(3))
-    with pytest.warns(DeprecationWarning):
-        assert sigkci_uind(x, y) == linsig_uind(x, y)
-    with pytest.warns(DeprecationWarning):
-        assert sigkci_cind(x, y, z) == linsig_cind(x, y, z)
-    with pytest.warns(UserWarning, match="lamda=1e-06 is ignored"):
-        sigkci_cind(x, y, z, lamda=1e-6)
-    data = rng.standard_normal((60, 3))
-    with pytest.warns(UserWarning, match="ignored"):
-        SigKCIGPU(data, device="cpu", lamda=1.0)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", UserWarning)
-        warnings.simplefilter("ignore", DeprecationWarning)
-        SigKCIGPU(data, device="cpu", lamda=0.001)  # the old default: no warning
+def _xyz(T=600, seed=1):
+    rng = np.random.default_rng(seed)
+    z = rng.standard_normal((T, 2)).astype(np.float32)
+    x = (np.tanh(z[:, 0]) + 0.5 * rng.standard_normal(T)).astype(np.float32)
+    y = (0.15 * x + 0.3 * z[:, 1] + rng.standard_normal(T)).astype(np.float32)
+    return x, y, z
 
 
-def test_sigkci_positional_arguments_keep_their_0_27_0_meaning():
-    from causalts.ci_tests.sigkci_gpu import SigKCIGPU
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("d", [1, 3, 40])
+@pytest.mark.parametrize("dyadic_order", [0, 1])
+def test_fused_gram_matches_numpy(d, dyadic_order, dtype, monkeypatch):
+    # The PDE sweep in numba (main's float32 operations, in order) on main's
+    # BLAS inner products (one channel: a single product, formed in the same
+    # pass): the Gram is bit-identical for any channel count.
+    from causalts.ci_tests import linsig
+    from causalts.ci_tests.linsig import _embed_as_paths, _median_bandwidth
 
-    data = np.random.default_rng(0).standard_normal((60, 3))
-    # 0.27.0 order: data, device, sigma, dyadic_order, path_transform,
-    # time_delay_dim, approx, nperms, lamda, normalize, seed
-    with pytest.warns(UserWarning, match="lamda=1.0 is ignored"):
-        old = SigKCIGPU(
-            data, "cpu", 2.0, 0, "time_delay", 2, "gamma", 50, 1.0, False, 7
-        )
-    assert old.ridge == 1e-3 and old.sigma == 2.0 and old.time_delay_dim == 2
-    assert old.approx == "gamma" and old.nperms == 50 and old.normalize is False
-    new = LinSigCIGPU(
-        data,
-        device="cpu",
-        sigma=2.0,
-        time_delay_dim=2,
-        approx="gamma",
-        nperms=50,
-        normalize=False,
-        seed=7,
+    x = np.random.default_rng(d).standard_normal((350, d)).astype(dtype)
+    paths = _embed_as_paths(x, list(range(d)), time_delay_dim=3)
+    sigma = _median_bandwidth(paths)
+    calls = []
+    for name in ("_SIG_GRAM_1D", "_SIG_PDE", "_SIG_PDE_COLS"):
+        real = getattr(linsig, name)
+
+        def spy(*a, real=real):
+            calls.append(1)
+            return real(*a)
+
+        monkeypatch.setattr(linsig, name, spy)
+    fused = _linear_sig_gram_vectorized(paths, sigma, dyadic_order)
+    assert len(calls) == 1  # a kernel ran
+    _main_operations(monkeypatch)
+    ref = _linear_sig_gram_vectorized(paths, sigma, dyadic_order)
+    assert len(calls) == 1  # and main's code did not use one
+    assert fused.dtype == ref.dtype == np.float32
+    assert np.array_equal(fused, ref)
+    if d > 1:  # both sweep orders, on either layout, give the same bits
+        inc = paths[:, 1:] - paths[:, :-1]
+        for _ in range(dyadic_order):
+            inc = np.repeat(inc, 2, axis=1) / 2.0
+        inner = np.einsum("aid,bjd->abij", inc, inc, optimize=True) / sigma**2
+        for arr in (inner, np.ascontiguousarray(inner)):
+            for kern in (linsig._SIG_PDE, linsig._SIG_PDE_COLS):
+                out = np.empty_like(ref)
+                assert kern(arr, out) and np.array_equal(out, ref)
+
+
+def test_residualizer_matches_residual_maker(monkeypatch):
+    # P1 K P1^T with P1 = I - U U^T in low-rank form (and dense, above
+    # _LOWRANK_MAX_FRAC) equals main's projector to float rounding; a Z the
+    # kernel cannot see (a linear trend) leaves K unchanged, as P1 = I does.
+    from causalts.ci_tests import linsig
+    from causalts.ci_tests.kci import apply_H
+    from causalts.ci_tests.linsig import (
+        _compute_linear_gram,
+        _embed_as_paths,
+        _median_bandwidth,
+        _residualizer,
     )
-    assert old(0, 1, [2]) == new(0, 1, [2])
+
+    x, y, z = _xyz()
+    pz = _embed_as_paths(z, [0, 1])
+    Gz = _compute_linear_gram(pz, _median_bandwidth(pz))
+    py = _embed_as_paths(y[:, None], [0])
+    Ky = apply_H(_compute_linear_gram(py, _median_bandwidth(py)))
+    P1 = _kci_residual_maker(Gz)
+    want = P1 @ Ky @ P1.T
+    scale = np.max(np.abs(Ky))
+    np.testing.assert_allclose(_residualizer(Gz)(Ky), want, rtol=0, atol=1e-5 * scale)
+    monkeypatch.setattr(linsig, "_LOWRANK_MAX_FRAC", 0.0)
+    np.testing.assert_allclose(_residualizer(Gz)(Ky), want, rtol=0, atol=1e-5 * scale)
+    trend = np.arange(600, dtype=np.float32)[:, None] / 600
+    pt = _embed_as_paths(trend, [0])
+    Gt = _compute_linear_gram(pt, _median_bandwidth(pt))
+    assert np.array_equal(_kci_residual_maker(Gt), np.eye(600, dtype=np.float32))
+    assert _residualizer(Gt)(Ky) is Ky
+
+
+@pytest.mark.parametrize("approx", ["gamma", "hbe", "perm"])
+@pytest.mark.parametrize("conditional", [False, True])
+def test_linsig_numpy_fast_path_matches_main(approx, conditional, monkeypatch):
+    # End to end against main's exact operations (all size limits patched off).
+    # The fast run is checked to take the fast path: the residualizer, and only
+    # partial eigensolves on the T x T matrices.
+    from causalts.ci_tests import kci, linsig
+    from causalts.ci_tests.linsig import linsig_cind, linsig_uind
+
+    x, y, z = _xyz()
+    kw = dict(approx=approx, nperms=50, seed=0)
+
+    def call():
+        if conditional:
+            return linsig_cind(x, y, z, **kw)
+        return linsig_uind(x, y, **kw)
+
+    full_sizes, resid = [], []
+    real_full, real_resid = kci._eigh_full_kept, linsig._residualizer
+
+    def full_spy(A, *a):
+        full_sizes.append(A.shape[0])
+        return real_full(A, *a)
+
+    def resid_spy(*a, **k):
+        resid.append(1)
+        return real_resid(*a, **k)
+
+    monkeypatch.setattr(kci, "_eigh_full_kept", full_spy)
+    monkeypatch.setattr(linsig, "_residualizer", resid_spy)
+    p_fast, s_fast = call()
+    assert len(resid) == int(conditional)
+    assert all(n < kci._PARTIAL_MIN_N for n in full_sizes)
+    _main_operations(monkeypatch)
+    p_main, s_main = call()
+    assert len(resid) == int(conditional)  # main's operations: no residualizer
+    assert s_fast == pytest.approx(s_main, rel=1e-5)
+    assert p_fast == pytest.approx(p_main, rel=1e-4, abs=1e-6)
+
+
+@pytest.mark.parametrize("approx", ["gamma", "hbe"])
+def test_linsig_row_paths_fast_path_matches_main(approx, monkeypatch):
+    # The CDNOTS route (set_lag_structure: row paths) through the fast path.
+    x, y, z = _xyz()
+    data = np.column_stack([x, y, z])
+
+    def call():
+        ci = LinSig(data, backend="numpy", device=DEVICE, approx=approx)
+        ci.set_lag_structure(4, [0])
+        return ci(0, 1, [2, 3])
+
+    p_fast, s_fast = call()
+    _main_operations(monkeypatch)
+    p_main, s_main = call()
+    assert s_fast == pytest.approx(s_main, rel=1e-5)
+    assert p_fast == pytest.approx(p_main, rel=1e-4, abs=1e-6)
+
+
+@pytest.mark.filterwarnings("ignore:invalid value:RuntimeWarning")  # main's hbe
+@pytest.mark.parametrize("seed", [70, 72, 74, 77])
+@pytest.mark.parametrize("approx", ["gamma", "hbe"])
+def test_linsig_near_collinear_runs_main_operations(seed, approx, monkeypatch):
+    # X, Y = Z + 1e-3 noise (a review's repro, seed 72): conditioning leaves only
+    # float32 rounding noise, whose p-value any change of arithmetic moves (main's
+    # own torch and NumPy backends disagree there). The guard must run main's
+    # operations and give main's p-value bit for bit.
+    from causalts.ci_tests import linsig
+    from causalts.ci_tests.linsig import linsig_cind
+
+    rng = np.random.default_rng(seed)
+    z = rng.standard_normal(300)
+    x = z + 1e-3 * rng.standard_normal(300)
+    y = z + 1e-3 * rng.standard_normal(300)
+    x, y, z = (a.astype(np.float32) for a in (x, y, z))
+    calls = []
+    real = linsig._kci_residual_maker
+
+    def spy(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(linsig, "_kci_residual_maker", spy)
+    p_fast, s_fast = linsig_cind(x, y, z, time_delay_dim=2, approx=approx)
+    assert calls  # the guard tripped
+    _main_operations(monkeypatch)
+    p_main, s_main = linsig_cind(x, y, z, time_delay_dim=2, approx=approx)
+    assert (p_fast, s_fast) == (p_main, s_main)
+
+
+def test_linsig_guard_not_tripped_on_ordinary_data(monkeypatch):
+    from causalts.ci_tests import linsig
+    from causalts.ci_tests.linsig import linsig_cind
+
+    calls = []
+    monkeypatch.setattr(linsig, "_kci_residual_maker", lambda *a, **k: calls.append(1))
+    x, y, z = _xyz()
+    linsig_cind(x, y, z)
+    assert not calls

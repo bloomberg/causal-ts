@@ -1864,7 +1864,14 @@ def _data_per_point(ax, pos, height, widths, loops):
 
 
 def _auto_node_size(
-    names, fontsize, ax, pos, loops=False, size_range=NODE_SIZE_RANGE, aspect=1.0
+    names,
+    fontsize,
+    ax,
+    pos,
+    loops=False,
+    size_range=NODE_SIZE_RANGE,
+    aspect=1.0,
+    spacing=np.inf,
 ):
     """Node height and per-node widths (data units) that fit the labels.
 
@@ -1874,9 +1881,16 @@ def _auto_node_size(
     plot shows them. The height fits the longest label, clipped to
     *size_range*, so short labels keep 0.2. A label too wide for the
     largest node widens its own node into an ellipse instead of growing
-    every node. Returns ``(height, widths)`` with one width per name.
+    every node. The height grows past the lower end of *size_range* only up
+    to *spacing* (see :func:`_spacing_cap`), and a node widens only into the
+    room beside it (:func:`_side_room`), so close nodes keep that size (0.2,
+    the fixed size up to 0.28.1) instead of covering each other and the
+    links between them; their labels overflow instead. Returns
+    ``(height, widths)`` with one width per name.
     """
     lo, hi = size_range
+    # The wider extent counts: with node_aspect > 1 the width is aspect x height.
+    hi = min(hi, max(lo, spacing / max(aspect, 1.0)))
     label_w, font_pt = _label_widths(names, fontsize)
     if max(label_w, default=0.0) == 0.0:
         return lo, [lo * aspect] * len(label_w)
@@ -1887,8 +1901,11 @@ def _auto_node_size(
     for _ in range(6):  # the node sizes feed back into the limits
         scale = _data_per_point(ax, pos, size, widths, loops)
         size = float(np.clip(need.max() * scale, lo, hi))
-        # At least the requested width (node_aspect); wider only for the label.
-        widths = np.clip(need * scale, size * aspect, max(size * aspect, cap))
+        # At least the requested width (node_aspect); wider only for the
+        # label, and only into its share of the room beside the node.
+        want = np.maximum(need * scale, size * aspect)
+        room = np.minimum(cap, _side_room(pos, size, want, floor=size * aspect))
+        widths = np.clip(want, size * aspect, np.maximum(size * aspect, room))
     return size, [float(w) for w in widths]
 
 
@@ -1897,6 +1914,47 @@ def _layout_unit(pos):
     xy = np.array(list(pos.values()), dtype=float).reshape(-1, 2)
     span = float(np.ptp(xy, axis=0).max()) if len(xy) else 0.0
     return span / 2.0 if span > 0 else 1.0
+
+
+def _spacing_cap(pos, frac=0.5):
+    """Largest node extent that leaves room between the closest two nodes.
+
+    *frac* of the smallest distance from a node to its nearest neighbour
+    in *pos* (coincident nodes ignored), so a link between the closest
+    pair keeps half their distance visible, room for its arrowhead and lag
+    label. ``inf`` with fewer than two distinct positions.
+    """
+    xy = np.unique(np.array(list(pos.values()), dtype=float).reshape(-1, 2), axis=0)
+    if len(xy) < 2:
+        return np.inf
+    d = np.sqrt(((xy[:, None, :] - xy[None, :, :]) ** 2).sum(-1))
+    np.fill_diagonal(d, np.inf)
+    return frac * float(d.min())
+
+
+def _side_room(pos, height, want, floor=0.0):
+    """Widest each node may grow without covering the nodes beside it.
+
+    Two nodes level with each other (a vertical offset below *height*) and
+    ``dx`` apart share ``dx`` in proportion to the widths they *want*; a
+    long label next to a short one gets most of it. A node's limit is
+    ``dx`` minus what its neighbour takes (its share, or *floor*, the
+    narrowest a node gets, if that is more), so two neighbours widened this
+    far keep half their distance visible, as :func:`_spacing_cap` does for
+    the height. The smallest such limit over a node's level neighbours:
+    ``inf`` with none, and for every node when *pos* does not hold exactly
+    the nodes ``0..len(want)-1``.
+    """
+    want = np.asarray(want, dtype=float)
+    n = len(want)
+    if sorted(pos) != list(range(n)):
+        return np.full(n, np.inf)
+    xy = np.array([pos[i] for i in range(n)], dtype=float).reshape(-1, 2)
+    dx = np.abs(xy[:, None, 0] - xy[None, :, 0])
+    dy = np.abs(xy[:, None, 1] - xy[None, :, 1])
+    beside = (dy < height) & (dx > 0)
+    theirs = np.maximum(floor, dx * want[None, :] / (want[:, None] + want[None, :]))
+    return np.where(beside, dx - theirs, np.inf).min(axis=1)
 
 
 def _max_node_width(pos, height):
@@ -1926,7 +1984,8 @@ def _reserve_loop_room(ax, G, pos):
 def _fit_node_labels(ax, G, label_widths, font_pt, cap=np.inf, loops_pos=None):
     """Widen node patches still narrower than their label on the final plot.
 
-    *label_widths* are in points. The equal-aspect limits are settled
+    *label_widths* are in points; *cap* is a width limit in data units, one
+    for all nodes or one per node. The equal-aspect limits are settled
     first; widening a node can grow the limits, so this repeats a few
     times. Only ever widens.
     """
@@ -1950,7 +2009,8 @@ def _fit_node_labels(ax, G, label_widths, font_pt, cap=np.inf, loops_pos=None):
             patch = G.nodes[n].get("patch")
             if patch is None or not label_widths[n]:
                 continue
-            want = min((label_widths[n] + font_pt) / pt_per_data, cap)
+            limit = cap[n] if np.ndim(cap) else cap
+            want = min((label_widths[n] + font_pt) / pt_per_data, limit)
             if patch.width < want * (1 - 1e-3):
                 patch.set_width(want)
                 x, y = patch.center
@@ -2146,8 +2206,14 @@ def plot_graph(
         size: the height grows from 0.2 to at most 0.35 (in computed
         layouts, which span about -1..1; with a *node_pos* in other units
         this range scales with its span), and a label wider than that
-        widens its own node into an ellipse. Short names keep 0.2. Pass
-        ``node_size=0.2`` for the fixed size used up to 0.28.1.
+        widens its own node into an ellipse. Short names keep 0.2. The
+        height grows past 0.2 only up to half the distance between the two
+        closest nodes (divided by *node_aspect* when that is above 1, so the
+        wider extent fits), and a node widens for its label only into its
+        share of the room beside the nodes level with it. In a tight layout
+        the nodes keep 0.2 and the labels overflow, instead of the nodes
+        covering each other and their links. Pass ``node_size=0.2`` for the
+        fixed size used up to 0.28.1.
     node_aspect : float, optional (default: None)
         Ratio between the height and width of the variable nodes.
     curved_radius : float, optional (default: 0.2)
@@ -2711,6 +2777,9 @@ def plot_graph(
             # layout span (computed layouts span about 2), so the nodes keep
             # their proportions to the graph.
             unit = 1.0 if node_pos is None else _layout_unit(pos)
+            aspect = 1.0 if node_aspect is None else node_aspect
+            # Nodes stop growing before they cover a close neighbour.
+            spacing = _spacing_cap(pos)
             node_size, node_widths = _auto_node_size(
                 var_names,
                 node_label_size,
@@ -2718,13 +2787,22 @@ def plot_graph(
                 pos,
                 loops=show_self_loops,
                 size_range=(NODE_SIZE_RANGE[0] * unit, NODE_SIZE_RANGE[1] * unit),
-                aspect=1.0 if node_aspect is None else node_aspect,
+                aspect=aspect,
+                spacing=spacing,
             )
             # Every node, latent ones included, ends at least as wide as
             # its label plus half a character either side.
             fit_labels = (
                 *_label_widths(var_names, node_label_size),
-                _max_node_width(pos, node_size),
+                np.minimum(
+                    _max_node_width(pos, node_size),
+                    np.maximum(
+                        node_size * aspect,
+                        _side_room(
+                            pos, node_size, node_widths, floor=node_size * aspect
+                        ),
+                    ),
+                ),
             )
 
     if cmap_nodes is None:

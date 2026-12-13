@@ -13,20 +13,20 @@ from causalts.cdnots.phase3_utils import run_cdnots
 from causalts.cedar.discovery import run_cedar
 from causalts.ci_tests.cit_test import CIUntestableError
 from causalts.ci_tests.gcm import GCM
-from causalts.ci_tests.kci_gpu import KCIGPU
+from causalts.ci_tests.kci import KCI
 from causalts.ci_tests.mi_pooled import (
     MICopyError,
     MIPooledCIT,
     mi_pooling_family,
     rubin_pool,
 )
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 from causalts.ci_tests.wgcm import WGCM
 from causalts.imputation import mi_impute, var_em_impute
 
 
 def _parcorr():
-    return ParCorrGPU(np.zeros((4, 3)), device="cpu")
+    return ParCorr(np.zeros((4, 3)), device="cpu")
 
 
 def _chain(seed, T=300, b=0.25, rate=0.0):
@@ -112,13 +112,13 @@ def test_identical_copies_reproduce_base_test_exactly():
     X[:, 1] += 0.3 * X[:, 0]
     w = MIPooledCIT(_parcorr(), m=4)
     w.set_mi_data(X, [X.copy() for _ in range(4)])
-    base = ParCorrGPU(X, device="cpu")
+    base = ParCorr(X, device="cpu")
     for q in [(0, 1, []), (0, 1, [2, 3]), (2, 3, [0])]:
         assert w(*q) == base(*q)
     # The wrapper's batch runs the base test's batch path (precision matrix),
     # so compare it with that path: the scalar path is a different float
     # computation and need not agree to the last bit across BLAS builds.
-    batch_base = ParCorrGPU(X, device="cpu")
+    batch_base = ParCorr(X, device="cpu")
     assert w.batch_test([(0, 1, [2])]) == batch_base.batch_test([(0, 1, [2])])
 
 
@@ -139,7 +139,7 @@ def test_wrapper_rejects_misaligned_copies_and_plain_assignment():
 @pytest.mark.parametrize(
     "make",
     [
-        lambda: KCIGPU(np.zeros((10, 3)), device="cpu"),
+        lambda: KCI(np.zeros((10, 3)), device="cpu"),
         lambda: WGCM(np.zeros((10, 3))),
     ],
 )
@@ -214,7 +214,7 @@ def test_pcmci_mi_runs_and_rejects_unsupported():
     np.testing.assert_array_equal(g1, g2)
     assert g1[0, 1, 1] == 1 or g1[1, 2, 1] == 1
     with pytest.raises(NotImplementedError):
-        run_pcmci(df, tau_max=1, ci_test="cmiknn", impute="mi")
+        run_pcmci(df, tau_max=1, ci_test="tigramite:cmiknn", impute="mi")
     with pytest.raises(ValueError, match="impute must be"):
         run_pcmci(df, tau_max=1, impute="causal_iterative")
 
@@ -292,7 +292,7 @@ def test_null_calibration_gaps_in_conditioning_variable():
         rej_mi += w(0, 1, [2])[0] < 0.05
         if r < 50:
             filled = _quiet(var_em_impute, df, p=1).to_numpy()
-            rej_ve += ParCorrGPU(filled, device="cpu")(0, 1, [2])[0] < 0.05
+            rej_ve += ParCorr(filled, device="cpu")(0, 1, [2])[0] < 0.05
     # alpha = 0.05; binomial(200, .05) puts 99% of the mass below 0.095
     assert rej_mi / reps <= 0.095
     # the single fill it replaces is badly anti-conservative here
@@ -546,7 +546,7 @@ def test_fisher_pooling_uses_residual_df():
     w = MIPooledCIT(_parcorr(), m=3)
     w.set_mi_data(obs, copies)
     p, _ = w(0, 1, [2])
-    z = [np.arctanh(ParCorrGPU(c, device="cpu")(0, 1, [2])[1]) for c in copies]
+    z = [np.arctanh(ParCorr(c, device="cpu")(0, 1, [2])[1]) for c in copies]
     _, p_ref, fmi = rubin_pool(z, 1 / (60 - 1 - 3), df_complete=60 - 1 - 2)
     assert p == pytest.approx(p_ref)
     assert w.last_fmi == pytest.approx(fmi)
@@ -606,7 +606,7 @@ def test_too_few_embedded_rows_is_untestable():
     df = _chain(5, T=40, rate=0.3)
     w = _mi_on(df, m=2)  # 40 rows pass the default min_samples=30
     w(0, 1, [2])
-    small = MIPooledCIT(ParCorrGPU(np.zeros((4, 2)), device="cpu", min_samples=50), m=2)
+    small = MIPooledCIT(ParCorr(np.zeros((4, 2)), device="cpu", min_samples=50), m=2)
     frames = mi_impute(df, m=2, seed=0, n_lags=1, n_sweeps=2)
     small.set_mi_data(df.to_numpy(), [f.to_numpy() for f in frames])
     with pytest.raises(CIUntestableError, match="insufficient_samples"):
@@ -635,7 +635,7 @@ def test_invalid_copy_answer_raises_with_context(bad, match):
     with pytest.raises(MICopyError, match=match) as ei:
         w(0, 1, [2])
     msg = str(ei.value)
-    assert "copy 1 of 3" in msg and "ParCorrGPU" in msg and "shape" in msg
+    assert "copy 1 of 3" in msg and "ParCorr" in msg and "shape" in msg
 
 
 def test_pvalue_family_accepts_infinite_statistic_of_a_perfect_fit():
@@ -735,7 +735,7 @@ def test_pcmci_mi_rejects_unsupported_test_on_complete_data():
     from causalts.tigramite_discovery import run_pcmci
 
     with pytest.raises(NotImplementedError):
-        run_pcmci(_chain(2, T=120), tau_max=1, ci_test="cmiknn", impute="mi")
+        run_pcmci(_chain(2, T=120), tau_max=1, ci_test="tigramite:cmiknn", impute="mi")
 
 
 def test_equal_statistics_with_different_moments_are_pooled():
@@ -1189,13 +1189,13 @@ def test_batch_size_limit_reaches_each_copy(monkeypatch):
     w = MIPooledCIT(_parcorr(), m=2)
     w.set_mi_data(X, [X.copy() for _ in range(2)])
     seen = []
-    orig = ParCorrGPU.batch_test
+    orig = ParCorr.batch_test
 
     def spy(self, tests, max_batch_size=2048):
         seen.append(max_batch_size)
         return orig(self, tests, max_batch_size=max_batch_size)
 
-    monkeypatch.setattr(ParCorrGPU, "batch_test", spy)
+    monkeypatch.setattr(ParCorr, "batch_test", spy)
     w.batch_test([(0, 1, [2]), (0, 2, [3]), (1, 3, [])], max_batch_size=1)
     assert seen and all(b == 1 for b in seen)
 

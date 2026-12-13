@@ -17,7 +17,7 @@ from causalts.baselines import ges_discovery
 from causalts.cdnots.ancestral import CausalKnowledge
 from causalts.cdnots.lag_groups import AnyLagGroups
 from causalts.cdnots.phase3_utils import make_background_knowledge
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.lges import lges_discovery, tges_discovery
 
 L = 3
@@ -37,7 +37,7 @@ def chain_df():
 
 
 def _ci():
-    return ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    return ParCorr(np.zeros((2, 2)), device="cpu")
 
 
 def _cd(fn, df, **kw):
@@ -744,7 +744,9 @@ def test_pcmci_rescued_parent_is_inside_the_conditioning_cap(chain_df):
 
 
 def test_pcmci_rescue_updates_confidence_intervals(chain_df):
-    _, info = _pcmci_rescue_case(chain_df, ci_kwargs={"confidence": "analytic"})
+    _, info = _pcmci_rescue_case(
+        chain_df, ci_test="tigramite:parcorr", ci_kwargs={"confidence": "analytic"}
+    )
     conf, val = info["conf_matrix"], info["val_matrix"]
     assert conf is not None
     # every retested link into X1 carries the interval of its own statistic:

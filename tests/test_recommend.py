@@ -46,7 +46,7 @@ def _data(d=5, T=300, discrete_cols=None):
 def test_linear_stationary_lowdim():
     rec = recommend_config(_facts(), _data(d=5, T=300))
     assert rec["algorithm"] == "cdnots"
-    assert rec["ci_test"] == "parcorr-gpu"
+    assert rec["ci_test"] == "parcorr"
     assert rec["refine"] == "reap"
     assert rec["refine_params"] == {"contemporaneous": True}
     assert rec["include_C"] is False
@@ -79,7 +79,7 @@ def test_variance_check_unavailable_is_not_detection(reason, says):
     facts = _facts()
     facts["variance_dependence"].update(detected=None, reason=reason)
     rec = recommend_config(facts, _data())
-    assert rec["ci_test"] == "parcorr-gpu" and rec["refine"] == "reap"
+    assert rec["ci_test"] == "parcorr" and rec["refine"] == "reap"
     if says is None:
         assert "variance-dependence check" not in rec["rationale"]
     else:
@@ -108,7 +108,7 @@ def test_no_dimension_cutoff(d):
 
 def test_discrete_cols_use_discrete_aware_test():
     rec = recommend_config(_facts(variance=True), _data(discrete_cols=["X2"]))
-    assert rec["ci_test"] == "cmiknn-mixed-gpu"
+    assert rec["ci_test"] == "cmiknn-mixed"
 
 
 def test_rationale_is_present():

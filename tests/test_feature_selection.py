@@ -8,7 +8,7 @@ import pytest
 
 from causalts.cdnots.phase3_utils import run_cdnots
 from causalts.cedar.discovery import run_cedar
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 from causalts.feature_selection import (
     Feature,
     FeatureSelectionResult,
@@ -103,7 +103,7 @@ def test_from_result_matches_fresh(data):
     """A slice of a full run should recover the same PC-set features as a fresh
     restricted run (the regression-test premise from the design)."""
     df = data["df"]
-    ci = ParCorrGPU(np.zeros((2, 2)))
+    ci = ParCorr(np.zeros((2, 2)))
     full = run_cedar(df, ci_test=ci, max_lag=data["max_lag"], verbose=False)
 
     sliced = select_features(df, "X3", max_lag=data["max_lag"], from_result=full)
@@ -147,7 +147,7 @@ def test_fastpc_matches_full_run_parents(data):
     edges (local-PC recall bias: may keep extras, must never miss a true one)."""
     df = data["df"]
     L = data["max_lag"]
-    ci = ParCorrGPU(np.zeros((2, 2)))
+    ci = ParCorr(np.zeros((2, 2)))
     full = run_cdnots(df, ci, num_lags=L, verbose=False)
     g = full.cg_tig
     cols = list(df.columns)
@@ -369,9 +369,9 @@ def test_markov_blanket_no_children_is_noop(data):
 
 def test_spouse_collider_honors_passed_ci_test(collider_data):
     """The spouse collider decision routes through the user's CI test (here an
-    explicit ParCorrGPU) rather than a hardcoded internal one — recovery still
+    explicit ParCorr) rather than a hardcoded internal one — recovery still
     works when a ci_test is supplied."""
-    ci = ParCorrGPU(np.zeros((2, 2)))
+    ci = ParCorr(np.zeros((2, 2)))
     r = select_features(
         collider_data,
         "X0",
@@ -389,13 +389,13 @@ def test_cdnots_score_honors_nonlinear_ci_test(data):
     a nonlinear CI test they must come from that test's conditional statistic,
     not the linear-residualize + dcor default — so the two paths yield different
     (populated) scores for the same edges."""
-    from causalts.ci_tests.kci_gpu import KCIGPU
+    from causalts.ci_tests.kci import KCI
 
     df = data["df"]
     L = data["max_lag"]
     r_lin = select_features(df, "X3", max_lag=L, algo="cdnots")
     r_nl = select_features(
-        df, "X3", max_lag=L, algo="cdnots", ci_test=KCIGPU(np.zeros((2, 2)))
+        df, "X3", max_lag=L, algo="cdnots", ci_test=KCI(np.zeros((2, 2)))
     )
     lin = {(f.variable, f.lag): f.score for f in r_lin.by_role("parent")}
     nl = {(f.variable, f.lag): f.score for f in r_nl.by_role("parent")}

@@ -13,11 +13,11 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
-import torch
 
 from .._warnings import external_stacklevel
+from ..ci_tests._backend import get_backend
 from ..ci_tests.abstain import last_outcome
-from ..ci_tests.kci_gpu import apply_H, rbf_kernel_gpu
+from ..ci_tests.kci import apply_H, rbf_kernel_gpu
 from ..utils.helpers import normalize_nullable_numeric
 from .ancestral import count_c_cols, strict_lag_window
 from .meek import completes_forbidden_path, meek, reaches
@@ -124,7 +124,12 @@ def _build_result(
     )
 
 
-def infer_nonsta_dir(X, Y, c_indx, width="empirical"):
+# Like torch, give a silent inf/NaN on degenerate input (a constant column, an
+# empty median) instead of NumPy divide/invalid warnings: phase 3 calls this once
+# per candidate edge and skips NaN scores; ``-W error`` must not turn them into
+# exceptions. No effect on the torch backend.
+@np.errstate(divide="ignore", invalid="ignore")
+def infer_nonsta_dir(X, Y, c_indx, width="empirical", backend=None):
     """Estimate the test statistic to decide the orientation (equation 16 in cd-nod paper).
 
     Parameters
@@ -137,89 +142,122 @@ def infer_nonsta_dir(X, Y, c_indx, width="empirical"):
         Time index.
     width : str
         Kernel width.
+    backend : str, optional
+        ``"torch"``, ``"numpy"`` or ``None``/``"auto"`` (torch on CUDA when
+        available, else NumPy). On torch the statistic runs on CUDA when
+        available, as before.
 
     Returns
     -------
     float
         Test statistic.
     """
+    if backend is None or backend == "auto":
+        # CUDA when available, as before; otherwise NumPy, like a CI test's
+        # "auto" on the CPU.
+        from ..ci_tests._device import (
+            _cuda_available,
+            _torch_broken,
+            _warn_broken_torch,
+        )
+
+        if _torch_broken():  # say once why CUDA is not used
+            _warn_broken_torch()
+        backend = "torch" if _cuda_available() else "numpy"
+    be = get_backend(backend)
+    xp = be.xp
 
     T, d = X.shape
 
-    tensor_X = torch.tensor(X.values).to(torch.float)
-    tensor_Y = torch.tensor(Y.values).to(torch.float)
+    device = "cpu"
+    if be.name == "torch" and be.torch.cuda.is_available():
+        device = "cuda"
+    tensor_X = be.asarray(np.array(X.values), dtype=xp.float32, device=device)
+    tensor_Y = be.asarray(np.array(Y.values), dtype=xp.float32, device=device)
     c_indx = c_indx.tail(X.shape[0])
-    tensor_C = torch.tensor(c_indx.values).to(torch.float)
+    tensor_C = be.asarray(np.array(c_indx.values), dtype=xp.float32, device=device)
+    fdt = be.default_float()  # torch.eye / torch.ones used the default dtype
 
-    if torch.cuda.is_available():
-        tensor_X = tensor_X.cuda()
-        tensor_Y = tensor_Y.cuda()
-        tensor_C = tensor_C.cuda()
+    def _centred_std(t):
+        t = t - xp.mean(t, axis=0)
+        return t, xp.std(t, axis=0, correction=1)
+
+    def _standardize(t, std, ndim):
+        if ndim != 1:
+            return t @ be.diag(1 / std)
+        return xp.reshape(t / std, (-1, 1))
 
     # normalize
-    if X.ndim != 1:
-        tensor_X = tensor_X - torch.mean(tensor_X, 0)
-        std_x = torch.std(tensor_X, 0)
-        tensor_X = tensor_X @ torch.diag(1 / std_x)
-    else:
-        tensor_X = tensor_X - torch.mean(tensor_X, 0)
-        std_x = torch.std(tensor_X, 0)
-        tensor_X = tensor_X / std_x
-        tensor_X = tensor_X.reshape(-1, 1)
+    tensor_X, std_X = _centred_std(tensor_X)
+    tensor_Y, std_Y = _centred_std(tensor_Y)
+    # A constant column has nothing to standardise: the kernels would be all
+    # NaN, which the CPU solvers pass through to a NaN statistic but CUDA's
+    # eigensolver rejects (LinAlgError). NaN here on every backend; phase three
+    # then abstains.
+    if be.item(xp.any(std_X == 0)) or be.item(xp.any(std_Y == 0)):
+        return float("nan")
+    tensor_X = _standardize(tensor_X, std_X, X.ndim)
+    tensor_Y = _standardize(tensor_Y, std_Y, Y.ndim)
 
-    if Y.ndim != 1:
-        tensor_Y = tensor_Y - torch.mean(tensor_Y, 0)
-        std_y = torch.std(tensor_Y, 0)
-        tensor_Y = tensor_Y @ torch.diag(1 / std_y)
-    else:
-        tensor_Y = tensor_Y - torch.mean(tensor_Y, 0)
-        std_y = torch.std(tensor_Y, 0)
-        tensor_Y = tensor_Y / std_y
-        tensor_Y = tensor_Y.reshape(-1, 1)
+    def _sq_dist(M):
+        if be.name == "numpy":
+            # d_i + d_j - 2 M by broadcasting: the same values as the matmul form
+            # below (diag @ ones only adds exact zeros) without two O(T^3) products
+            d = xp.linalg.diagonal(M)
+            return (d[:, None] + d[None, :]) - 2 * M
+        diag = be.diag(xp.linalg.diagonal(M))
+        ones = xp.ones(M.shape, dtype=fdt, device=device)
+        return (diag @ ones) + (ones @ diag) - 2 * M
 
+    def _median_lower_tri(D):
+        dists = xp.reshape(xp.tril(D, k=-1), (-1,))
+        return be.median_lower(dists[dists > 0])
+
+    eye = xp.eye(T, dtype=fdt, device=device)
     lambd = 2  # may need training
-    Ml = []
     kyy = rbf_kernel_gpu(tensor_Y, width)
 
     # P(Y|X)
     kxx = rbf_kernel_gpu(tensor_X, width)
-    ktt = rbf_kernel_gpu(tensor_C, 1).float()
+    ktt = xp.astype(rbf_kernel_gpu(tensor_C, 1), xp.float32)
 
-    invK = torch.linalg.pinv(
-        kxx * ktt + lambd * torch.eye(T, device=tensor_X.device), hermitian=True
-    )  # symmetric matrix
+    invK = be.pinv_hermitian_safe(kxx * ktt + lambd * eye)  # symmetric matrix
     kxx3 = kxx**3
     prod_invK = invK @ kyy @ invK
     Ml = (1 / T**2) * ktt * (kxx3 * prod_invK) * ktt  # linear kernel
-    D = (
-        (torch.diag(torch.diag(Ml)) @ torch.ones(Ml.shape, device=tensor_X.device))
-        + (torch.ones(Ml.shape, device=tensor_X.device) @ torch.diag(torch.diag(Ml)))
-        - 2 * Ml
-    )  # square distance
-    dists = torch.tril(D, -1).reshape(-1)
-    sigma2_square = torch.median(dists[dists > 0])  # Gaussian kernel
-    Mg = torch.exp(-D / sigma2_square / 2)
+    D = _sq_dist(Ml)  # square distance
+    sigma2_square = _median_lower_tri(D)  # Gaussian kernel
+    Mg = xp.exp(-D / sigma2_square / 2)
 
     # P(X)
-    invK2 = torch.linalg.pinv(
-        ktt + lambd * torch.eye(T, device=tensor_X.device), hermitian=True
-    )
+    invK2 = be.pinv_hermitian_safe(ktt + lambd * eye)
     Ml2 = ktt @ invK2 @ kxx @ invK2 @ ktt  # linear kernel
-    D2 = (
-        (torch.diag(torch.diag(Ml2)) @ torch.ones(Ml2.shape, device=tensor_X.device))
-        + (torch.ones(Ml2.shape, device=tensor_X.device) @ torch.diag(torch.diag(Ml2)))
-        - 2 * Ml2
-    )
-    dists = torch.tril(D2, -1).reshape(-1)
-    sigma2_square2 = torch.median(dists[dists > 0])
-    Mg2 = torch.exp(-D2 / sigma2_square2 / 2)
+    D2 = _sq_dist(Ml2)
+    sigma2_square2 = _median_lower_tri(D2)
+    Mg2 = xp.exp(-D2 / sigma2_square2 / 2)
 
     Mg = apply_H(Mg)
     Mg2 = apply_H(Mg2)
-    summ = (Mg.T * Mg2).sum().cpu().item()
+    summ = be.item(xp.sum(Mg.T * Mg2))
     testStat = (1 / T**2) * summ
 
     return testStat
+
+
+def _phase3_backend(indep_test):
+    """The orientation score follows a backend the CI test was given explicitly
+    (so a ``backend="numpy"`` test runs CDNOTS without torch); otherwise
+    (no backend, or ``"auto"``) ``None``: torch on CUDA when available, else
+    NumPy. A default ParCorr on a GPU machine is NumPy, but the score still
+    gets CUDA."""
+    test = indep_test
+    # StratifiedCIT (also behind AbstainingCIT, which delegates attributes):
+    # the innermost test decides; the wrapper's backend_name only mirrors it.
+    while getattr(test, "inner_cit", None) is not None:
+        test = test.inner_cit
+    if getattr(test, "_backend_auto", False):
+        return None
+    return getattr(test, "backend_name", None)
 
 
 def _orient(graph, x, y):
@@ -260,6 +298,7 @@ def phase_three(
     orient_margin=0.0,
     background_knowledge=None,
     forbidden_ancestor_pairs=None,
+    backend=None,
 ):
     """Estimate the adjacency matrix of phase 3, contemporaneous dependency.
 
@@ -294,6 +333,10 @@ def phase_three(
         The constraints the earlier Meek call used. Phase three never orients
         an edge against them, nor one that would close a directed cycle, and
         passes them to its final Meek call.
+    backend : str, optional
+        Array backend of the kernel orientation score (:func:`infer_nonsta_dir`):
+        ``"torch"``, ``"numpy"`` or ``None`` (torch on CUDA when available, else
+        NumPy).
 
     Returns
     -------
@@ -383,7 +426,11 @@ def phase_three(
             hypo_cau.append(sorted(idx1 + idx2))
 
             sc = infer_nonsta_dir(
-                data.iloc[:, hypo_cau[i]], data.iloc[:, hypo_eff[i]], c_indx, width
+                data.iloc[:, hypo_cau[i]],
+                data.iloc[:, hypo_eff[i]],
+                c_indx,
+                width,
+                backend=backend,
             )
             score.append(sc)
 
@@ -732,10 +779,10 @@ def _is_discrete_aware(indep_test):
 
     A test class can declare that with ``handles_discrete = True``.
     """
-    from ..ci_tests.cmiknn_mixed_gpu import CMIknnMixedGPU
+    from ..ci_tests.cmiknn_mixed import CMIknnMixed
     from ..ci_tests.stratified_cit import StratifiedCIT
 
-    return isinstance(indep_test, (StratifiedCIT, CMIknnMixedGPU)) or bool(
+    return isinstance(indep_test, (StratifiedCIT, CMIknnMixed)) or bool(
         getattr(indep_test, "handles_discrete", False)
     )
 
@@ -1849,6 +1896,7 @@ def _cdnots_discovery_impl(
         orient_margin=orient_margin,
         background_knowledge=background_knowledge,
         forbidden_ancestor_pairs=_forb_ancestor_pairs,
+        backend=_phase3_backend(indep_test),
     )
     if knowledge is not None and knowledge.has_path_constraints:
         from .ancestral import apply_ancestral_constraints
@@ -2014,7 +2062,7 @@ def run_cdnots(
         (:func:`causalts.imputation.mi_impute`, a Bayesian VAR) each go
         through the lag / C embedding and every CI test is pooled over them
         (:class:`~causalts.ci_tests.mi_pooled.MIPooledCIT`): Rubin's rules for
-        ``ParCorrGPU`` (``GCM`` / ``PCM`` experimental); for KCI, SplitKCI,
+        ``ParCorr`` (``GCM`` / ``PCM`` experimental); for KCI, SplitKCI,
         RCoT, CMIknn, RAFT, DFCIT and WGCM experimental pooled p-values
         (``pooling="auto"`` picks D2 with an
         :class:`~causalts.ci_tests.mi_pooled.ExperimentalMIPoolingWarning`;
@@ -2022,7 +2070,7 @@ def run_cdnots(
         nonlinear test, so nonlinear value-dependent (MAR) gaps can make the
         pooled test over-reject. Assumes MAR and a roughly stationary series;
         measured cost at ``m=10`` about 14x complete-case discovery with
-        ``ParCorrGPU``, 3-26x with RaFT and 12-65x with RCoT. Phase three still scores the
+        ``ParCorr``, 3-26x with RaFT and 12-65x with RCoT. Phase three still scores the
         observed rows. ``'var_em'`` / ``'causal_iterative'``: a single fill
         before discovery, which inflates false positives. With gaps (``None``,
         ``'pairwise_complete'``, ``'mi'``) an untestable query (too few
@@ -2814,6 +2862,7 @@ def _run_cdnots_plus_impl(
             for c in (discrete_cols or [])
             if c in _var_names_orig
         ],
+        phase3_backend=_phase3_backend(indep_test),
     )
     if _refine:
         # Refine the lagged links on the oriented graph (its lag-0 parents
@@ -3298,6 +3347,7 @@ class CdnotsPlusPrefix:
     reduced_queries: list = None
     ci_audit: list = None
     knowledge_unsupported: list = None
+    phase3_backend: object = None
 
 
 _UNSET = object()
@@ -3368,6 +3418,7 @@ def finish_cdnots_plus(state, orient_margin=None, lag0_orient=_UNSET, _report=Tr
         orient_margin=orient_margin,
         background_knowledge=state.background_knowledge,
         forbidden_ancestor_pairs=state.forbidden_ancestor_pairs,
+        backend=state.phase3_backend,
     )
     knowledge = state.knowledge
     anc_violations = None

@@ -126,6 +126,8 @@ class AbstainingCIT:
         assignment of ``data``, go through to it. A :class:`ReducingCIT` (or
         any test with ``call_tested``) reports the set behind each answer.
 
+    Notes
+    -----
     An untestable query is answered ``(UNTESTED_P, 0.0)``. Every call sets
     :attr:`last_outcome` (a :class:`CIOutcome`), including a full success, so
     an engine can act on what the latest call actually answered. The wrapper

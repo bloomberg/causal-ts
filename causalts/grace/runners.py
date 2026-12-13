@@ -168,20 +168,26 @@ def _reject_foreign_kwargs(kwargs: dict, caller: str) -> None:
     run_cdnots_gated's options it lacks and REAP's options; ``run_reap`` takes no
     extra keywords at all.
     """
-    from .gated_discovery import GatedCausalDiscovery
-
     grace, reap = _params(run_grace), _params(run_reap)
     gated = _params(run_cdnots_gated)
     renamed_away = {"skeleton", "skeleton_runtime", "refine"}
     reap_only = (reap - grace) | set(_REAP_NAMES) | (gated - grace - renamed_away)
     reap_only -= {"effect_floor"}  # an option of both, with different meanings
-    grace_only = (grace - reap) | _params(GatedCausalDiscovery.__init__)
     if caller == "run_grace":
         foreign = set(kwargs) & ((gated - grace) | reap_only)
     else:
         foreign = set(kwargs)
     if not foreign:
         return
+    grace_only = grace - reap
+    try:  # the gated model's options; REAP runs without torch
+        from .gated_discovery import GatedCausalDiscovery
+
+        grace_only |= _params(GatedCausalDiscovery.__init__)
+    except ImportError:  # same names, kept in sync with the signature by a test
+        from .gated_discovery import _MODEL_PARAMS
+
+        grace_only |= _MODEL_PARAMS
     hints = []
     if foreign & {"skeleton", "skeleton_runtime"}:
         hints.append("pass candidate_graph= (and candidate_runtime=) instead")

@@ -491,6 +491,7 @@ def test_candidate_cdnots_result_keep_path(ex2, cdnots_with_c):
     assert kept.shape == (7, 7, 3)
 
 
+@pytest.mark.grace
 def test_candidate_cdnots_result_with_observed_column_named_like_c():
     """CDNOTS lists observed columns only; one may be named like a C node."""
     from causalts.grace.runners import _check_candidate_graph, run_grace, run_reap

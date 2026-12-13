@@ -611,9 +611,9 @@ def _find_children_and_spouses(
 # Backends
 # ----------------------------------------------------------------------
 def _default_ci_test():
-    from .ci_tests.parcorr_gpu import ParCorrGPU
+    from .ci_tests.parcorr import ParCorr
 
-    return ParCorrGPU(np.zeros((2, 2)))
+    return ParCorr(np.zeros((2, 2)))
 
 
 def _select_cedar(df, target, *, max_lag, ci_test, alpha, include_lag0, algo_kwargs):
@@ -1038,7 +1038,7 @@ def select_features(
     include_lag0 : bool, default False
         Include contemporaneous (lag-0) cross-variable features.
     ci_test : ~causalts.ci_tests.cit_test.CIT_Base, optional
-        CI test instance. Defaults to :class:`ParCorrGPU`.
+        CI test instance. Defaults to :class:`ParCorr`.
     alpha : float, default 0.05
         Significance level for CI tests.
     c_preset : str, default "linear"

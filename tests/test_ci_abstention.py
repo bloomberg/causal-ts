@@ -13,12 +13,12 @@ from causalts.cdnots.phase3_utils import _mi_settings, run_cdnots
 from causalts.cedar.discovery import run_cedar
 from causalts.ci_tests.abstain import UNTESTED_P, AbstainingCIT
 from causalts.ci_tests.cit_test import CIUntestableError, sample_adequate
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 from causalts.imputation import mi_impute
 
 
 def _pc(**kw):
-    return ParCorrGPU(np.zeros((4, 2)), device="cpu", **kw)
+    return ParCorr(np.zeros((4, 2)), device="cpu", **kw)
 
 
 def _chain(seed, T=200, rate=0.0):
@@ -51,9 +51,9 @@ def test_strict_parcorr_raises_legacy_returns_sentinel():
     rng = np.random.default_rng(0)
     data = rng.standard_normal((60, 3))
     data[:45, 0] = np.nan  # 15 complete rows
-    legacy = ParCorrGPU(data, device="cpu")
+    legacy = ParCorr(data, device="cpu")
     assert legacy(0, 1, [2]) == (1.0, 0.0)
-    strict = ParCorrGPU(data, device="cpu")
+    strict = ParCorr(data, device="cpu")
     strict.set_strict_untestable(True)
     with pytest.raises(CIUntestableError, match="insufficient_samples"):
         strict(0, 1, [2])
@@ -64,23 +64,23 @@ def test_strict_parcorr_raises_legacy_returns_sentinel():
 def test_strict_parcorr_holds_clean_data_to_the_row_minimum():
     rng = np.random.default_rng(1)
     data = rng.standard_normal((20, 3))  # clean, but below the 30-row minimum
-    strict = ParCorrGPU(data, device="cpu")
+    strict = ParCorr(data, device="cpu")
     strict.set_strict_untestable(True)
     with pytest.raises(CIUntestableError, match="insufficient_samples"):
         strict(0, 1, [2])
     with pytest.raises(CIUntestableError, match="insufficient_samples"):
         strict.batch_test([(0, 1, [2]), (1, 2, [])])
-    w = AbstainingCIT(ParCorrGPU(data, device="cpu"))
+    w = AbstainingCIT(ParCorr(data, device="cpu"))
     assert w(0, 1, [2]) == (UNTESTED_P, 0.0)
-    legacy = ParCorrGPU(data, device="cpu")  # legacy mode still answers
+    legacy = ParCorr(data, device="cpu")  # legacy mode still answers
     assert 0 <= legacy(0, 1, [2])[0] <= 1
 
 
 def test_abstaining_wrapper_accepts_numpy_conditioning_sets():
     rng = np.random.default_rng(2)
     data = rng.standard_normal((80, 4))
-    w = AbstainingCIT(ParCorrGPU(data, device="cpu"))
-    plain = ParCorrGPU(data, device="cpu")
+    w = AbstainingCIT(ParCorr(data, device="cpu"))
+    plain = ParCorr(data, device="cpu")
     assert w(0, 1, np.array([2, 3])) == plain(0, 1, [2, 3])
     w(1, 2, np.array([0]))
     assert w.last_outcome.requested == (0,)
@@ -90,7 +90,7 @@ def test_abstaining_wrapper_keeps_adjacency_and_records():
     rng = np.random.default_rng(0)
     data = rng.standard_normal((60, 3))
     data[:45, 0] = np.nan
-    w = AbstainingCIT(ParCorrGPU(data, device="cpu"))
+    w = AbstainingCIT(ParCorr(data, device="cpu"))
     assert w.inner.strict_untestable
     assert w(0, 1, [2]) == (UNTESTED_P, 0.0)
     w(0, 1, [2])
@@ -176,7 +176,7 @@ def test_parcorr_clone_batching_restored_on_complete_copies():
     from causalts.ci_tests.mi_pooled import MIPooledCIT
 
     df = _chain(2, T=150, rate=0.2)
-    base = ParCorrGPU(df.to_numpy(), device="cpu")
+    base = ParCorr(df.to_numpy(), device="cpu")
     assert not base.enable_batching
     frames = mi_impute(df, m=2, n_lags=1, n_sweeps=2)
     w = MIPooledCIT(base, m=2)
@@ -414,13 +414,14 @@ def test_mi_batch_failure_is_wrapped_with_context():
         w.batch_test([(0, 1, [2])])
 
 
+@pytest.mark.torch
 def test_rcot_strict_maps_only_linalg_errors(monkeypatch):
     import torch
 
-    import causalts.ci_tests.pyRcot_gpu as R
+    import causalts.ci_tests.rcot as R
 
     rng = np.random.default_rng(0)
-    t = R.RCOTGPU(rng.standard_normal((80, 3)), device="cpu")
+    t = R.RCoT(rng.standard_normal((80, 3)), device="cpu")
     t.set_strict_untestable(True)
 
     def linalg(**kw):
@@ -453,14 +454,22 @@ def test_pcmci_lag0_masked_only_if_both_directions_abstained():
     assert pm[0, 1, 0] == 0.4 and pm[1, 0, 0] == 0.4
 
 
-def test_strict_mode_reaches_a_tigramite_inner_test():
-    from causalts.ci_tests.parcorr import PartialCorr
+class _OwnStrictSetter:
+    """An inner test that is not a CIT_Base but has its own strict-mode setter."""
+
+    strict_untestable = False
+
+    def set_strict_untestable(self, strict):
+        self.strict_untestable = bool(strict)
+
+
+def test_strict_mode_reaches_a_non_cit_base_inner_test():
     from causalts.ci_tests.stratified_cit import StratifiedCIT
 
     rng = np.random.default_rng(3)
     data = rng.standard_normal((60, 3))
     data[:, 0] = rng.integers(0, 2, size=60)
-    inner = PartialCorr()
+    inner = _OwnStrictSetter()
     wrapped = StratifiedCIT(data=data, discrete_cols=[0], inner_cit=inner)
     wrapped.set_strict_untestable(True)
     assert inner.strict_untestable
@@ -532,12 +541,12 @@ def test_strict_cross_fitter_abstains_when_the_embargo_eats_a_fold():
 
 
 def test_strict_mode_checks_rows_of_clean_data_in_every_test():
-    from causalts.ci_tests.kci_gpu import KCIGPU
+    from causalts.ci_tests.kci import KCI
     from causalts.ci_tests.stratified_cit import StratifiedCIT
 
     rng = np.random.default_rng(6)
     small = rng.standard_normal((20, 3))  # clean, below the 30-row minimum
-    kci = KCIGPU(small, device="cpu")
+    kci = KCI(small, device="cpu")
     kci.set_strict_untestable(True)
     with pytest.raises(CIUntestableError, match="insufficient_samples"):
         kci(0, 1, [2])
@@ -546,19 +555,19 @@ def test_strict_mode_checks_rows_of_clean_data_in_every_test():
     data = rng.standard_normal((80, 3))
     data[:, 2] = np.repeat([0, 1], 40)
     data[0, 0] = np.nan
-    inner = KCIGPU(data, device="cpu", min_samples=90)
+    inner = KCI(data, device="cpu", min_samples=90)
     w = AbstainingCIT(StratifiedCIT(data=data, discrete_cols=[2], inner_cit=inner))
     assert w(0, 1, [2]) == (UNTESTED_P, 0.0)
     assert w.last_outcome.status == "untestable"
 
 
 def test_strict_cpu_tests_check_rows_of_clean_data():
-    from causalts.ci_tests.cmiknn import CMIKNN
-    from causalts.ci_tests.parcorr import PartialCorr
+    from causalts.ci_tests.cmiknn import CMIknn
+    from causalts.ci_tests.parcorr import ParCorr
 
     data = np.random.default_rng(7).standard_normal((20, 3))
-    for cls in (PartialCorr, CMIKNN):
-        t = cls()
+    for cls in (ParCorr, CMIknn):
+        t = cls(None, device="cpu")
         t.data = data
         t.set_strict_untestable(True)
         with pytest.raises(CIUntestableError, match="insufficient_samples"):
@@ -592,7 +601,7 @@ def test_reducing_memo_keeps_no_traceback():
     def plan(X, Y, Z, data, protect=None):
         yield [Z[0]], None  # still too few rows: untestable
 
-    inner = ParCorrGPU(data, device="cpu")
+    inner = ParCorr(data, device="cpu")
     inner.set_strict_untestable(True)
     r = ReducingCIT(inner, plan)
     with pytest.raises(CIUntestableError):
@@ -610,20 +619,20 @@ def test_reducing_batch_accepts_numpy_conditioning_sets():
     def plan(X, Y, Z, data, protect=None):
         return iter(())
 
-    inner = ParCorrGPU(data, device="cpu")
+    inner = ParCorr(data, device="cpu")
     r = ReducingCIT(inner, plan)
     out = r._batch_status_tested([(0, 1, np.array([2, 3])), (1, 2, np.array([0]))])
     assert [t for _r, t, _i in out] == [(2, 3), (0,)]
 
 
 def test_stratified_falls_back_when_a_clean_stratum_fails_the_inner_row_rule():
-    from causalts.ci_tests.kci_gpu import KCIGPU
+    from causalts.ci_tests.kci import KCI
     from causalts.ci_tests.stratified_cit import StratifiedCIT
 
     rng = np.random.default_rng(11)
     data = rng.standard_normal((120, 3))
     data[:, 2] = np.repeat([0, 1], 60)  # two clean 60-row strata
-    inner = KCIGPU(data, device="cpu", min_samples=80)
+    inner = KCI(data, device="cpu", min_samples=80)
     s = StratifiedCIT(data=data, discrete_cols=[2], inner_cit=inner)
     s.set_strict_untestable(True)
     p, _ = s(0, 1, [2])  # strata fail the inner rule; the full 120 rows pass

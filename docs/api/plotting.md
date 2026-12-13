@@ -91,7 +91,11 @@ Lag labels are bold black text on a white halo, drawn above the edges
 (`node_size=None`) the nodes are sized to fit the longest variable name, from
 0.2 up to 0.35; a longer name widens its own node into an ellipse (latent
 nodes too). For a `node_pos` in other units, the range scales with its span.
-Pass `node_size=0.2` for the old fixed size.
+The height grows past 0.2 only up to half the distance between the two closest
+nodes (divided by `node_aspect` when that is above 1), and a node widens for its
+label only into its share of the room beside the nodes level with it, so nodes
+in a tight layout keep 0.2 (their labels overflow) rather than cover each other
+and the links between them. Pass `node_size=0.2` for the old fixed size.
 
 ```{eval-rst}
 .. autofunction:: causalts.plotting._core.plot_graph

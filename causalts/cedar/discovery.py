@@ -2020,7 +2020,7 @@ def run_cedar(
         (:func:`causalts.imputation.mi_impute`), every Cond1 / Cond2 / MCI
         test run on each and pooled
         (:class:`~causalts.ci_tests.mi_pooled.MIPooledCIT`; Rubin's rules for
-        ``ParCorrGPU``, experimental pooled p-values for the nonlinear tests,
+        ``ParCorr``, experimental pooled p-values for the nonlinear tests,
         see ``run_cdnots``). Lag selection
         runs on the observed data, so its uncertainty and any selection error
         caused by the gaps are not propagated. GCM / PCM moment pooling is

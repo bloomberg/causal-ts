@@ -8,7 +8,9 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("pytorch_lightning")
 
 from causalts.grace.gated_discovery import (
     GatedCausalDiscovery,

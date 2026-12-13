@@ -13,13 +13,13 @@ from causalts.cdnots.phase3_utils import (
     run_cdnots_plus,
 )
 from causalts.cdnots.result import CdnotsResult
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
 DEVICE = "cpu"
 
 
 def test_cdnots_basic_no_C(small_df):
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     res = run_cdnots(
         df=small_df,
         indep_test=ci,
@@ -38,7 +38,7 @@ def test_cdnots_basic_no_C(small_df):
 
 
 def test_cdnots_with_C(small_df):
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     res = run_cdnots(
         df=small_df,
         indep_test=ci,
@@ -54,7 +54,7 @@ def test_cdnots_with_C(small_df):
 
 
 def test_cdnots_returns_pvals(small_df):
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     res = run_cdnots(
         df=small_df,
         indep_test=ci,
@@ -68,7 +68,7 @@ def test_cdnots_returns_pvals(small_df):
 
 
 def test_cdnots_lag_2(small_df):
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     res = run_cdnots(
         df=small_df,
         indep_test=ci,
@@ -83,7 +83,7 @@ def test_cdnots_lag_2(small_df):
 
 
 def test_cdnots_stable_mode(small_df):
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     res = run_cdnots(
         df=small_df,
         indep_test=ci,
@@ -123,7 +123,7 @@ def test_cdnots_plus_pvalue_matrix_has_lagged_entries(small_df):
     pvalue_matrix must have non-NaN entries at lag>=1, not just lag 0 (the
     symptom of the cause/effect argument-order bug above).
     """
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     res = run_cdnots_plus(
         df=small_df,
         indep_test=ci,
@@ -175,7 +175,7 @@ def test_cdnots_discovery_rejects_an_unknown_collider_rule():
     with pytest.raises(ValueError, match="contemp_collider_rule"):
         cdnots_discovery(
             df,
-            ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+            ParCorr(np.zeros((2, 2)), device="cpu"),
             contemp_collider_rule="majorit",
         )
 
@@ -210,7 +210,7 @@ def test_phase2_parent_lists_are_ranked_strongest_first_under_a_cap(monkeypatch)
         seen.clear()
         run_cdnots_plus(
             df,
-            ParCorrGPU(df.values, device=DEVICE),
+            ParCorr(df.values, device=DEVICE),
             num_lags=1,
             include_C=False,
             alpha=0.01,
@@ -221,7 +221,7 @@ def test_phase2_parent_lists_are_ranked_strongest_first_under_a_cap(monkeypatch)
 
 @pytest.mark.parametrize("num_lags", [1, 2])
 def test_cdnots_with_a_duplicated_column_completes(num_lags):
-    """Issue #74: the batched ParCorrGPU inverse raised LinAlgError on singular Z."""
+    """Issue #74: the batched ParCorr inverse raised LinAlgError on singular Z."""
     rng = np.random.default_rng(0)
     T, d = 1000, 6
     x = np.zeros((T, d))
@@ -233,7 +233,7 @@ def test_cdnots_with_a_duplicated_column_completes(num_lags):
         x[t, 3] += 0.5 * x[t - 1, 2]
         x[t, 4] += 0.5 * x[t, 0]
     df = pd.DataFrame(x, columns=list("abcdef"))
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     res = run_cdnots(df.assign(g=df["a"]), ci, num_lags=num_lags)
     assert res.cg_tig.shape == (8, 8, num_lags + 1)  # 7 variables + the C node
 
@@ -261,9 +261,9 @@ def test_skeleton_only_keeps_the_lagged_slices():
     for seed in range(3):
         df = _lag_panel(seed)
         kw = dict(num_lags=2, include_C=True, alpha=0.05, return_pvals=False)
-        full, _ = cdnots_discovery(df, ParCorrGPU(np.zeros((2, 2)), device="cpu"), **kw)
+        full, _ = cdnots_discovery(df, ParCorr(np.zeros((2, 2)), device="cpu"), **kw)
         fast, _ = cdnots_discovery(
-            df, ParCorrGPU(np.zeros((2, 2)), device="cpu"), _skeleton_only=True, **kw
+            df, ParCorr(np.zeros((2, 2)), device="cpu"), _skeleton_only=True, **kw
         )
         d = df.shape[1]
         np.testing.assert_array_equal(
@@ -281,7 +281,7 @@ def test_skeleton_only_rejects_path_knowledge():
     with pytest.raises(ValueError, match="path-level knowledge"):
         cdnots_discovery(
             _lag_panel(0),
-            ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+            ParCorr(np.zeros((2, 2)), device="cpu"),
             num_lags=1,
             knowledge=knowledge,
             _skeleton_only=True,

@@ -11,6 +11,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+* A NumPy backend for the array CI tests (`ParCorr`, `GCMI`, `KCI`, `SplitKCI`,
+  `RCoT`, `DFCIT`, `LinSig`, `CMIknn`, `CMIknnMixed`): `backend="auto"` (the
+  default), `"numpy"` or `"torch"` on the classes and `create_ci_test`, and
+  `causal-ts discover --ci-backend`. `"auto"` runs NumPy on the CPU and torch
+  on a GPU.
+* `device="auto"` for the array CI tests: the first call times a few CI tests on
+  CPU and CUDA and keeps the faster device. `probe_device` and `device_record`
+  report the choice. With `device=None` (the default) on a CUDA machine, `kci`,
+  `splitkci`, `cmiknn`, `cmiknn-mixed` and `dfcit` move to CUDA only above
+  per-test row counts where CUDA was faster.
+* `parcorr-hac` (`ParCorrHAC`): partial correlation with a HAC (Bartlett) variance,
+  for autocorrelated or heteroskedastic residuals where `parcorr`'s t-test is
+  over-confident.
+* `resolve_ci_test(name)` returns a `CITestSpec` (registry name, the name as given,
+  and whether the test is linear, takes `discrete_cols` or is expensive);
+  `ci_test_class(name)` gives the class; `list_ci_tests(aliases=True)` also lists
+  the former names. `register_ci_test` takes `override=`, `linear=`,
+  `auto_discrete_cols=` and `expensive=`.
+* The PCMCI wrappers take `"tigramite:<name>"` (e.g. `"tigramite:parcorr"`,
+  `"tigramite:cmiknn"`) for tigramite's own CI test, in Python and in
+  `causal-ts discover --ci-test`.
+* `CMIknn` (`"cmiknn"`) takes `knn=` as an alias of `k=`, and `workers=` (numba
+  threads for the neighbour counts).
 * `causal-ts discover --knowledge PATH` reads background knowledge from a JSON
   file (forbidden and required edges with lag ranges, exogenous and sink
   variables, tiers, ancestor constraints) and passes it to `cdnots`, `cdnots+`,
@@ -42,7 +65,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `run_cdnots_plus`, `run_cedar` (experimental), `run_pcmci` and `run_pcmciplus`, and
   `--impute mi` in the CLI. `causalts.imputation.mi_impute` draws completions from a
   Bayesian VAR and `MIPooledCIT` pools each CI test over them (Rubin's rules for
-  `ParCorrGPU`; experimental pooled p-values for the nonlinear tests). Assumes data
+  `ParCorr`; experimental pooled p-values for the nonlinear tests). Assumes data
   missing at random. `causalts.imputation` is now a package (same imports) with
   `mi_bands`, an experimental spline imputer and `plot_imputation`.
 * `run_pcmci` and `run_pcmciplus` take `impute="pairwise_complete"`, `"mi"` or
@@ -130,6 +153,56 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+* PyTorch and PyTorch Lightning are now optional. `pip install causalts` no longer
+  installs them: CDNOTS, CDNOTS+, Cedar, REAP, the PCMCI wrappers and every CI test
+  (on its NumPy backend) run without them. `pip install "causalts[torch]"` adds the
+  torch backend of the CI tests (GPU); `pip install "causalts[grace]"` adds torch and
+  Lightning for GRACE's neural gates (`run_grace`, `grace-ss`), which raise an
+  `ImportError` naming the extra when they are missing.
+* `backend="auto"` picks NumPy on the CPU, also when torch is installed. Deterministic
+  tests give the same p-values up to float rounding. The randomised tests (`rcot`,
+  `splitkci`, `dfcit`) draw NumPy's random streams, so their p-values for a given seed
+  (and possibly the edges found) differ from earlier releases; `backend="torch"` gives
+  the previous values. CDNOTS's kernel orientation score follows the CI test's backend.
+* The CI-test classes and modules lose their `GPU` / `_gpu` suffix, since they run on
+  the CPU too: `ParCorrGPU` is now `ParCorr`, `CMIknnGPU` is `CMIknn`,
+  `CMIknnMixedGPU` is `CMIknnMixed`, `KCIGPU` is `KCI`, `SplitKCIGPU` is `SplitKCI`,
+  `DFCITGPU` is `DFCIT`, `GCMIGPU` is `GCMI`, `RCOTGPU` is `RCoT` and `LinSigCIGPU` is
+  `LinSig`; `causalts.ci_tests.parcorr_gpu` is now `causalts.ci_tests.parcorr`, and so
+  on (`pyRcot_gpu` is `rcot`). The old names and module paths still work, with a
+  `FutureWarning`, and objects pickled under them still load.
+* One registry name per CI test, with the device and backend deciding where it runs:
+  `"parcorr"` now builds `ParCorr` (it was the CPU `PartialCorr`), `"cmiknn"` builds
+  `CMIknn` (it was `CMIKNN`) and `"cmiknn-mixed"` is the new name of
+  `"cmiknn-mixed-gpu"`. `"parcorr-gpu"`, `"cmiknn-gpu"` and `"cmiknn-mixed-gpu"`
+  still work as aliases, with a `FutureWarning`. On the CPU, `ParCorr`'s p-values agree
+  with `PartialCorr`'s to about 1e-6. The CLI's default `--ci-test` is `parcorr`, and
+  `inspect` / `recommend_config` print the new names.
+* With the PCMCI algorithms (`run_pcmci`, `run_pcmciplus`, `run_lpcmci`,
+  `run_tigramite`, `discover_df`, `causal-ts discover --algorithm pcmci...`), a
+  causal-ts CI-test name means the causal-ts test, run through an adapter; `"parcorr"`,
+  `"cmiknn"` and `"gsquared"` ran tigramite's tests before. The default (no
+  `ci_test`) is now the causal-ts `"parcorr"` too. Use `"tigramite:<name>"` for
+  tigramite's own test; names only tigramite has (`"gpdc"`, `"robust_parcorr"`, ...)
+  work as before. `run_rpcmci` keeps `"tigramite:parcorr"` as its default and takes
+  tigramite tests only. `ci_kwargs` the causal-ts test does not take, and capitalised
+  spellings such as `"ParCorr"`, now raise `ValueError` pointing to
+  `"tigramite:<name>"`. `info["ci_test"]` and `summary.json` (`ci_test_provider`)
+  record which library's test ran.
+* GRACE's default candidate-graph test is `ParCorr` on every machine (it was
+  `PartialCorr` without CUDA).
+* `register_ci_test` refuses a built-in name or alias unless `override=True`.
+* `CMIknn` (`"cmiknn"`) runs its shuffle test as tigramite's `CMIknn` does (the same
+  Z-neighbours, ties broken by row index, each surrogate jittered and re-ranked), so
+  the NumPy and torch backends give the same p-value for a seed. p-values of
+  conditional queries change for a given seed, and earlier cached results are not
+  reused.
+* Faster CI tests on the CPU: numba kernels for `cmiknn` and `cmiknn-mixed`
+  neighbour counts, a partial eigensolve for `kci`, and faster `linsig`, `splitkci`,
+  `gcm`, `wgcm`, `raft` and `rift`. `dfcit` sums its permutation statistics in
+  O(n^2) memory (at n=3000, 4 MiB instead of 3.35 GiB). p-values are unchanged.
+* `GCMI` (`"gcmi"`) on the torch backend draws its tie-breaking jitter from NumPy's
+  generator, so both backends agree on tied data; torch p-values on tied data change.
 * SplitKCI wild-bootstrap p-value computation (`_wild_bootstrap_pvalue`, used when
   `pval_method="bootstrap"` / `"wild_bootstrap"`) now evaluates the quadratic form
   `((Q @ KL) * Q).sum(dim=1) / n**2` after computing `KL = K * L` once outside the
@@ -179,8 +252,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 * `compare_graphs`: the default `legend_loc="best"` also avoids edges and lag labels,
   and moves the legend below the graph when no spot inside the axes is clear.
 
+### Removed
+
+* `PartialCorr`, `CMIKNN` and their base `CondIndTest`, with the module
+  `causalts.ci_tests.independence_tests_base`: copies of tigramite code. Importing
+  them raises an `ImportError` naming the replacement: `ParCorr` / `CMIknn` (or the
+  names `"parcorr"` / `"cmiknn"`), tigramite's own tests via
+  `ci_test="tigramite:parcorr"` / `"tigramite:cmiknn"`, or `CIT_Base` to write a
+  causal-ts CI test. Tests built as `"parcorr"` / `"cmiknn"` no longer have
+  `CondIndTest` methods such as `run_test_raw`.
+* The deprecated `sigkci` name, `SigKCIGPU` class and `causalts.ci_tests.sigkci_gpu`
+  module: use `linsig` / `LinSig`. Each raises an error that says so.
+
 ### Fixed
 
+* `plot_graph`'s automatic node size (`node_size=None`) no longer lets nodes
+  cover each other: the height grows past 0.2 only up to half the distance
+  between the two closest nodes (divided by `node_aspect` above 1), a node
+  widens for its label only into its share of the room beside the nodes level
+  with it, and labels overflow instead. In tight layouts (Graphviz `fdp`
+  clusters, small subplots) nodes had grown to fit their labels and hidden the
+  short links between them.
+* CDNOTS / CDNOTS+ phase 3 and the KCI, SplitKCI and LinSig tests no longer crash on
+  Linux (Intel MKL) with 2895 or more rows ("linalg.eigh: Argument 8 has illegal
+  value"), and on CUDA no longer stop with `LinAlgError` when a float32 eigensolve
+  fails: those solves fall back to float64. Results are unchanged otherwise.
+* `KCI(approx="bootstrap")` left the largest eigenvalues out of its null whenever there
+  were more than about `1e6 / T` of them, returning p = 0 on true nulls.
+* `CMIknn` on CUDA (and on the CPU above 4096 rows) no longer under-estimates the
+  statistic: float32 made the strict-radius shrink a no-op, so ties on the radius were
+  counted.
+* `ParCorr` runs its least-squares paths (complete-case tests on data with NaN, the
+  fallback for near-singular tests, `method="ols"` on the CPU) in float64 on centred
+  data, where float32 could give p-values far from `PartialCorr`'s.
+* CI-test results computed on CUDA or MPS are cached under their own key, so a CPU
+  run no longer reads a value computed on a GPU.
+* CDNOTS's kernel orientation score returns NaN (and phase 3 abstains) for a constant
+  column instead of failing on CUDA.
 * `inspect_df` / `causal-ts inspect` run the variance-dependence and latent-factor
   checks on data with a few missing values, with the gaps linearly interpolated (rows
   before a series starts or after it ends left out) and a

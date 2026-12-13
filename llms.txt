@@ -1,12 +1,12 @@
 # Causal-TS
 
-> Causal-TS (`causalts` on PyPI) is an open-source Python library for causal discovery (also called causal structure learning) from stationary and nonstationary multivariate time series. It learns lagged and contemporaneous causal graphs with constraint-based (CDNOTS, CDNOTS+, CEDAR), score-based (LGES, TGES, GES, Lasso-VAR, VARLiNGAM, Granger) and hybrid (GRACE, REAP) methods; provides linear and nonlinear conditional-independence tests on CPU and GPU; and supports regime discovery, LUCID latent-confounder correction, missing and mixed data, and optional DoWhy effect estimation. Install with `pip install causalts`.
+> Causal-TS (`causalts` on PyPI) is an open-source Python library for causal discovery (also called causal structure learning) from stationary and nonstationary multivariate time series. It learns lagged and contemporaneous causal graphs with constraint-based (CDNOTS, CDNOTS+, CEDAR), score-based (LGES, TGES, GES, Lasso-VAR, VARLiNGAM, Granger) and hybrid (GRACE, REAP) methods; provides linear and nonlinear conditional-independence tests on CPU and GPU; and supports regime discovery, LUCID latent-confounder correction, missing and mixed data, and optional DoWhy effect estimation. Install with `pip install causalts` (add `causalts[torch]` for the torch/GPU backend of the CI tests, or `causalts[grace]` for GRACE).
 
 ## Algorithms
 
 - **CDNOTS** — Constraint-based causal discovery for nonstationary time series. Detects nonstationarity via a time-index variable C. Fast with linear CI tests, works well for small-to-medium dimensionality.
 - **CEDAR** — Causal Edge Discovery for AutoRegressive processes. Uses lag selection (distance correlation) followed by pairwise CI testing. Most scalable algorithm (linear in d). Includes MCI pruning.
-- **GRACE** (`run_grace`) — Hybrid method: a directed candidate graph (CDNOTS by default, or any method's graph) + neural gated refinement with L0 regularization (Hard Concrete gates). Best for high-dimensional data (d >= 20). Automatically prunes false positives.
+- **GRACE** (`run_grace`) — Hybrid method: a directed candidate graph (CDNOTS by default, or any method's graph) + neural gated refinement with L0 regularization (Hard Concrete gates). Best for high-dimensional data (d >= 20). Automatically prunes false positives. Needs `pip install "causalts[grace]"` (PyTorch and Lightning).
 - **REAP** (`run_reap`) — Same candidate graph, refined by a regression-based grow-shrink: backward elimination drops each target's weak parents by partial F-tests, then grow rounds add missed lagged parents and shrink again. No training, much faster than GRACE.
 - **LGES / TGES / GES** (`causalts.lges.lges_discovery`, `tges_discovery`, `causalts.baselines.ges_discovery`) — Score-based: embed the series with its lagged copies and search Markov equivalence classes for the best BIC score, forbidding edges from the present into the past. LGES (Less Greedy Equivalence Search) inserts edges more conservatively than GES; TGES adds time tiers and orients more edges by them. Linear-Gaussian score, no nonstationarity node.
 - **Lasso-VAR / Granger / VARLiNGAM** (`causalts.baselines.lasso_var_discovery`, `granger_discovery`, `varlingam_discovery`) — Score-based (VAR): a lagged parent is a non-zero coefficient of a fitted (L1-penalised for Lasso-VAR and Granger) vector autoregression. Lagged edges only, except VARLiNGAM, which also orients contemporaneous edges from non-Gaussian residuals. Linear, no nonstationarity node.
@@ -21,7 +21,7 @@ After `pip install`, the `causal-ts` command is available:
 causal-ts -s 42 generate --dataset ex1 -T 500
 
 # Run causal discovery (choose algorithm and CI test with -a / --ci-test)
-causal-ts -s 42 -d cpu discover data.csv -a cdnots --ci-test parcorr-gpu --max-lag 3
+causal-ts -s 42 -d cpu discover data.csv -a cdnots --ci-test parcorr --max-lag 3
 causal-ts -s 42 -d cpu discover data.csv -a cdnots --ci-test splitkci --max-lag 3
 causal-ts -s 42 -d cpu discover data.csv -a cdnots --ci-test dfcit --max-lag 3
 causal-ts -s 42 -d cpu discover data.csv -a cdnots --ci-test linsig --max-lag 3
@@ -52,11 +52,11 @@ Global options: `-o` output dir, `-s` seed, `-d` device (cpu/cuda/mps), `-v` ver
 
 ```python
 from causalts import run_cdnots
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 import pandas as pd, numpy as np
 
 df = pd.read_csv("data.csv")
-ci_test = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+ci_test = ParCorr(np.zeros((2, 2)), device="cpu")
 
 result = run_cdnots(
     df=df,
@@ -84,9 +84,9 @@ CDNOTS+ adds a two-phase MCI skeleton to CDNOTS. Phase 1 finds parent supersets;
 
 ```python
 from causalts import run_cdnots_plus
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 
-ci_test = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+ci_test = ParCorr(np.zeros((2, 2)), device="cpu")
 
 result = run_cdnots_plus(
     df=df,
@@ -105,9 +105,9 @@ Parameters: same as `run_cdnots` plus `max_conds_py` and `max_conds_px` (max par
 
 ```python
 from causalts import run_cedar
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 
-ci_test = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+ci_test = ParCorr(np.zeros((2, 2)), device="cpu")
 
 result = run_cedar(
     df=df,
@@ -128,6 +128,8 @@ result = run_cedar(
 ```
 
 ### GRACE
+
+GRACE needs the `grace` extra (`pip install "causalts[grace]"`); REAP runs on a plain install.
 
 ```python
 from causalts import run_grace, run_reap
@@ -198,22 +200,22 @@ The choice of CI test is the most important decision — it determines speed, ac
 
 Benchmarks below come from CDNOTS on ex1 (5-var nonlinear), ex2 (6-var linear), ex3 (11-var linear).
 
-### ParCorrGPU — Partial Correlation (Linear only)
+### ParCorr — Partial Correlation (Linear only)
 
 ```python
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
-ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+from causalts.ci_tests.parcorr import ParCorr
+ci = ParCorr(np.zeros((2, 2)), device="cpu")
 ```
 
 - **Detects:** Linear relationships only. Blind to nonlinear effects.
 - **Speed:** Near-instant. Analytic p-value, no permutation.
 - **Use when:** Data is approximately linear, or as a fast first pass at any scale.
 
-### GCMIGPU — Gaussian Copula + Partial Correlation (Monotone nonlinear)
+### GCMI — Gaussian Copula + Partial Correlation (Monotone nonlinear)
 
 ```python
-from causalts.ci_tests.gcmi_gpu import GCMIGPU
-ci = GCMIGPU(np.zeros((2, 2)), device="cpu")
+from causalts.ci_tests.gcmi import GCMI
+ci = GCMI(np.zeros((2, 2)), device="cpu")
 ```
 
 - **Detects:** Linear and monotone nonlinear relationships. Cannot detect non-monotone (e.g. Y=X² centred).
@@ -221,11 +223,11 @@ ci = GCMIGPU(np.zeros((2, 2)), device="cpu")
 - **Speed:** Near-instant. Analytic p-value.
 - **Use when:** Mild nonlinearity or skewed/heavy-tailed distributions; speed is critical.
 
-### KCIGPU — Kernel CI Test (Nonlinear)
+### KCI — Kernel CI Test (Nonlinear)
 
 ```python
-from causalts.ci_tests.kci_gpu import KCIGPU
-ci = KCIGPU(np.zeros((2, 2)), device="cpu", approx="hbe")
+from causalts.ci_tests.kci import KCI
+ci = KCI(np.zeros((2, 2)), device="cpu", approx="hbe")
 ```
 
 - **Detects:** Arbitrary nonlinear dependencies. Uses all T points — no split bias.
@@ -233,11 +235,11 @@ ci = KCIGPU(np.zeros((2, 2)), device="cpu", approx="hbe")
 - **Key params:** `approx='hbe'` (default, 3-moment gamma), `'gamma'` (2-moment), `'perm'` (permutation).
 - **Use when:** General nonlinear data; most robust to near-collinear conditioning sets.
 
-### SplitKCIGPU — Bias-Controlled Kernel CI (Nonlinear, fast)
+### SplitKCI — Bias-Controlled Kernel CI (Nonlinear, fast)
 
 ```python
-from causalts.ci_tests.splitkci_gpu import SplitKCIGPU
-ci = SplitKCIGPU(np.zeros((2, 2)), device="cpu", pval_method="gamma")
+from causalts.ci_tests.splitkci import SplitKCI
+ci = SplitKCI(np.zeros((2, 2)), device="cpu", pval_method="gamma")
 ```
 
 - **Detects:** Arbitrary nonlinear dependencies. Splits data: trains KRR on one half, tests on the other — eliminates KRR overfitting bias.
@@ -246,11 +248,11 @@ ci = SplitKCIGPU(np.zeros((2, 2)), device="cpu", pval_method="gamma")
 - **Limitation:** Uses n/2 points for testing — power improves with larger T. Can be noisy under near-collinear conditioning.
 - **Use when:** Nonlinear data with sufficient samples. Best nonlinear speed/accuracy tradeoff.
 
-### DFCITGPU — Distribution-Free CI Test (Nonlinear, highest recall)
+### DFCIT — Distribution-Free CI Test (Nonlinear, highest recall)
 
 ```python
-from causalts.ci_tests.dfcit_gpu import DFCITGPU
-ci = DFCITGPU(np.zeros((2, 2)), device="cpu", n_perm=500)
+from causalts.ci_tests.dfcit import DFCIT
+ci = DFCIT(np.zeros((2, 2)), device="cpu", n_perm=500)
 ```
 
 - **Detects:** Arbitrary dependencies via empirical conditional CDFs. Fully distribution-free. Handles mixed discrete-continuous columns natively.
@@ -259,11 +261,11 @@ ci = DFCITGPU(np.zeros((2, 2)), device="cpu", n_perm=500)
 - **Limitation:** False-positive rate can rise under near-collinear conditioning at large T.
 - **Use when:** Nonlinear data when recall is the priority; distribution-free guarantee needed.
 
-### LinSigCIGPU — Linear-Signature-Kernel CI Test (Path-space / SDEs)
+### LinSig — Linear-Signature-Kernel CI Test (Path-space / SDEs)
 
 ```python
-from causalts.ci_tests.linsig_gpu import LinSigCIGPU
-ci = LinSigCIGPU(np.zeros((2, 2)), device="cpu", sigma="median", time_delay_dim=3)
+from causalts.ci_tests.linsig import LinSig
+ci = LinSig(np.zeros((2, 2)), device="cpu", sigma="median", time_delay_dim=3)
 ```
 
 - **Detects:** Dependencies in path-space via a closed-form linear signature kernel (Goursat PDE recursion) + classic KCI conditioning + gamma/HBE null. Captures temporal trajectory structure beyond pointwise correlations.
@@ -271,11 +273,11 @@ ci = LinSigCIGPU(np.zeros((2, 2)), device="cpu", sigma="median", time_delay_dim=
 - **Key params:** `sigma="median"`, `time_delay_dim=3` (path window size), `approx='hbe'`, `ridge=1e-3` (KCI ridge, relative to the kernel's scale). Cannot adjust for a trend-like conditioning variable such as CDNOTS's C node.
 - **Use when:** Data comes from continuous-time stochastic processes or SDEs where the *path* of a variable matters, not just its pointwise value; a fast, dependency-free signature baseline.
 
-### RCOTGPU — Randomized Conditional Correlation (Nonlinear, fast)
+### RCoT — Randomized Conditional Correlation (Nonlinear, fast)
 
 ```python
-from causalts.ci_tests.pyRcot_gpu import RCOTGPU
-ci = RCOTGPU(np.zeros((2, 2)), device="cpu")
+from causalts.ci_tests.rcot import RCoT
+ci = RCoT(np.zeros((2, 2)), device="cpu")
 ```
 
 - **Detects:** Nonlinear dependencies via Random Fourier Features approximation to kernel CI.
@@ -283,11 +285,11 @@ ci = RCOTGPU(np.zeros((2, 2)), device="cpu")
 - **Limitation:** RFF approximation quality depends on bandwidth; can be inconsistent on strongly nonlinear data.
 - **Use when:** Fast nonlinear option; runtime-constrained settings.
 
-### CMIknnGPU — k-NN Conditional Mutual Information (Nonlinear, accurate)
+### CMIknn — k-NN Conditional Mutual Information (Nonlinear, accurate)
 
 ```python
-from causalts.ci_tests.cmiknn_gpu import CMIknnGPU
-ci = CMIknnGPU(np.zeros((2, 2)), device="cpu", k=0.2, early_stop=True)
+from causalts.ci_tests.cmiknn import CMIknn
+ci = CMIknn(np.zeros((2, 2)), device="cpu", k=0.2, early_stop=True)
 ```
 
 - **Detects:** Arbitrary nonlinear dependencies via k-NN density estimation. No bandwidth tuning.
@@ -348,7 +350,7 @@ ci = RIFTCI(np.zeros((2, 2)))  # "rift": also adjusts for interactions/wiggly ef
 
 ```
 Is data approximately linear?
-  YES → parcorr-gpu (instant). Mild nonlinearity / skewed? → gcmi (instant).
+  YES → parcorr (instant). Mild nonlinearity / skewed? → gcmi (instant).
   NO  ↓
 
 Need speed or have limited compute?
@@ -361,19 +363,19 @@ High collinearity in conditioning sets?
 
 Special cases:
   Stochastic processes / SDEs      → linsig
-  Runtime-constrained              → parcorr-gpu or gcmi
+  Runtime-constrained              → parcorr or gcmi
   Regression-based residual test   → gcm; sign-changing covariance → wgcm;
     conditional-mean only          → pcm
   Additive nonlinear, fast         → raft; interacting or wiggly Z → rift
 ```
 
 **Key tradeoffs:**
-- Large variable sets: kernel tests lose power as conditioning sets grow; parcorr-gpu and gcmi scale better.
+- Large variable sets: kernel tests lose power as conditioning sets grow; parcorr and gcmi scale better.
 - Weak edges: nonlinear tests need more data than linear tests to detect low-coefficient edges.
 - Near-collinear conditioning: kci is most robust; dfcit can over-discover; splitkci can be noisy.
 - gcmi is NOT a true MI estimator: cannot detect non-monotone relationships.
 
-GPU tests accept `device="cpu"/"cuda"/"mps"`. CDNOTS and CEDAR overwrite CI test data internally, so pass placeholder data at construction: `ParCorrGPU(np.zeros((2,2)), device="cpu")`.
+GPU tests accept `device="cpu"/"cuda"/"mps"`. CDNOTS and CEDAR overwrite CI test data internally, so pass placeholder data at construction: `ParCorr(np.zeros((2,2)), device="cpu")`.
 
 ## Choosing an Algorithm
 
@@ -433,9 +435,9 @@ All algorithms output graphs as numpy arrays with shape `(n_vars, n_vars, max_la
 
 ## Practical Tips and Common Pitfalls
 
-- **MPS (Apple Silicon):** ParCorrGPU with `device="mps"` may fail on `linalg_lstsq` — use `device="cpu"` or set `PYTORCH_ENABLE_MPS_FALLBACK=1`. GRACE auto-detects and falls back.
+- **MPS (Apple Silicon):** ParCorr with `device="mps"` may fail on `linalg_lstsq` — use `device="cpu"` or set `PYTORCH_ENABLE_MPS_FALLBACK=1`. GRACE auto-detects and falls back.
 - **CDNOTS output includes C:** When `include_C=True`, the output graph has shape `(n_vars+1, n_vars+1, ...)`. The last row/column is the time-index variable C. For evaluation against ground truth, trim: `graph[:n_vars, :n_vars, :]`.
-- **Start simple:** Run ParCorrGPU first — it takes seconds. If the graph looks sparse and you suspect nonlinear effects, re-run with SplitKCI or DFCIT. Run `causal-ts ci-test-info` for a full decision guide.
+- **Start simple:** Run ParCorr first — it takes seconds. If the graph looks sparse and you suspect nonlinear effects, re-run with SplitKCI or DFCIT. Run `causal-ts ci-test-info` for a full decision guide.
 - **Significance level (alpha):** Use `alpha=0.01` as the default. At `alpha=0.05` the skeleton is noisier, and CDNOTS+ becomes net negative. For small samples (T < 300), consider `alpha=0.1` to improve recall. `run_cdnots_plus` and `discover -a cdnots+` default to 0.01; CDNOTS and GRACE default to 0.05 — override with `--alpha 0.01`. Cedar ignores `--alpha`: set `--alpha-cond1` and `--alpha-cond2`.
 - **max_lag:** Setting this too high inflates the search space and increases false positives. Use domain knowledge. If unsure, start with max_lag=3-5 and increase if important lags are missed.
 - **Sample size vs variables:** As a rule of thumb, you need T >> d * max_lag for reliable results. With T=500 and d=5, max_lag=5, you have 500 samples for 25 possible lagged relationships — workable. With T=500 and d=20, max_lag=5, you have 500 samples for 400 relationships — use GRACE.

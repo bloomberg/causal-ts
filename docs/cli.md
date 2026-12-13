@@ -45,8 +45,8 @@ The report has six blocks:
 | `warnings` | Data-health flags (heavy missingness, constant columns, too few rows, more variables than time steps), and a note when the variance-dependence or latent-factor check ran with a few missing values interpolated |
 
 The recommendation is always `algorithm: cdnots`, with a CI test chosen from the
-facts (`cmiknn-mixed-gpu` for discrete/mixed columns, `rcot` when variance-only
-parents are detected, `raft` for nonlinear data, otherwise `parcorr-gpu`).
+facts (`cmiknn-mixed` for discrete/mixed columns, `rcot` when variance-only
+parents are detected, `raft` for nonlinear data, otherwise `parcorr`).
 `refine` names an optional second step that refines that graph's lagged edges:
 `reap` (with `refine_params` `{"contemporaneous": true}`, i.e. `--contemporaneous`,
 which re-adds lag-0 edges), or `grace` when variance-only parents are detected
@@ -81,7 +81,8 @@ causal-ts discover DATA.csv [OPTIONS]
 | Flag | Default | Description |
 |------|---------|-------------|
 | `-a, --algorithm` | `cdnots` | `cdnots`, `cdnots+`, `cedar`, `grace`, `grace-ss`, `reap`, the score-based `lges`, `tges`, `ges`, `lasso-var`, `granger`, `varlingam`, and tigramite's `pcmci`, `pcmciplus`, `lpcmci` |
-| `--ci-test` | `parcorr-gpu` | CI test — see `ci-test-info`. For `grace`, `grace-ss` and `reap` it builds the candidate graph; unset, they pick `parcorr-gpu` on CUDA, else CPU `parcorr` |
+| `--ci-test` | `parcorr` | CI test — see `ci-test-info`. For `grace`, `grace-ss` and `reap` it builds the candidate graph. The former names `parcorr-gpu`, `cmiknn-gpu` and `cmiknn-mixed-gpu` are accepted as aliases (`summary.json` then records `ci_test_requested`) |
+| `--ci-backend` | `auto` | Array library of the CI test: `auto` (NumPy on the CPU, torch on a GPU), `numpy` or `torch` (needs `pip install "causalts[torch]"`). Recorded in `summary.json` as `ci_backend`, with the test's resolved device and backend under `ci_execution` |
 | `--max-lag INT` | `3` | Maximum time lag |
 | `--alpha FLOAT` | `0.01` for `cdnots+`, else `0.05` | Significance level for `cdnots`, `cdnots+`, `grace`, `grace-ss`, `reap`; Cedar uses `--alpha-cond1`/`--alpha-cond2`; for `pcmci`, `pcmciplus`, `lpcmci` see [Tigramite methods](#tigramite-methods) |
 | `--lag-list TEXT` | — | Comma-separated explicit lags, e.g. `1,3,12` (`cdnots` and `cdnots+` only; other algorithms use `--max-lag`) |
@@ -124,7 +125,7 @@ assumed (`assume_ar1=True`).
 
 ### GRACE- and REAP-specific
 
-`--algorithm reap` is REAP, the regression-based refinement; it is the same as `--algorithm grace --refine shrink`. Algorithms registered by third-party packages through the `causalts.algorithms` entry point also appear as `--algorithm` choices.
+`--algorithm reap` is REAP, the regression-based refinement; it is the same as `--algorithm grace --refine shrink`. The neural gates (`grace`, `grace-ss`) need `pip install "causalts[grace]"`; REAP needs no extra. Algorithms registered by third-party packages through the `causalts.algorithms` entry point also appear as `--algorithm` choices.
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -193,17 +194,17 @@ values, `pcmci` and `pcmciplus` take `--impute pairwise_complete`, `mi` or
   `pc_alpha=0.2`) and the `pc_alpha` of PCMCI+ (default `0.01`) and LPCMCI
   (default `0.05`). Unset, each method keeps its default; `summary.json`
   records the value as `alpha` and the parameter it set as `alpha_parameter`.
-- **`--ci-test`**: left at its default, tigramite's own ParCorr runs; an explicit
-  `--ci-test parcorr-gpu` runs causal-ts ParCorrGPU through an adapter (a note is
-  logged).
-  `gpdc`, `gpdc_torch`, `robust_parcorr` and `parcorr_mult` are tigramite's
-  own tests, valid only with these three methods. `parcorr`, `cmiknn` and
-  `gsquared` are names both tigramite and causal-ts use; with these methods
-  they run **tigramite's** test (a note is logged), seeded by `-s`. `--device`
-  does not apply to tigramite's tests. Any other `--ci-test` is a causal-ts
-  test, run through an adapter. Tests that track discrete columns
-  (`cmiknn-mixed-gpu`) are an error here; use them with `cdnots`, `cdnots+`,
-  `grace` or `reap`.
+- **`--ci-test`**: a causal-ts name (`parcorr`, the default, `cmiknn`, `kci`,
+  ...) runs the causal-ts test through an adapter, as with every other algorithm.
+  `tigramite:<name>` runs tigramite's own test of that name
+  (`tigramite:parcorr`, `tigramite:cmiknn`, `tigramite:gsquared`, `tigramite:gpdc`,
+  ...; hyphens or underscores), seeded by `-s`; `gpdc`, `gpdc_torch`,
+  `robust_parcorr` and `parcorr_mult`, which only tigramite has, also work
+  without the prefix. These are valid only with the three PCMCI methods.
+  `--device` does not apply to tigramite's tests. `summary.json` records the
+  name as `ci_test` and who implements it as `ci_test_provider` (`causal-ts`
+  or `tigramite`). Tests that track discrete columns (`cmiknn-mixed`) are an
+  error here; use them with `cdnots`, `cdnots+`, `grace` or `reap`.
 - **`dfcit`** sizes its block-shuffle null from its own significance level, so
   it is built at the smallest level the method tests at (`--alpha` if given,
   else the method's defaults: `0.01` for PCMCI+, `0.05` for PCMCI and LPCMCI).

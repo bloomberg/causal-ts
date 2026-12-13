@@ -15,7 +15,8 @@ import pytest
 pytest.importorskip("tigramite")
 
 from causalts import tigramite_discovery as td  # noqa: E402
-from causalts.ci_tests import ParCorrGPU  # noqa: E402
+from causalts import tigramite_result as _tr  # noqa: E402
+from causalts.ci_tests import ParCorr  # noqa: E402
 
 
 def _chain(T=300, seed=0):
@@ -107,13 +108,15 @@ def test_graph_to_binary_rejects_unknown_policies(kw):
 @pytest.mark.parametrize(
     "name, cls, module",
     [
-        ("parcorr", "ParCorr", "parcorr"),
-        ("CMIknn", "CMIknn", "cmiknn"),
+        ("tigramite:parcorr", "ParCorr", "parcorr"),
+        ("Tigramite:CMIknn", "CMIknn", "cmiknn"),
         ("gpdc", "GPDC", "gpdc"),
+        ("tigramite:gpdc", "GPDC", "gpdc"),
         ("robust-parcorr", "RobustParCorr", "robust_parcorr"),
         ("parcorr_mult", "ParCorrMult", "parcorr_mult"),
-        ("cmiknn_mixed", "CMIknnMixed", "cmiknn_mixed"),
-        ("gsquared", "Gsquared", "gsquared"),
+        ("tigramite:cmiknn_mixed", "CMIknnMixed", "cmiknn_mixed"),
+        ("tigramite:cmiknn-mixed", "CMIknnMixed", "cmiknn_mixed"),
+        ("tigramite:gsquared", "Gsquared", "gsquared"),
     ],
 )
 def test_make_tigramite_ci_test_builds_named_tests(name, cls, module):
@@ -122,13 +125,98 @@ def test_make_tigramite_ci_test_builds_named_tests(name, cls, module):
     assert type(test).__name__ == cls
 
 
+@pytest.mark.parametrize(
+    "name, cls",
+    [
+        ("parcorr", "ParCorr"),
+        ("parcorr-gpu", "ParCorr"),
+        ("cmiknn", "CMIknn"),
+        ("cmiknn-gpu", "CMIknn"),
+        ("cmiknn-mixed", "CMIknnMixed"),
+        ("gsquared", "CausalLearnGsq"),
+        ("kci", "KCI"),
+    ],
+)
+def test_make_tigramite_ci_test_registry_names_build_causalts_tests(chain, name, cls):
+    test = td._make_tigramite_ci_test(name, chain)
+    assert isinstance(test, td.CITestAdapter)
+    assert type(test._gpu_test).__name__ == cls
+
+
+def test_resolve_pcmci_ci_test_namespace():
+    from causalts.tigramite_result import is_tigramite_ci_test, resolve_pcmci_ci_test
+
+    assert resolve_pcmci_ci_test("parcorr") == ("causal-ts", "parcorr")
+    assert resolve_pcmci_ci_test("cmiknn-mixed-gpu") == ("causal-ts", "cmiknn-mixed")
+    assert resolve_pcmci_ci_test(" TIGRAMITE:robust-parcorr") == (
+        "tigramite",
+        "robust_parcorr",
+    )
+    assert resolve_pcmci_ci_test("gpdc_torch") == ("tigramite", "gpdc_torch")
+    assert is_tigramite_ci_test("tigramite:parcorr")
+    assert not is_tigramite_ci_test("parcorr")
+    assert not is_tigramite_ci_test("no-such-test")
+    with pytest.raises(ValueError, match="Unknown tigramite CI test"):
+        resolve_pcmci_ci_test("tigramite:kci")
+    with pytest.raises(ValueError, match="Unknown CI test"):
+        resolve_pcmci_ci_test("hsic")
+    # a case variant of a causal-ts name never falls through to tigramite's
+    for variant in ("Parcorr", "PARCORR", "CMIknn", "ParCorr-GPU", "cmiknn_mixed"):
+        with pytest.raises(ValueError, match="causal-ts names are lower case"):
+            resolve_pcmci_ci_test(variant)
+        assert not is_tigramite_ci_test(variant)
+    assert resolve_pcmci_ci_test("GPDC") == ("tigramite", "gpdc")
+    # the tigramite: hint only names tests tigramite has
+    with pytest.raises(ValueError, match="tigramite:parcorr"):
+        resolve_pcmci_ci_test("Parcorr")
+    with pytest.raises(ValueError, match="'cmiknn-mixed'"):
+        resolve_pcmci_ci_test("CMIknn_Mixed")
+    # ... and only ones the wrappers can run (cmiknn_mixed needs a data-type
+    # mask they do not pass)
+    for name in ("KCI", "cmiknn_mixed", "CMIknn_Mixed_GPU"):
+        with pytest.raises(ValueError) as err:
+            resolve_pcmci_ci_test(name)
+        assert "tigramite:" not in str(err.value), name
+    assert _tr.tigramite_alternative("cmiknn") == "tigramite:cmiknn"
+    assert _tr.tigramite_alternative("cmiknn-mixed") is None
+
+
+def test_default_pcmci_on_gappy_data_with_fdr_points_to_tigramite_parcorr():
+    """The default is the causal-ts parcorr, which abstains on untestable
+    queries, so FDR on gappy data raises; tigramite:parcorr keeps the old run."""
+    pytest.importorskip("tigramite")
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(rng.standard_normal((200, 3)), columns=list("abc"))
+    df.iloc[5:15, 1] = np.nan
+    kw = dict(tau_max=1, impute="pairwise_complete", fdr_method="fdr_bh")
+    with pytest.raises(ValueError, match="tigramite:parcorr"):
+        td.run_pcmci(df, **kw)
+    td.run_pcmci(df, ci_test="tigramite:parcorr", **kw)
+
+
+def test_tigramite_only_ci_kwargs_on_a_causal_ts_test_raise():
+    """Options written for tigramite's ParCorr must not be dropped silently now
+    that the default is the causal-ts parcorr."""
+    pytest.importorskip("tigramite")
+    df = pd.DataFrame(np.random.default_rng(0).standard_normal((120, 3)))
+    for ci_test in (None, "parcorr"):
+        with pytest.raises(ValueError, match="tigramite:parcorr"):
+            td._make_tigramite_ci_test(ci_test, df, None, significance="shuffle_test")
+    with pytest.raises(ValueError, match="not options of the causal-ts"):
+        _tr.run_tigramite_algorithm(
+            "pcmciplus", df, max_lag=1, ci_kwargs={"significance": "shuffle_test"}
+        )
+    # options the test does take still pass
+    td._make_tigramite_ci_test("parcorr", df, None, method="ols")
+
+
 def test_make_tigramite_ci_test_forwards_kwargs_and_passes_objects_through():
-    t = td._make_tigramite_ci_test("parcorr", significance="shuffle_test")
+    t = td._make_tigramite_ci_test("tigramite:parcorr", significance="shuffle_test")
     assert t.significance == "shuffle_test"
     assert td._make_tigramite_ci_test(t) is t
-    wrapped = td._make_tigramite_ci_test(ParCorrGPU(np.zeros((2, 2))))
+    wrapped = td._make_tigramite_ci_test(ParCorr(np.zeros((2, 2))))
     assert isinstance(wrapped, td.CITestAdapter)
-    assert wrapped.measure == "gpu_ParCorrGPU"
+    assert wrapped.measure == "gpu_ParCorr"
     with pytest.raises(ValueError, match="Unknown CI test"):
         td._make_tigramite_ci_test("hsic")
 
@@ -148,7 +236,7 @@ def test_wrappers_require_tigramite(monkeypatch, chain):
 def _adapter(df):
     from tigramite.data_processing import DataFrame as TigDF
 
-    a = td.CITestAdapter(ParCorrGPU(np.zeros((2, 2))))
+    a = td.CITestAdapter(ParCorr(np.zeros((2, 2))))
     a.set_dataframe(TigDF(df.to_numpy(), var_names=list(df.columns)))
     return a
 
@@ -199,7 +287,14 @@ def test_adapter_run_test_raw_and_stubs(chain):
     assert a.get_analytic_significance(v2, 10, 3) == p2
     assert a.get_shuffle_significance(None, None, v2) == p2
     assert a.get_confidence([(0, -1)], [(1, 0)]) is None
-    assert a.get_model_selection_criterion(1, [(0, -1)]) == 0.0
+    from tigramite.independence_tests.parcorr import ParCorr
+
+    ref = ParCorr()
+    ref.set_dataframe(a.dataframe)
+    for parents in ([(0, -1)], [(0, -1), (2, -2)]):
+        assert a.get_model_selection_criterion(
+            1, parents, tau_max=2
+        ) == ref.get_model_selection_criterion(1, parents, tau_max=2)
     arr = np.ones((2, 3))
     assert a._get_array_hash(arr, np.array([0, 1]), None) == a._get_array_hash(
         arr.copy(), np.array([0, 1]), None
@@ -208,7 +303,7 @@ def test_adapter_run_test_raw_and_stubs(chain):
 
 
 def test_adapter_requires_a_dataframe_and_defaults_before_any_test():
-    a = td.CITestAdapter(ParCorrGPU(np.zeros((2, 2))))
+    a = td.CITestAdapter(ParCorr(np.zeros((2, 2))))
     assert a.get_analytic_significance(0.0, 10, 2) == 0.0
     assert a.get_shuffle_significance(None, None, 0.0) == 0.0
     with pytest.raises(RuntimeError, match="dataframe not set"):
@@ -220,7 +315,7 @@ def test_adapter_extract_data_handles_arrays_and_unknown_values():
         def __init__(self, values):
             self.values = values
 
-    a = td.CITestAdapter(ParCorrGPU(np.zeros((2, 2))))
+    a = td.CITestAdapter(ParCorr(np.zeros((2, 2))))
     arr = np.arange(6.0).reshape(3, 2)
     assert a._extract_data(_DF({0: arr})) is arr
     assert a._extract_data(_DF(arr)) is arr
@@ -255,7 +350,7 @@ def test_run_pcmciplus_orients_a_contemporaneous_collider():
 def test_run_pcmci_with_the_adapter_matches_tigramite_parcorr(chain):
     kw = dict(tau_max=2, alpha_level=0.01)
     G_ref, info_ref = td.run_pcmci(chain, ci_test="parcorr", **kw)
-    G_gpu, info_gpu = td.run_pcmci(chain, ci_test=ParCorrGPU(np.zeros((2, 2))), **kw)
+    G_gpu, info_gpu = td.run_pcmci(chain, ci_test=ParCorr(np.zeros((2, 2))), **kw)
     assert _cross_edges(G_ref) == _cross_edges(G_gpu) == {(0, 1, 1), (1, 2, 1)}
     # Same statistic; conditioning sets can differ slightly between the runs.
     np.testing.assert_allclose(
@@ -316,6 +411,267 @@ def test_run_rpcmci_raises_when_no_annealing_converges(monkeypatch, chain):
     monkeypatch.setattr(tigramite.rpcmci.RPCMCI, "run_rpcmci", lambda self, **kw: None)
     with pytest.raises(RuntimeError, match="no annealings converged"):
         td.run_rpcmci(chain, tau_max=1)
+
+
+@pytest.mark.parametrize(
+    "ci_test, hint",
+    [
+        ("parcorr", "tigramite:parcorr"),
+        ("cmiknn-gpu", "tigramite:cmiknn"),
+        ("kci", "tigramite:parcorr"),
+        (ParCorr(np.zeros((4, 2))), "tigramite:parcorr"),
+    ],
+)
+def test_run_rpcmci_refuses_causalts_tests(chain, ci_test, hint):
+    """Causal-ts tests do not apply RPCMCI's per-regime masks."""
+    try:
+        from ortools.linear_solver import pywraplp  # noqa: F401
+    except ImportError as err:
+        pytest.skip(f"ortools unavailable: {err}")
+    with pytest.raises(ValueError, match=f"sample masks; use .*{hint}"):
+        td.run_rpcmci(chain, tau_max=1, ci_test=ci_test)
+
+
+def _alpha_chain(T=400, seed=0):
+    rng = np.random.default_rng(seed)
+    x = np.zeros((T, 4))
+    for t in range(1, T):
+        e = rng.standard_normal(4)
+        x[t, 0] = 0.5 * x[t - 1, 0] + e[0]
+        x[t, 1] = 0.4 * x[t - 1, 1] + 0.5 * x[t - 1, 0] + e[1]
+        x[t, 2] = 0.3 * x[t - 1, 2] + 0.3 * x[t - 1, 1] + e[2]
+        x[t, 3] = 0.5 * x[t - 1, 3] + e[3]
+    return pd.DataFrame(x, columns=list("abcd"))
+
+
+@pytest.mark.parametrize("wrapper", ["run_pcmciplus", "run_pcmci"])
+def test_parcorr_selects_pc_alpha_like_tigramite_parcorr(wrapper):
+    """With pc_alpha a list, the adapter scores each level with tigramite
+    ParCorr's criterion, so the order of the list does not matter and the
+    graph is tigramite ParCorr's."""
+    df = _alpha_chain()
+    fn = getattr(td, wrapper)
+    graphs = {
+        (name, tuple(grid)): fn(df, tau_max=2, ci_test=name, pc_alpha=grid)[0]
+        for name in ("parcorr", "tigramite:parcorr")
+        for grid in ([0.001, 0.2], [0.2, 0.001])
+    }
+    ref = graphs[("tigramite:parcorr", (0.001, 0.2))]
+    for g in graphs.values():
+        np.testing.assert_array_equal(g, ref)
+
+
+@pytest.mark.parametrize(
+    "call, expected",
+    [
+        (lambda df: td.run_pcmciplus(df, 1, ci_test="dfcit", pc_alpha=0.001), 0.001),
+        (
+            lambda df: td.run_pcmci(
+                df, 1, ci_test="dfcit", pc_alpha=0.2, alpha_level=0.01
+            ),
+            0.01,
+        ),
+        (lambda df: td.run_lpcmci(df, 1, ci_test="dfcit", pc_alpha=0.02), 0.02),
+        (
+            lambda df: td.run_tigramite(
+                df, method="pcalg", tau_max=1, ci_test="dfcit", alpha_level=0.05
+            ),
+            0.01,
+        ),
+        (
+            lambda df: td.run_pcmciplus(
+                df, 1, ci_test="dfcit", pc_alpha=0.001, ci_kwargs={"alpha": 0.03}
+            ),
+            0.03,
+        ),
+        (
+            lambda df: _tr.run_tigramite_algorithm(
+                "pcmciplus", df, 1, ci_test="dfcit", alpha=0.001
+            ),
+            0.001,
+        ),
+    ],
+)
+def test_dfcit_by_name_gets_the_runs_smallest_level(monkeypatch, call, expected):
+    """dfcit sizes its shuffle null from alpha: direct wrappers forward the
+    smallest level they test at, as run_tigramite_algorithm does."""
+    import causalts.ci_tests as cts
+
+    seen = []
+    real = cts.create_ci_test
+
+    def spy(name, data, **kw):
+        seen.append(kw.get("alpha"))
+        return real(name, data, **kw)
+
+    monkeypatch.setattr(cts, "create_ci_test", spy)
+    call(_chain(T=60))
+    assert seen == [expected]
+
+
+def test_a_test_registered_over_dfcit_gets_no_alpha():
+    """Level sizing is for the built-in DFCIT: an override whose constructor
+    takes only data is built as is, by the wrappers and the CLI helper."""
+    from causalts import ci_tests
+    from causalts.ci_tests import register_ci_test
+    from causalts.cli import _make_ci_test
+
+    built = []
+
+    class OnlyData(ParCorr):
+        def __init__(self, data):
+            built.append(1)
+            super().__init__(data, device="cpu")
+
+    assert _tr.ci_kwargs_for_level("dfcit", None, 0.01) == {"alpha": 0.01}
+    register_ci_test("dfcit", override=True)(OnlyData)
+    try:
+        assert _tr.ci_kwargs_for_level("dfcit", None, 0.01) == {}
+        td.run_pcmciplus(_chain(T=100), 1, ci_test="dfcit", pc_alpha=0.001)
+        _tr.run_tigramite_algorithm("pcmci", _chain(T=100), 1, ci_test="dfcit")
+        assert len(built) == 2
+        assert isinstance(
+            _make_ci_test("dfcit", np.zeros((4, 2)), None, alpha=0.01), OnlyData
+        )
+    finally:
+        ci_tests._REGISTRY.pop("dfcit", None)
+
+
+@pytest.mark.parametrize(
+    "wrapper, kw, expected",
+    [
+        ("run_pcmciplus", {"pc_alpha": 0.001}, 0.001),
+        ("run_pcmci", {"pc_alpha": 0.2, "alpha_level": 0.01}, 0.01),
+        ("run_pcmciplus", {"pc_alpha": 0.001, "ci_kwargs": {"alpha": 0.03}}, 0.03),
+    ],
+)
+def test_mi_pooled_dfcit_gets_the_runs_smallest_level(
+    monkeypatch, wrapper, kw, expected
+):
+    """impute="mi" sizes the pooled dfcit by the run's level too."""
+    import causalts.ci_tests as cts
+
+    seen = []
+
+    class Built(Exception):
+        pass
+
+    def spy(name, data, **ci_kw):
+        seen.append(ci_kw.get("alpha"))
+        raise Built
+
+    monkeypatch.setattr(cts, "create_ci_test", spy)
+    df = _chain(T=60)
+    df = df.mask(np.random.default_rng(0).random(df.shape) < 0.05)
+    with pytest.raises(Built):
+        getattr(td, wrapper)(df, 1, ci_test="dfcit", impute="mi", **kw)
+    assert seen == [expected]
+
+
+def test_mi_pools_a_test_registered_over_parcorr(monkeypatch):
+    """impute="mi" builds a causal-ts name through the registry, so an
+    override of "parcorr" is the test pooled (tigramite's ParCorr still
+    runs as the built-in ParCorr)."""
+    from causalts import ci_tests
+    from causalts.ci_tests import register_ci_test
+
+    used = []
+
+    class Mine(ParCorr):
+        def __call__(self, *a, **k):
+            used.append(type(self).__name__)
+            return super().__call__(*a, **k)
+
+        def batch_test(self, *a, **k):
+            used.append(type(self).__name__)
+            return super().batch_test(*a, **k)
+
+    df = _chain(T=200)
+    df = df.mask(np.random.default_rng(0).random(df.shape) < 0.05)
+    kw = dict(tau_max=1, impute="mi", impute_kwargs={"m": 2, "seed": 0})
+    try:
+        register_ci_test("parcorr", override=True)(Mine)
+        td.run_pcmciplus(df, ci_test="parcorr", **kw)
+        assert used and set(used) == {"Mine"}
+        used.clear()
+        td.run_pcmciplus(df, **kw)  # the default is "parcorr"
+        assert used and set(used) == {"Mine"}
+        used.clear()
+        td.run_pcmciplus(df, ci_test="tigramite:parcorr", **kw)
+        assert not used
+    finally:
+        ci_tests._REGISTRY.pop("parcorr", None)
+
+
+def test_provenance_tells_user_classes_from_built_ins(chain):
+    """A class from outside causal-ts, or one registered over a built-in name,
+    is reported as "user" with its class; built-ins and aliases as causal-ts."""
+    from causalts import ci_tests
+    from causalts.ci_tests import register_ci_test
+
+    class Mine(ParCorr):
+        pass
+
+    def prov(ci_test):
+        _, info = td.run_pcmciplus(chain, tau_max=1, ci_test=ci_test)
+        rec = dict(info["ci_test"])
+        rec.pop("execution", None)
+        return rec
+
+    assert prov("parcorr") == {"provider": "causal-ts", "name": "parcorr"}
+    assert prov("parcorr-gpu") == {"provider": "causal-ts", "name": "parcorr"}
+    assert prov(ParCorr(chain.to_numpy())) == {
+        "provider": "causal-ts",
+        "name": "ParCorr",
+    }
+    assert prov("tigramite:parcorr") == {"provider": "tigramite", "name": "ParCorr"}
+    cls = f"{Mine.__module__}.{Mine.__qualname__}"
+    assert prov(Mine(chain.to_numpy())) == {
+        "provider": "user",
+        "name": "Mine",
+        "class": cls,
+    }
+    register_ci_test("parcorr", override=True)(Mine)
+    try:
+        assert prov("parcorr") == {"provider": "user", "name": "parcorr", "class": cls}
+    finally:
+        ci_tests._REGISTRY.pop("parcorr", None)
+
+
+@pytest.mark.parametrize("pc_alpha", [None, [0.01, 0.05]])
+def test_auto_pc_alpha_with_a_parcorr_override(chain, pc_alpha):
+    """A ParCorr subclass registered over "parcorr" (the default) gets
+    tigramite ParCorr's criterion, as ParCorr does."""
+    from causalts import ci_tests
+    from causalts.ci_tests import register_ci_test
+
+    class Mine(ParCorr):
+        pass
+
+    G_ref, _ = td.run_pcmciplus(chain, tau_max=1, pc_alpha=pc_alpha)
+    register_ci_test("parcorr", override=True)(Mine)
+    try:
+        G, info = td.run_pcmciplus(chain, tau_max=1, pc_alpha=pc_alpha)
+        np.testing.assert_array_equal(G, G_ref)
+        G, _ = td.run_pcmciplus(
+            chain, tau_max=1, pc_alpha=pc_alpha, ci_test=Mine(chain.to_numpy())
+        )
+        np.testing.assert_array_equal(G, G_ref)
+    finally:
+        ci_tests._REGISTRY.pop("parcorr", None)
+
+
+def test_auto_pc_alpha_refuses_tests_without_a_criterion(chain):
+    with pytest.raises(ValueError, match="ci_test='tigramite:cmiknn' or a single"):
+        td.run_pcmciplus(
+            chain,
+            tau_max=1,
+            ci_test="cmiknn",
+            pc_alpha=[0.01, 0.05],
+            ci_kwargs={"sig_samples": 20},
+        )
+    with pytest.raises(ValueError, match="pass a single pc_alpha"):
+        td.run_pcmciplus(chain, tau_max=1, ci_test="raft", pc_alpha=None)
 
 
 @pytest.mark.parametrize("method", ["pcmciplus", "PCMCI", "lpcmci"])
@@ -568,9 +924,9 @@ def test_discrete_column_ci_tests_are_rejected():
     df["D"] = np.random.default_rng(1).integers(0, 3, len(df)).astype(float)
     ci = create_ci_test("cmiknn-mixed-gpu", df.to_numpy(), device="cpu")
     assert ci.discrete_cols
-    with pytest.raises(ValueError, match="cmiknn-mixed-gpu with cdnots"):
+    with pytest.raises(ValueError, match="cmiknn-mixed with cdnots"):
         run_tigramite_algorithm("pcmciplus", df, 1, ci_test=ci)
-    with pytest.raises(ValueError, match="cmiknn-mixed-gpu with cdnots"):
+    with pytest.raises(ValueError, match="cmiknn-mixed with cdnots"):
         discover_df(df, algorithm="pcmci", max_lag=1, ci_test="cmiknn-mixed-gpu")
 
 
@@ -651,7 +1007,7 @@ def test_cmiknn_mixed_is_refused(chain):
     from causalts.tigramite_result import run_tigramite_algorithm
 
     with pytest.raises(ValueError, match="data-type mask"):
-        run_tigramite_algorithm("pcmciplus", chain, 1, ci_test="cmiknn_mixed")
+        run_tigramite_algorithm("pcmciplus", chain, 1, ci_test="tigramite:cmiknn_mixed")
 
 
 def test_filters_refuse_unresolved_marks_and_run_on_definite_ones():
@@ -703,17 +1059,125 @@ def test_gpdc_torch_without_gpytorch_names_it(monkeypatch, chain):
     assert exc.value.name == "gpytorch"
 
 
-def test_discover_df_warns_when_a_name_means_tigramites_test(chain):
-    import warnings
-
+@pytest.mark.parametrize("algo", ["pcmci", "pcmciplus"])
+@pytest.mark.parametrize(
+    "name, provider, cls",
+    [
+        (None, "causal-ts", "parcorr"),
+        ("tigramite:parcorr", "tigramite", "ParCorr"),
+        ("parcorr", "causal-ts", "parcorr"),
+        ("cmiknn", "causal-ts", "cmiknn"),
+        ("cmiknn-mixed", "causal-ts", "cmiknn-mixed"),
+        ("robust_parcorr", "tigramite", "RobustParCorr"),
+    ],
+)
+def test_pcmci_names_pick_the_provider(chain, algo, name, provider, cls):
+    """Registry names run the causal-ts test, tigramite:<name> and
+    tigramite-only names tigramite's; info["ci_test"] records which."""
     from causalts.inspection import discover_df
 
-    with pytest.warns(UserWarning, match="tigramite's own parcorr"):
-        discover_df(chain, algorithm="pcmciplus", max_lag=1, ci_test="parcorr")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", UserWarning)
-        # tigramite-only name: nothing to confuse it with.
-        discover_df(chain, algorithm="pcmciplus", max_lag=1, ci_test="robust_parcorr")
+    kw = {"ci_kwargs": {"sig_samples": 20}} if name == "cmiknn" else {}
+    res = discover_df(chain, algorithm=algo, max_lag=1, ci_test=name, **kw)
+    rec = dict(res.info["ci_test"])
+    ex = rec.pop("execution", None)
+    assert rec == {"provider": provider, "name": cls}
+    assert (ex is not None) == (provider == "causal-ts")
+    wrapper = td.run_pcmci if algo == "pcmci" else td.run_pcmciplus
+    named = {} if name is None else {"ci_test": name}
+    _, info = wrapper(chain, tau_max=1, **named, **kw)
+    assert {k: v for k, v in info["ci_test"].items() if k != "execution"} == {
+        "provider": provider,
+        "name": cls,
+    }
+
+
+@pytest.mark.parametrize("method", ["fullci", "bivci"])
+def test_value_only_runs_match_tigramite_parcorr(chain, method):
+    """val_only runs ask the test for its statistic alone (get_measure)."""
+    kw = dict(method=method, tau_max=1, val_only=True)
+    _, ref = td.run_tigramite(chain, ci_test="tigramite:parcorr", **kw)
+    _, ours = td.run_tigramite(chain, **kw)
+    np.testing.assert_allclose(ours["val_matrix"], ref["val_matrix"], atol=1e-12)
+
+
+@pytest.mark.parametrize("method", ["fullci", "bivci"])
+@pytest.mark.parametrize("order_independent", [True, False])
+def test_value_only_cmiknn_runs_no_null(chain, monkeypatch, method, order_independent):
+    """val_only asks CMIknn for its statistic alone: no shuffle null, no
+    p-value cache entry, its generator untouched; the values are the full
+    test's statistics."""
+    from causalts.ci_tests import create_ci_test
+    from causalts.ci_tests.cmiknn import CMIknn
+
+    def make():
+        return create_ci_test(
+            "cmiknn",
+            chain.to_numpy(),
+            sig_samples=20,
+            device="cpu",
+            order_independent=order_independent,
+        )
+
+    kw = dict(method=method, tau_max=1)
+    _, full = td.run_tigramite(chain, ci_test=make(), **kw)
+    ci = make()
+    state = ci.random_state.bit_generator.state
+
+    def no_null(*a, **k):
+        raise AssertionError("the null ran")
+
+    monkeypatch.setattr(CMIknn, "_shuffle_significance", no_null)
+    _, vals = td.run_tigramite(chain, ci_test=ci, val_only=True, **kw)
+    # lagged entries: a full run also symmetrises lag 0 by p-value
+    lagged = (slice(None), slice(None), slice(1, None))
+    np.testing.assert_allclose(
+        vals["val_matrix"][lagged], full["val_matrix"][lagged], atol=1e-12
+    )
+    assert not ci.pvalue_cache and ci.n_tests == 0
+    assert ci.random_state.bit_generator.state == state
+
+
+def test_value_only_run_refuses_a_test_without_a_statistic(chain, monkeypatch):
+    real = ParCorr.__call__
+    monkeypatch.setattr(
+        ParCorr, "__call__", lambda self, *a, **k: (real(self, *a, **k)[0], None)
+    )
+    with pytest.raises(ValueError, match="ci_test=.tigramite:parcorr. or"):
+        td.run_tigramite(chain, method="fullci", tau_max=1, val_only=True)
+
+
+def test_pcmci_default_is_the_registry_parcorr(chain):
+    """With no ci_test the PCMCI family runs whatever "parcorr" resolves to (an
+    override included), pc_alpha=None still selects a level, and the default
+    graph matches tigramite's ParCorr."""
+    from causalts import ci_tests
+    from causalts.ci_tests import ParCorr, register_ci_test
+
+    calls = []
+
+    class Mine(ParCorr):
+        def __call__(self, *a, **k):
+            calls.append(1)
+            return super().__call__(*a, **k)
+
+        def batch_test(self, *a, **k):
+            calls.append(1)
+            return super().batch_test(*a, **k)
+
+    G_tig, _ = td.run_pcmciplus(chain, tau_max=1, ci_test="tigramite:parcorr")
+    G_def, info = td.run_pcmciplus(chain, tau_max=1)
+    assert info["ci_test"]["provider"] == "causal-ts"
+    np.testing.assert_array_equal(G_def, G_tig)
+    _, info = td.run_pcmciplus(chain, tau_max=1, pc_alpha=None)
+    assert info["ci_test"]["name"] == "parcorr"
+    _, info = td.run_lpcmci(chain, tau_max=1, ci_test=None)
+    assert info["ci_test"]["provider"] == "causal-ts"
+    register_ci_test("parcorr", override=True)(Mine)
+    try:
+        td.run_pcmci(chain, tau_max=1)
+        assert calls
+    finally:
+        ci_tests._REGISTRY.pop("parcorr", None)
 
 
 def test_filters_refuse_endpoint_conflict_marks():

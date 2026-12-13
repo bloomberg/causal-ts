@@ -16,3 +16,4 @@ python:
       path: .
       extra_requirements:
         - dowhy
+        - grace # autodoc imports GRACE's torch-based helpers (prepare_data)

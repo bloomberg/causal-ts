@@ -94,6 +94,11 @@ class StratifiedCIT(CIT_Base):
     def rejects_inf(self):
         return getattr(self.inner_cit, "rejects_inf", False)
 
+    @property
+    def backend_name(self):
+        """The inner test's array backend (``None`` if it has none)."""
+        return getattr(self.inner_cit, "backend_name", None)
+
     def __init__(
         self,
         data,
@@ -150,10 +155,10 @@ class StratifiedCIT(CIT_Base):
         # that accepts inf (gcmi, cmiknn, dfcit) behaves as it does unwrapped.
         if self.rejects_inf:
             # inner_cit.data is self._data here (set_data and _test_stratum keep
-            # it so), and its own check may be cheaper (ParCorrGPU reads flags
+            # it so), and its own check may be cheaper (ParCorr reads flags
             # cached when the data was assigned).
             check = getattr(self.inner_cit, "_reject_inf", None)
-            if check is None:  # e.g. the CPU PartialCorr (a CondIndTest)
+            if check is None:  # an inner test without its own check
                 check = self._reject_inf
             check(X, Y, condition_set)
 

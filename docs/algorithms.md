@@ -88,7 +88,7 @@ Score-based
 :::{note}
 **Cost of the PC skeleton:** `d` is the number of variables and `p` the largest conditioning set tested (bounded by the maximum degree of the true graph). Each of the roughly d²·L candidate lagged pairs is tested against conditioning sets of size 0..`p` drawn from its neighbours, so the number of tests grows polynomially in `d` with exponent set by `p`. For sparse graphs `p` is small (typically 2–4) and discovery is tractable; for dense graphs `p` grows with `d`.
 
-In practice the **CI test** sets how far CDNOTS scales in `d`: kernel tests (`kci`, `splitkci`) become expensive as conditioning sets grow, while `parcorr-gpu`, `gcmi` and `raft` stay fast. There is no dimension above which another algorithm is required.
+In practice the **CI test** sets how far CDNOTS scales in `d`: kernel tests (`kci`, `splitkci`) become expensive as conditioning sets grow, while `parcorr`, `gcmi` and `raft` stay fast. There is no dimension above which another algorithm is required.
 :::
 
 ## {fas}`circle-nodes;1em;sd-text-primary` CDNOTS
@@ -110,9 +110,9 @@ The skeleton tests at most `max_combinations` conditioning sets per pair and dep
 :::{tab-item} CDNOTS
 ```python
 from causalts import run_cdnots
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
-ci_test = ParCorrGPU(df.values, device="cpu")
+ci_test = ParCorr(df.values, device="cpu")
 res = run_cdnots(
     df=df, indep_test=ci_test, num_lags=3,
     include_C=True, alpha=0.05, stable=True,
@@ -200,9 +200,9 @@ Pairwise algorithm over the O(d²) ordered pairs, designed for autoregressive pr
 
 ```python
 from causalts.cedar import run_cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
-ci_test = ParCorrGPU(df.values, device="cpu")
+ci_test = ParCorr(df.values, device="cpu")
 result = run_cedar(
     df=df, ci_test=ci_test, max_lag=3,
     alpha_cond1=0.01, alpha_cond2=0.01,   # the Python defaults
@@ -231,7 +231,7 @@ result.plot()
 
 **Background knowledge:** Pass `knowledge=CausalKnowledge().forbid_edge("X0", "X1", lags=1).require_edge("X2", "X3", lags=range(1, 4))` to forbid an edge or require one at some lag in a range (see [Background knowledge](api/discovery.md#background-knowledge)). The older `forbidden=` / `required=` lists are deprecated.
 
-**Missing values:** Use per-test complete case for scattered gaps (about 10% or less), where it matches MI at a fraction of the cost. Use BVAR multiple imputation (`impute="mi"`) at heavy missingness (30% or more), with long gap blocks or deep lags, when a stationary VAR is a credible imputation model: in the release benchmark (40-60% missing, CDNOTS and PCMCI+, 50 seeds per setting) it beat complete case in 79 of 80 settings, by .02-.12 F1 for CDNOTS where complete case rarely ran out of rows (much of the larger PCMCI+ gain comes from complete case leaving queries untestable). Between 10% and 30% either is reasonable. For nonlinear tests pooled-p-value MI is experimental, and weak-overlap nonlinear MAR and MNAR remain unsupported; complete case is the safer choice there. MI uses Rubin's rules for `ParCorrGPU` (`GCM` / `PCM` experimental) and experimental pooled p-values for the nonlinear tests (`pooling="auto"` picks D2 and warns), assumes MAR, and cost about 14 times complete-case discovery at `m=10` with `ParCorrGPU` on our linear grid (3-26 times with RaFT and 12-65 times with RCoT). The imputer stays linear-Gaussian with a nonlinear test, so nonlinear value-dependent gaps can make the pooled test over-reject. An untestable CI query (too few complete rows) keeps its adjacency rather than reading as independence. `impute="var_em"` pre-fills once and inflates false positives.
+**Missing values:** Use per-test complete case for scattered gaps (about 10% or less), where it matches MI at a fraction of the cost. Use BVAR multiple imputation (`impute="mi"`) at heavy missingness (30% or more), with long gap blocks or deep lags, when a stationary VAR is a credible imputation model: in the release benchmark (40-60% missing, CDNOTS and PCMCI+, 50 seeds per setting) it beat complete case in 79 of 80 settings, by .02-.12 F1 for CDNOTS where complete case rarely ran out of rows (much of the larger PCMCI+ gain comes from complete case leaving queries untestable). Between 10% and 30% either is reasonable. For nonlinear tests pooled-p-value MI is experimental, and weak-overlap nonlinear MAR and MNAR remain unsupported; complete case is the safer choice there. MI uses Rubin's rules for `ParCorr` (`GCM` / `PCM` experimental) and experimental pooled p-values for the nonlinear tests (`pooling="auto"` picks D2 and warns), assumes MAR, and cost about 14 times complete-case discovery at `m=10` with `ParCorr` on our linear grid (3-26 times with RaFT and 12-65 times with RCoT). The imputer stays linear-Gaussian with a nonlinear test, so nonlinear value-dependent gaps can make the pooled test over-reject. An untestable CI query (too few complete rows) keeps its adjacency rather than reading as independence. `impute="var_em"` pre-fills once and inflates false positives.
 
 **DoWhy integration:** `result.estimate_effect(...)`, `result.fit_scm()`, `result.counterfactual(...)` are available directly on the returned `CedarResult`.
 :::
@@ -375,9 +375,9 @@ Discovery marks which lags link a cause to an effect. `lead_lag_profile()` asks 
 
 ```python
 from causalts import run_cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
-res = run_cedar(df, ParCorrGPU(df.values, device="cpu"), max_lag=8)
+res = run_cedar(df, ParCorr(df.values, device="cpu"), max_lag=8)
 prof = res.lead_lag_profile()       # one row per discovered pair
 prof.plot_surface("A", "B")         # lag-score surface with the lag path
 ```
