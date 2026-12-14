@@ -196,6 +196,13 @@ def infer_nonsta_dir(X, Y, c_indx, width="empirical", backend=None):
     # then abstains.
     if be.item(xp.any(std_X == 0)) or be.item(xp.any(std_Y == 0)):
         return float("nan")
+    # A constant C (every column) carries no time information: the distances
+    # the medians are taken over are zero in exact arithmetic, but float32
+    # rounding can leave tiny positive ones (on some BLAS builds), giving a
+    # meaningless finite score. NaN, so phase three abstains.
+    c_rows = xp.reshape(tensor_C, (T, -1))
+    if be.item(xp.all(xp.max(c_rows, axis=0) == xp.min(c_rows, axis=0))):
+        return float("nan")
     tensor_X = _standardize(tensor_X, std_X, X.ndim)
     tensor_Y = _standardize(tensor_Y, std_Y, Y.ndim)
 

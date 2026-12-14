@@ -440,5 +440,11 @@ def test_kci_forced_partial_matches_full(T, dz, approx, monkeypatch, spy):
     else:  # the unconditional test has no eigensolve
         assert spy == []
     assert s_part == s_full
-    # float32 rounding of the kept eigenpairs (~5e-6 relative in p).
-    assert p_part == pytest.approx(p_full, rel=3e-5, abs=1e-9)
+    if approx == "bootstrap":
+        # A count over nperms null draws: rounding of the eigenpairs moves the
+        # draws nearest the statistic across it (3 of 200 on Windows).
+        assert abs(p_part - p_full) <= 5 / kw["nperms"]
+        return
+    # float32 rounding of the kept eigenpairs: ~5e-6 relative in p on macOS,
+    # up to 3.3e-5 with Linux's LAPACK at p ~ 6e-5 (a small tail magnifies it).
+    assert p_part == pytest.approx(p_full, rel=1e-4, abs=1e-9)
