@@ -429,7 +429,7 @@ def test_no_internal_code_branches_on_a_former_name():
     for path in (root / "causalts").rglob("*.py"):
         if path.name == "__init__.py" and path.parent.name == "ci_tests":
             continue  # the alias table itself
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         for alias in ALIASES:
             for quote in ('"', "'"):
                 if f"{quote}{alias}{quote}" in text:
