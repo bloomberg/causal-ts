@@ -167,9 +167,9 @@ def test_degenerate_input_gives_nan_on_both_backends(case):
 
 
 @pytest.mark.parametrize("backend", ["numpy", "torch"])
-@pytest.mark.parametrize("constant", ["X", "Y"])
+@pytest.mark.parametrize("constant", ["X", "Y", "C"])
 def test_constant_input_returns_nan_before_the_solve(backend, constant, monkeypatch):
-    """A zero-variance X or Y gives NaN before any kernel solve: on CUDA the
+    """A zero-variance X, Y or C gives NaN before any kernel solve: on CUDA the
     eigensolver raises on the all-NaN kernel instead of passing NaN through.
     Simulated on CPU with a solver that raises. (No warning check: the
     function's own ``np.errstate(ignore)`` would hide one anyway.)"""
@@ -190,11 +190,13 @@ def test_constant_input_returns_nan_before_the_solve(backend, constant, monkeypa
     n = 50
     X = pd.DataFrame({0: rng.standard_normal(n)})
     Y = pd.Series(rng.standard_normal(n), name=1)
+    c = pd.DataFrame({"c": np.arange(n) / n})
     if constant == "X":
         X = pd.DataFrame({0: np.full(n, 3.0)})
-    else:
+    elif constant == "Y":
         Y = pd.Series(np.full(n, -2.0), name=1)
-    c = pd.DataFrame({"c": np.arange(n) / n})
+    else:  # a constant C: on some BLAS builds rounding left a finite score
+        c = pd.DataFrame({"c": np.full(n, 0.7)})
     assert np.isnan(infer_nonsta_dir(X, Y, c, "median", backend=backend))
 
 
