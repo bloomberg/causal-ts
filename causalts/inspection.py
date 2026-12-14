@@ -39,7 +39,6 @@ from .utils.stationarity import check_stationarity_observed, detect_trend_form
 SCHEMA_VERSION = 1
 
 # Cost heuristics (Q6): the gate only needs "should I ask first?", not seconds.
-_EXPENSIVE_CI_TESTS = {"kci", "cmiknn-gpu", "cmiknn-mixed-gpu"}
 _MODERATE_CI_TESTS = {"splitkci", "dfcit", "rcot", "rift"}
 _EXPENSIVE_ALGORITHMS = {"grace", "grace-ss"}
 _HIGH_DIM = 15
@@ -545,10 +544,10 @@ def recommend_config(facts, data):
 
     - **Discovery** is always CDNOTS: its cost in ``d`` is set by the CI test, not
       by the algorithm, so there is no dimension cut-off.
-    - **CI test.** Discrete/mixed columns -> ``cmiknn-mixed-gpu``. Otherwise, if
+    - **CI test.** Discrete/mixed columns -> ``cmiknn-mixed``. Otherwise, if
       variance-only parents were detected -> ``rcot`` (full conditional
       independence, sees dependence through the variance). Otherwise nonlinear ->
-      ``raft`` (fast, conditional-mean only), linear -> ``parcorr-gpu``.
+      ``raft`` (fast, conditional-mean only), linear -> ``parcorr``.
     - **Refinement** (``refine``, optional second step on the CDNOTS graph, with
       keyword arguments ``refine_params``): ``"grace"`` when variance-only parents
       were detected (its gated model keeps them, via ``grow_variance``), else
@@ -595,8 +594,8 @@ def recommend_config(facts, data):
 
     # --- CI test ---
     if has_discrete:
-        ci_test = "cmiknn-mixed-gpu"
-        reasons.append("discrete/mixed columns → cmiknn-mixed-gpu (discrete-aware)")
+        ci_test = "cmiknn-mixed"
+        reasons.append("discrete/mixed columns → cmiknn-mixed (discrete-aware)")
     elif variance_parents:
         ci_test = "rcot"
         reasons.append(
@@ -607,21 +606,21 @@ def recommend_config(facts, data):
         ci_test = "raft"
         reasons.append("nonlinear → raft (fast; conditional-mean dependence)")
     else:
-        ci_test = "parcorr-gpu"
+        ci_test = "parcorr"
         if data.get("n_vars", 2) < 2:
             # No pairs, so nothing to test; not a failed test.
             reasons.append(
                 "fewer than two numeric columns → pairwise linearity not tested; "
-                "parcorr-gpu by default"
+                "parcorr by default"
             )
         elif facts["linearity"].get("n_tested", 1) == 0:
             # Same choice as before, but not evidence of linearity.
             reasons.append(
-                "linearity could not be tested → parcorr-gpu by default (check "
+                "linearity could not be tested → parcorr by default (check "
                 "linearity, or pick a nonlinear test such as raft)"
             )
         else:
-            reasons.append("approximately linear → parcorr-gpu")
+            reasons.append("approximately linear → parcorr")
 
     # --- refinement of the CDNOTS graph (optional second step) ---
     # Both refinements refine lagged edges only. REAP can re-add lag-0 edges
@@ -692,11 +691,11 @@ def recommend_config(facts, data):
 
 
 def _cost_class(algorithm, ci_test, d, T):
-    if (
-        d > _HIGH_DIM
-        or ci_test in _EXPENSIVE_CI_TESTS
-        or algorithm in _EXPENSIVE_ALGORITHMS
-    ):
+    from .ci_tests import resolve_ci_test
+
+    spec = resolve_ci_test(ci_test)
+    ci_test = spec.name
+    if d > _HIGH_DIM or spec.expensive or algorithm in _EXPENSIVE_ALGORITHMS:
         return "expensive"
     if d > 8 or ci_test in _MODERATE_CI_TESTS:
         return "moderate"
@@ -804,7 +803,7 @@ def inspect_df(df, max_lag=None):
 
 
 _MIXED_UNSUPPORTED = (
-    "ci_test='cmiknn-mixed-gpu' is not supported for algorithm={algorithm!r}, "
+    "ci_test='cmiknn-mixed' is not supported for algorithm={algorithm!r}, "
     "which does not track which columns are discrete; use 'cdnots', 'cdnots+', "
     "'grace' or 'reap'."
 )
@@ -844,10 +843,10 @@ def discover_df(
     (optional extra ``tigramite``) run through
     :func:`~causalts.tigramite_result.run_tigramite_algorithm` and return a
     :class:`~causalts.tigramite_result.TigramiteResult`. ``ci_test=None``
-    means tigramite's own ``"parcorr"``, and ``"parcorr"``, ``"cmiknn"`` and
-    ``"gsquared"`` also run **tigramite's** test of that name, not the
-    causal-ts one (a ``UserWarning`` says so); other names are causal-ts
-    tests run through an adapter. ``alpha`` sets PCMCI's ``alpha_level`` and
+    means the causal-ts ``"parcorr"`` (ParCorr); causal-ts names (``"cmiknn"``,
+    ...) run through an adapter, and ``"tigramite:<name>"``
+    (or a name only tigramite has, such as ``"gpdc"``) runs tigramite's own
+    test. ``alpha`` sets PCMCI's ``alpha_level`` and
     PCMCI+/LPCMCI's ``pc_alpha``; they take no ``include_C`` or ``c_preset``.
     They need complete data; ``impute="var_em"`` (with optional
     ``impute_kwargs``) fills it first.
@@ -872,9 +871,9 @@ def discover_df(
     ----------
     ci_test : str, optional
         Registered CI-test name (see :func:`~causalts.ci_tests.list_ci_tests`).
-        ``None`` (default) means ``"parcorr-gpu"`` for CDNOTS/Cedar, and each
+        ``None`` (default) means ``"parcorr"`` for CDNOTS/Cedar, and each
         refinement's own default (partial correlation) for GRACE/REAP. For
-        PCMCI/PCMCI+/LPCMCI see above: some names mean tigramite's own test.
+        PCMCI/PCMCI+/LPCMCI see above (``"tigramite:<name>"`` for tigramite's tests).
     alpha : float, optional
         Significance level. ``None`` (default) means "use the algorithm's own
         default" — 0.05 for CDNOTS and GRACE's skeleton, 0.01 for CDNOTS+ and
@@ -900,7 +899,7 @@ def discover_df(
         or ``alpha`` (other than with ``ci_test="dfcit"``) is passed to a
         registered plugin; if both ``ci_test`` and ``ci_test_class``
         are passed; if ``ci_test`` is passed to GRACE-SS with
-        ``use_ci_skeleton=False``; or if ``ci_test="cmiknn-mixed-gpu"`` is used
+        ``use_ci_skeleton=False``; or if ``ci_test="cmiknn-mixed"`` is used
         with CEDAR or GRACE-SS, which do not track discrete columns.
     """
     df = numeric_frame(df)
@@ -942,25 +941,8 @@ def discover_df(
             raise ValueError(
                 f"include_C and c_preset do not apply to algorithm={algorithm!r}."
             )
-        # impute / impute_kwargs stay in kwargs: run_tigramite_algorithm
-        # applies var_em before the run.
-        from .ci_tests import list_ci_tests
-        from .tigramite_result import is_tigramite_ci_test
-
-        if (
-            isinstance(ci_test, str)
-            and ci_test in list_ci_tests()
-            and is_tigramite_ci_test(ci_test)
-        ):
-            import warnings
-
-            warnings.warn(
-                f"ci_test={ci_test!r} with algorithm={algorithm!r} runs "
-                f"tigramite's own {ci_test}, not causal-ts's (as with "
-                "ci_test=None); other algorithms use the causal-ts test.",
-                UserWarning,
-                stacklevel=2,
-            )
+        # impute / impute_kwargs stay in kwargs: run_tigramite_algorithm hands
+        # them to run_pcmci / run_pcmciplus, or applies var_em for LPCMCI.
         return run_tigramite_algorithm(
             algorithm,
             df,
@@ -971,6 +953,10 @@ def discover_df(
             **kwargs,
         )
     test_device = device or "cpu"
+    from .ci_tests import resolve_ci_test
+
+    spec = resolve_ci_test(ci_test) if isinstance(ci_test, str) else None
+    mixed = spec is not None and spec.auto_discrete_cols
     # dfcit sizes its block-shuffle null from alpha (so p < alpha is reachable).
     # Mirror how each engine resolves its thresholds below (unset: engine default).
     if algorithm == "cedar":
@@ -983,7 +969,11 @@ def discover_df(
     else:
         ci_alphas = [alpha]
     ci_alphas = [a for a in ci_alphas if a is not None]
-    ci_kw = {"alpha": min(ci_alphas)} if ci_test == "dfcit" and ci_alphas else {}
+    ci_kw = (
+        {"alpha": min(ci_alphas)}
+        if spec and spec.name == "dfcit" and spec.builtin and ci_alphas
+        else {}
+    )
     if algorithm in ("cdnots", "cdnots+"):
         from .cdnots.phase3_utils import run_cdnots, run_cdnots_plus
         from .ci_tests import create_ci_test
@@ -994,7 +984,7 @@ def discover_df(
         return fn(
             df=df,
             indep_test=create_ci_test(
-                ci_test or "parcorr-gpu", df.values, device=test_device, **ci_kw
+                ci_test or "parcorr", df.values, device=test_device, **ci_kw
             ),
             num_lags=max_lag,
             include_C=include_C,
@@ -1005,7 +995,7 @@ def discover_df(
         from .cedar.discovery import run_cedar
         from .ci_tests import create_ci_test
 
-        if ci_test == "cmiknn-mixed-gpu":
+        if mixed:
             raise ValueError(_MIXED_UNSUPPORTED.format(algorithm=algorithm))
 
         if alpha is not None:
@@ -1014,7 +1004,7 @@ def discover_df(
         return run_cedar(
             df=df,
             ci_test=create_ci_test(
-                ci_test or "parcorr-gpu", df.values, device=test_device, **ci_kw
+                ci_test or "parcorr", df.values, device=test_device, **ci_kw
             ),
             max_lag=max_lag,
             include_C=include_C,
@@ -1034,7 +1024,7 @@ def discover_df(
                     "pass either ci_test (a name) or ci_test_class, not both"
                 )
             if algorithm == "grace-ss":
-                if ci_test == "cmiknn-mixed-gpu":
+                if mixed:
                     # Its CI skeleton rank-transforms every column first, which
                     # hides the discrete ones from the test.
                     raise ValueError(_MIXED_UNSUPPORTED.format(algorithm=algorithm))
@@ -1088,7 +1078,11 @@ def discover_df(
             for name, given in (
                 ("include_C", include_C),
                 ("c_preset", c_preset != "linear"),
-                ("alpha", alpha is not None and ci_test != "dfcit"),
+                (
+                    "alpha",
+                    alpha is not None
+                    and not (spec and spec.name == "dfcit" and spec.builtin),
+                ),
             )
             if given
         ]
@@ -1104,7 +1098,7 @@ def discover_df(
             algorithm,
             df,
             create_ci_test(
-                ci_test or "parcorr-gpu", df.values, device=test_device, **ci_kw
+                ci_test or "parcorr", df.values, device=test_device, **ci_kw
             ),
             max_lag,
             **kwargs,

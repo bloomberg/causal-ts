@@ -15,7 +15,7 @@ import pytest
 from causalts import run_cdnots
 from causalts.cdnots.ancestral import CausalKnowledge
 from causalts.cdnots.phase3_utils import make_background_knowledge, run_cdnots_plus
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
 RUNNERS = {"cdnots": run_cdnots, "cdnots+": run_cdnots_plus}
 
@@ -30,7 +30,7 @@ def df():
 
 
 def _run(df, algo, **kw):
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     return RUNNERS[algo](df, ci, num_lags=1, include_C=False, **kw)
 
 
@@ -81,7 +81,7 @@ def test_forbidden_lagged_edge_still_removes_the_adjacency():
     x = rng.standard_normal((T, 2))
     x[1:, 1] += 0.8 * x[:-1, 0]
     df = pd.DataFrame(x, columns=["A", "B"])
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     assert run_cdnots(df, ci, num_lags=1, include_C=False).cg_tig[0, 1, 1]
     k = CausalKnowledge().add_forbidden_edge("A", "B", 1, 0)
     res = run_cdnots(df, ci, num_lags=1, include_C=False, knowledge=k)

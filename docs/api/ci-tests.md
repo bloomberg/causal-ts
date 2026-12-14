@@ -9,68 +9,75 @@ Class reference for every registered test. For choosing a test, see the
 .. autofunction:: causalts.ci_tests.list_ci_tests
 
 .. autofunction:: causalts.ci_tests.register_ci_test
+
+.. autofunction:: causalts.ci_tests.resolve_ci_test
+
+.. autoclass:: causalts.ci_tests.CITestSpec
+   :members: is_alias
+
+.. autofunction:: causalts.ci_tests.ci_test_class
 ```
 
-## ParCorrGPU
+## ParCorr
 
 ```{eval-rst}
-.. autoclass:: causalts.ci_tests.parcorr_gpu.ParCorrGPU
+.. autoclass:: causalts.ci_tests.parcorr.ParCorr
    :members:
    :show-inheritance:
 ```
 
-## GCMIGPU
+## GCMI
 
 ```{eval-rst}
-.. autoclass:: causalts.ci_tests.gcmi_gpu.GCMIGPU
+.. autoclass:: causalts.ci_tests.gcmi.GCMI
    :members:
    :show-inheritance:
 ```
 
-## SplitKCIGPU
+## SplitKCI
 
 ```{eval-rst}
-.. autoclass:: causalts.ci_tests.splitkci_gpu.SplitKCIGPU
+.. autoclass:: causalts.ci_tests.splitkci.SplitKCI
    :members:
    :show-inheritance:
 ```
 
-## KCIGPU
+## KCI
 
 ```{eval-rst}
-.. autoclass:: causalts.ci_tests.kci_gpu.KCIGPU
+.. autoclass:: causalts.ci_tests.kci.KCI
    :members:
    :show-inheritance:
 ```
 
-## DFCITGPU
+## DFCIT
 
 ```{eval-rst}
-.. autoclass:: causalts.ci_tests.dfcit_gpu.DFCITGPU
+.. autoclass:: causalts.ci_tests.dfcit.DFCIT
    :members:
    :show-inheritance:
 ```
 
-## RCOTGPU
+## RCoT
 
 ```{eval-rst}
-.. autoclass:: causalts.ci_tests.pyRcot_gpu.RCOTGPU
+.. autoclass:: causalts.ci_tests.rcot.RCoT
    :members:
    :show-inheritance:
 ```
 
-## CMIknnGPU
+## CMIknn
 
 ```{eval-rst}
-.. autoclass:: causalts.ci_tests.cmiknn_gpu.CMIknnGPU
+.. autoclass:: causalts.ci_tests.cmiknn.CMIknn
    :members:
    :show-inheritance:
 ```
 
-## LinSigCIGPU
+## LinSig
 
 ```{eval-rst}
-.. autoclass:: causalts.ci_tests.linsig_gpu.LinSigCIGPU
+.. autoclass:: causalts.ci_tests.linsig.LinSig
    :members:
    :show-inheritance:
 ```
@@ -83,10 +90,10 @@ Class reference for every registered test. For choosing a test, see the
    :show-inheritance:
 ```
 
-## CMIknnMixedGPU
+## CMIknnMixed
 
 ```{eval-rst}
-.. autoclass:: causalts.ci_tests.cmiknn_mixed_gpu.CMIknnMixedGPU
+.. autoclass:: causalts.ci_tests.cmiknn_mixed.CMIknnMixed
    :members:
    :show-inheritance:
 ```
@@ -164,18 +171,6 @@ skips the decision. On complete data tests keep their legacy answers.
    :members: untested, untested_counts
 ```
 
-## CPU implementations
-
-```{eval-rst}
-.. autoclass:: causalts.ci_tests.parcorr.PartialCorr
-   :members:
-   :show-inheritance:
-
-.. autoclass:: causalts.ci_tests.cmiknn.CMIKNN
-   :members:
-   :show-inheritance:
-```
-
 ## causal-learn adapters
 
 ```{eval-rst}
@@ -188,6 +183,4 @@ skips the decision. On complete data tests keep their legacy answers.
 .. autoclass:: causalts.ci_tests.causallearn_tests.CausalLearnGsq
    :show-inheritance:
 ```
-
-`SigKCIGPU` (registry name `sigkci`) is a deprecated alias of `LinSigCIGPU`.
 

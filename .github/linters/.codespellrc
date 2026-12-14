@@ -6,7 +6,7 @@
 # ignore-words-list: legitimate domain acronyms codespell mistakes for typos
 # (GES = Greedy Equivalence Search; FPR = false-positive rate) and identifiers
 # that intentionally misspell a Python reserved word to use it as a name
-# (lamda = lambda, a regularization-coefficient parameter name in sigkci_gpu.py),
+# (lamda = lambda, a regularization-coefficient parameter name in kci.py),
 # plus "retuned" -- a real word ("re-tuned") that codespell mistakes for
 # "returned" (routed_deconf.py's research-history docstring); "burnin" (MCMC
 # burn-in) and "te" (a variable name) in the examples/scripts/ notebook mirrors.

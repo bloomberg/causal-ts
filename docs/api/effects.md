@@ -11,9 +11,9 @@ Every Causal-TS discovery result (`CdnotsResult`, `CedarResult`, `GraceResult` f
 ```python
 # 1. Discover
 from causalts import run_cdnots
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
-ci = ParCorrGPU(df.values, device="cpu")
+ci = ParCorr(df.values, device="cpu")
 res = run_cdnots(df=df, indep_test=ci, num_lags=3)   # returns CdnotsResult
 
 # 2. Estimate effect directly from result (bridge methods attached)

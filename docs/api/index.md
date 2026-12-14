@@ -19,7 +19,7 @@ Full API documentation auto-generated from source docstrings (NumPy format).
 :link-type: doc
 :shadow: md
 
-`ParCorrGPU` · `SplitKCIGPU` · `DFCITGPU` · `KCIGPU` · `LinSigCIGPU` · `RCOTGPU` · `CMIknnGPU` · `GCMIGPU` · `GCM` · `WGCM` · `PCM` · `RAFTCI` · `RIFTCI` · `CMIknnMixedGPU` · `StratifiedCIT` · `PartialCorr` · `CMIKNN` · causal-learn adapters · `create_ci_test`
+`ParCorr` · `SplitKCI` · `DFCIT` · `KCI` · `LinSig` · `RCoT` · `CMIknn` · `GCMI` · `GCM` · `WGCM` · `PCM` · `RAFTCI` · `RIFTCI` · `CMIknnMixed` · `StratifiedCIT` · causal-learn adapters · `create_ci_test`
 :::
 
 :::{grid-item-card} {fas}`chart-line;1.2em;sd-text-primary` &nbsp; Effect Estimation

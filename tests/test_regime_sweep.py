@@ -28,7 +28,7 @@ def _ar(T=400, d=4, seed=0):
 def test_linear_stationary_recommends_parcorr_no_c():
     rec = inspect_df(_ar())["recommendation"]
     assert rec["algorithm"] == "cdnots"
-    assert rec["ci_test"] == "parcorr-gpu"
+    assert rec["ci_test"] == "parcorr"
     assert rec["include_C"] is False
 
 
@@ -79,7 +79,7 @@ def test_constant_column_does_not_trigger_cmiknn():
     r = inspect_df(df)
     assert "X0" in r["data"]["constant_cols"]
     assert "X0" not in r["data"]["discrete_cols"]
-    assert r["recommendation"]["ci_test"] != "cmiknn-gpu"
+    assert r["recommendation"]["ci_test"] not in ("cmiknn", "cmiknn-mixed")
 
 
 if __name__ == "__main__":

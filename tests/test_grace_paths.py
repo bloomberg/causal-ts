@@ -12,7 +12,9 @@ T<=200, max_lag=1) and training runs a handful of epochs on the CPU.
 import numpy as np
 import pandas as pd
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("pytorch_lightning")
 
 from causalts.grace.gated_discovery import (
     GatedCausalDiscovery,

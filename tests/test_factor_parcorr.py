@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 from causalts.confounders import run_lucid
 from causalts.confounders._factor_parcorr import FactorParCorr
 from causalts.utils.helpers import evaluate_graph
@@ -57,7 +57,7 @@ def test_true_edge_survives_groupmate_conditioning():
     _, _, Vt = np.linalg.svd(R / R.std(0), full_matrices=False)
     R = R / R.std(0)
     R = R - R @ Vt[:3].T @ Vt[:3]
-    resid = ParCorrGPU(np.zeros((2, 2)))
+    resid = ParCorr(np.zeros((2, 2)))
     resid.data = _embed(R)
     p_resid, _ = resid(lag1(0), 1, Z)
     assert p_resid > 1e-4
@@ -71,7 +71,7 @@ def _null_rejections(gsz, phi, n=60, alpha=0.05):
         d = X.shape[1]
         i, j = np.random.default_rng(seed).choice(d, 2, replace=False)
         t = _test(X)
-        p = ParCorrGPU(np.zeros((2, 2)))
+        p = ParCorr(np.zeros((2, 2)))
         p.data = t.data
         fac.append(t(d + i, j, [d + j])[0] < alpha)
         plain.append(p(d + i, j, [d + j])[0] < alpha)
@@ -211,7 +211,7 @@ def test_pervasive_lagged_rejects_incompatible_options(kw, match):
 def test_warns_that_ci_is_not_used_for_factor_adjusted_lags():
     df = factor_panel(d=12, n_factors=2, T=300, seed=0)["X"]
     with pytest.warns(UserWarning, match="own factor-adjusted"):
-        run_lucid(df, 1, ci=ParCorrGPU(df.values), pervasive_lagged="factor_adjusted")
+        run_lucid(df, 1, ci=ParCorr(df.values), pervasive_lagged="factor_adjusted")
 
 
 def test_uses_all_requested_factors_when_few_series_remain():
@@ -260,7 +260,7 @@ def test_sparse_route_reports_observed_and_does_not_warn():
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         res = run_lucid(
-            df, 1, ci=ParCorrGPU(df.values), pervasive_lagged="factor_adjusted"
+            df, 1, ci=ParCorr(df.values), pervasive_lagged="factor_adjusted"
         )
     assert not [w for w in caught if "factor-adjusted" in str(w.message)]
     assert res.regime == "sparse"

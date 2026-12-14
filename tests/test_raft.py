@@ -758,6 +758,13 @@ def test_lru_keeps_latest_oversized_entry():
     assert c.get("big") == (True, 2) and c.get("a") == (False, None)
     c.put("b", 3, 10)
     assert c.get("b") == (True, 3) and c.get("big") == (False, None)
+    h = _LRU(max_items=4, max_bytes=100, hard=True)
+    h.put("a", 1, 10)
+    h.put("big", 2, 1000)  # hard bound: not stored, nothing evicted
+    assert h.get("big") == (False, None) and h.get("a") == (True, 1)
+    assert h._bytes == 10
+    h.put("edge", 3, 90)  # exactly fills the bound
+    assert h._bytes == 100 and h.get("edge") == (True, 3)
 
 
 def test_multipliers_cached_beyond_byte_bound():
@@ -1187,6 +1194,65 @@ def test_hc2_scales_bootstrap_by_leverage_only():
     a = create_ci_test("raft", d, **ROBUST)(0, 1, [2])
     b = create_ci_test("raft", d, **{**ROBUST, "hc2": True})(0, 1, [2])
     assert a[1] == b[1] and a[0] != b[0]
+
+
+class _Overflowing(np.float64):
+    """Finite as a NumPy scalar, ``inf`` as a Python float (a large longdouble)."""
+
+    def __float__(self):
+        return float("inf")
+
+
+def test_cache_budget_default_auto_and_validation():
+    """256 MB by default; "auto" follows the rows, min(1024, 256 T / 500) MB, as
+    data is set; budgets are checked after conversion to float."""
+    d = _null_data(300, np.random.default_rng(84))
+
+    def budget(ci):
+        return sum(getattr(ci, n).max_bytes for n in ("_resp_cache", "_z_cache"))
+
+    assert budget(create_ci_test("raft", d)) == 0.75 * 256 * 2**20
+    auto = create_ci_test("raft", d, cache_mb="auto")
+    assert budget(auto) == pytest.approx(0.75 * 256 * 300 / 500 * 2**20)
+    auto.data = np.zeros((1500, 3))
+    assert budget(auto) == 0.75 * 768 * 2**20
+    auto.data = np.zeros((5000, 3))
+    assert budget(auto) == 0.75 * 1024 * 2**20
+    assert create_ci_test("raft", d, cache_mb="auto")(0, 1, [2]) == create_ci_test(
+        "raft", d
+    )(0, 1, [2])
+    for bad in (_Overflowing(1.0), np.bool_(True), "big", -1.0, float("inf")):
+        with pytest.raises(ValueError, match="cache_mb"):
+            create_ci_test("raft", d, cache_mb=bad)
+
+
+def test_auto_budget_shrinks_the_caches_at_once():
+    """Filled at a large T, then given fewer rows: every cache is within its new,
+    smaller bound immediately, without waiting for its next insertion; results
+    do not change."""
+    from causalts.ci_tests.raft import _CACHE_SHARES
+
+    big = _null_data(1500, np.random.default_rng(85))
+    ci = create_ci_test("raft", big, cache_mb="auto")
+    ci(0, 1, [2])
+    for name, share in _CACHE_SHARES:  # fill each to its large-T bound
+        lru = getattr(ci, name)
+        for i in range(8):
+            lru.put(("filler", i), None, int(lru.max_bytes / 8) - 1)
+        assert lru._bytes > 768 * share * 2**20 * 0.9
+    small = _null_data(300, np.random.default_rng(86))
+    ci.data = small
+    for name, share in _CACHE_SHARES:
+        lru = getattr(ci, name)
+        assert lru.max_bytes == pytest.approx(256 * 300 / 500 * share * 2**20)
+        assert lru._bytes <= lru.max_bytes
+        assert lru._bytes == sum(nb for _, nb in lru._d.values())
+    ci.pvalue_cache.clear()
+    assert ci(0, 1, [2]) == create_ci_test("raft", small)(0, 1, [2])
+    # same-sized data again: nothing is evicted
+    held = {name: len(getattr(ci, name)._d) for name, _ in _CACHE_SHARES}
+    ci.data = small.copy()
+    assert held == {name: len(getattr(ci, name)._d) for name, _ in _CACHE_SHARES}
 
 
 def test_linear_channel_is_off_above_its_cutoff():

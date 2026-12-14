@@ -119,12 +119,12 @@ def test_deprecation_names_the_exact_replacement():
 def test_cdnots_plus_is_checked_against_its_own_row(monkeypatch, df):
     from causalts import knowledge_support as ks
     from causalts import run_cdnots_plus
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
     monkeypatch.setitem(ks.SUPPORTS, "CDNOTS+", ks.SUPPORTS["CDNOTS+"] - {"ancestor"})
     kn = CausalKnowledge().forbid_ancestor("X2", "X0")
     with pytest.raises(NotImplementedError, match="not supported by CDNOTS\\+"):
-        run_cdnots_plus(df, ParCorrGPU(np.zeros((2, 2))), num_lags=1, knowledge=kn)
+        run_cdnots_plus(df, ParCorr(np.zeros((2, 2))), num_lags=1, knowledge=kn)
 
 
 def test_docs_table_names_supporters_in_a_split_group(monkeypatch):

@@ -14,7 +14,7 @@ from causalts import run_cdnots, run_cdnots_plus
 from causalts.cdnots.ancestral import CausalKnowledge
 from causalts.cdnots.phase3_utils import make_background_knowledge
 from causalts.cedar import run_cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.lges import lges_discovery
 
 L = 2
@@ -36,7 +36,7 @@ def df():
 
 
 def _ci():
-    return ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    return ParCorr(np.zeros((2, 2)), device="cpu")
 
 
 def _graph(alg, df, k):

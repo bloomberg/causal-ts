@@ -1,12 +1,33 @@
 # CI Test Selection Guide
 
-All CI tests share a common interface (`create_ci_test(name, data)`, or the class directly). The torch-based tests
-(`parcorr-gpu`, `gcmi`, `kci`, `splitkci`, `rcot`, `dfcit`, `linsig`, `cmiknn-gpu`) run on CUDA or CPU, auto-detecting
-CUDA; `parcorr-gpu` and `gcmi` also auto-detect Apple MPS, and `cmiknn-gpu` does not support MPS. `parcorr`, `cmiknn`,
-`gcm`, `wgcm`, `pcm`, `raft`, `rift` and the causal-learn adapters (`fisherz`, `chisq`, `gsquared`) are CPU-only.
-Run `causal-ts ci-test-info` for a terminal summary.
+All CI tests share a common interface (`create_ci_test(name, data)`, or the class directly). Each test has one
+name; where it runs is set by `device=` (`None`, `"cpu"`, `"cuda"`, `"auto"`, see [Device selection](#device-selection))
+and its array library by `backend=` (`"auto"`: NumPy on the CPU, torch on a GPU; `"numpy"`; `"torch"`; CLI
+`--ci-backend`). The backend can change a randomised test's p-value for a given seed (NumPy and torch draw
+different random streams). The array-API tests (`parcorr`, `gcmi`, `kci`, `splitkci`, `rcot`, `dfcit`, `linsig`,
+`cmiknn`, `cmiknn-mixed`) run on CUDA or CPU; `parcorr` and `gcmi` also run on Apple MPS when asked, and
+`cmiknn` does not support MPS. `parcorr-hac`, `gcm`, `wgcm`, `pcm`, `raft`, `rift` and the causal-learn adapters
+(`fisherz`, `chisq`, `gsquared`) are CPU-only. Run `causal-ts ci-test-info` for a terminal summary.
 
-A useful first distinction is **what a test can detect**: `parcorr`/`parcorr-gpu` (linear), `raft`, `rift` and `pcm`
+:::{note}
+**Former names.** `parcorr-gpu`, `cmiknn-gpu` and `cmiknn-mixed-gpu` are now `parcorr`, `cmiknn` and
+`cmiknn-mixed`; the old names still work as aliases (`list_ci_tests(aliases=True)` lists them), with a
+`FutureWarning` (once per name and process). The classes lost their `GPU` suffix too (`ParCorrGPU` is now `ParCorr`, `KCIGPU` is `KCI`,
+`RCOTGPU` is `RCoT`, `LinSigCIGPU` is `LinSig`, ...), and their modules the `_gpu` one
+(`causalts.ci_tests.parcorr_gpu` is now `causalts.ci_tests.parcorr`); the old class names and module paths still
+work, with a `FutureWarning`. The copies of tigramite's tests (`PartialCorr`, `CMIKNN` and their base `CondIndTest`) were removed: use
+`ci_test="tigramite:parcorr"` / `"tigramite:cmiknn"` or tigramite's own classes, or `ParCorr` / `CMIknn`, whose
+p-values agree on CPU up to rounding (`ParCorr` within about 1e-6 of `PartialCorr`, so only a p-value right at
+`alpha` can change a decision). `CMIknn` takes `knn=` as an alias of `k=` and `workers=` (numba threads), so
+`create_ci_test("cmiknn", data, knn=0.1, workers=1)` works as before.
+
+The PCMCI wrappers (`run_pcmci`, `--algorithm pcmci`, ...) take the same names and run the causal-ts test
+through an adapter. tigramite's own tests are `"tigramite:<name>"`, e.g. `"tigramite:parcorr"` or
+`"tigramite:cmiknn"` (the default, with no `ci_test`, is the causal-ts `"parcorr"`); names only tigramite has (`"gpdc"`, `"robust_parcorr"`, ...) work without the
+prefix.
+:::
+
+A useful first distinction is **what a test can detect**: `parcorr`/`parcorr-hac` (linear), `raft`, `rift` and `pcm`
 test conditional-**mean** dependence only; `gcm` and `wgcm` test a residual moment; `rcot`, `kci`, `splitkci`, `dfcit`
 and `cmiknn` test full conditional independence, so they also see a parent that changes only the variance of its child.
 
@@ -22,7 +43,7 @@ applies the first four cards automatically (see [Choosing a configuration](getti
 :shadow: sm
 :class-card: ct-quickpick
 
-**`parcorr-gpu`**
+**`parcorr`**
 
 Analytic p-value, near-instant at any T.
 
@@ -55,7 +76,7 @@ Full conditional independence via random Fourier features: also detects parents 
 :shadow: sm
 :class-card: ct-quickpick
 
-**`cmiknn-mixed-gpu`**
+**`cmiknn-mixed`**
 
 k-NN conditional mutual information with discrete columns kept discrete. CDNOTS also wraps any other test in `StratifiedCIT` when it detects discrete columns.
 
@@ -79,7 +100,7 @@ k-NN conditional mutual information with discrete columns kept discrete. CDNOTS 
 
 **`linsig`**
 
-Linear-signature kernel on path space. Built for SDEs and diffusions.
+Signature-based CI on path space. Built for SDEs, diffusions, and increment/volatility-coupled processes.
 
 {bdg-secondary}`path-space`
 :::
@@ -90,8 +111,8 @@ Linear-signature kernel on path space. Built for SDEs and diffusions.
 
 | Test | Type | Speed | Best for |
 |------|------|:-----:|----------|
-| `parcorr-gpu` | Linear | {fas}`bolt;sd-text-warning` instant | Linear data, any T |
-| `parcorr` | Linear (CPU) | {fas}`bolt;sd-text-warning` instant | Linear data without torch / GPU |
+| `parcorr` | Linear | {fas}`bolt;sd-text-warning` instant | Linear data, any T |
+| `parcorr-hac` | Linear, HAC variance (CPU) | {fas}`bolt;sd-text-warning` instant | Linear data with autocorrelated or heteroskedastic residuals |
 | `gcmi` | Monotone nonlinear | {fas}`forward;sd-text-success` fast | Mild nonlinearity, skewed data |
 | `raft` | Random-feature F-test, additive | {fas}`forward;sd-text-success` fast | Additive nonlinear mean effects; cheap nonlinear counterpart of `parcorr` |
 | `rift` | Random-feature F-test, interaction-adjusted | {fas}`forward;sd-text-success` fast | As `raft`, but also adjusts for interactions among, and wiggly effects of, conditioning variables |
@@ -100,16 +121,13 @@ Linear-signature kernel on path space. Built for SDEs and diffusions.
 | `linsig` | Signature (linear) | {fas}`gauge;sd-text-primary` moderate | SDEs / stochastic processes, fast |
 | `dfcit` | Distribution-free | {fas}`gauge;sd-text-primary` moderate | High recall on nonlinear continuous data |
 | `kci` | Kernel | {fas}`snail;sd-text-danger` slow | General nonlinear; uses all samples (no split bias) |
-| `cmiknn-gpu` | k-NN | {fas}`snail;sd-text-danger` slow | Nonparametric baseline |
-| `cmiknn` | k-NN (CPU) | {fas}`snail;sd-text-danger` slow | Nonparametric baseline without torch / GPU |
-| `cmiknn-mixed-gpu` | k-NN, discrete-aware | {fas}`snail;sd-text-danger` slow | Mixed discrete-continuous columns |
+| `cmiknn` | k-NN | {fas}`snail;sd-text-danger` slow | Nonparametric baseline |
+| `cmiknn-mixed` | k-NN, discrete-aware | {fas}`snail;sd-text-danger` slow | Mixed discrete-continuous columns |
 | `gcm` | Residual score | {fas}`forward;sd-text-success` fast | Nonlinear via a regression you choose; analytic p-value |
 | `wgcm` | Residual score | {fas}`gauge;sd-text-primary` moderate | Conditional covariance that changes sign across Z |
 | `pcm` | Residual score | {fas}`gauge;sd-text-primary` moderate | Conditional-**mean** effects; no weight bank needed |
 | `fisherz` | Linear (causal-learn) | {fas}`bolt;sd-text-warning` instant | Gaussian data; causal-learn's Fisher-z test |
 | `chisq` / `gsquared` | Categorical (causal-learn) | {fas}`forward;sd-text-success` fast | All columns discrete |
-
-`sigkci` / `SigKCIGPU` is a deprecated alias of `linsig` / `LinSigCIGPU`.
 
 ## Test Details
 
@@ -117,8 +135,8 @@ Linear-signature kernel on path space. Built for SDEs and diffusions.
 For benchmark results across datasets, sample sizes, and algorithms (CDNOTS vs CDNOTS+), see the [CI Test Comparison notebook](examples/ci_test_comparison). F1 varies substantially with algorithm choice and graph structure.
 :::
 
-### `parcorr-gpu`
-Linear partial correlation with analytic p-value.
+### `parcorr`
+Linear partial correlation with analytic p-value (`ParCorr`).
 
 **Strengths:**
 - Near-instant: analytic p-value, no permutations or kernel evaluations
@@ -128,11 +146,33 @@ Linear partial correlation with analytic p-value.
 - Assumes linear relationships — misses nonlinear edges
 - `check_linearity(df)` (or `inspect_df`) checks the assumption; a non-significant RESET test is absence of evidence, not proof of linearity
 
+### `parcorr-hac`
+Partial correlation with a HAC (autocorrelation-robust) variance: the residual product
+`eX * eY` is tested for zero mean with a Bartlett long-run variance (Andrews AR(1)
+bandwidth) and an `F(1, n - rank([1, Z]) - 1)` reference. Returns the same partial
+correlation as `parcorr`.
+
+**When to use:** linear dependence where the residuals are autocorrelated or
+heteroskedastic, so `parcorr`'s t-test, which assumes independent rows, is
+over-confident. On i.i.d. data its p-values are close to `parcorr`'s.
+
+**Options:** `meat="restricted"` (default; variance of `eX * eY`) or `"unrestricted"`
+(variance after removing the fitted `eX ~ eY` slope, X being the lower column index, which keeps power for strong
+dependence); `bandwidth=` fixes the Bartlett bandwidth; tests with fewer than
+`min_resid_df` (default 30) residual degrees of freedom fall back to the classic
+partial-correlation t-test (warning once); with no residual degrees of freedom left
+the p-value is NaN (the edge is kept).
+
+**Limitations:**
+- Linear dependence only, like `parcorr`
+- CPU only and unbatched: slower than `parcorr` on large graphs
+- Rows must be in time order; rows dropped for missing values, and rows split into strata by `StratifiedCIT` (which CDNOTS applies automatically when it finds discrete columns), are treated as consecutive. When residual autocorrelation is the concern, pass `discrete_cols=[]` or use a discrete-aware test
+
 ### `gcmi`
 Gaussian Copula + Partial Correlation: rank-normalises variables then runs partial correlation.
 
 **Strengths:**
-- Fast analytic p-value (slower than `parcorr-gpu` due to rank-normalisation overhead)
+- Fast analytic p-value (slower than `parcorr` due to rank-normalisation overhead)
 - Handles mild nonlinearity and skewed marginals via rank normalisation
 
 **Limitations:**
@@ -168,7 +208,7 @@ Distribution-free CI using empirical CDFs and permutation p-values with early st
 - Strong recall on nonlinear data, especially at small T where kernel tests lose power
 
 **Limitations:**
-- Assumes continuous columns: with discrete columns, CDNOTS wraps it in `StratifiedCIT` (or use `cmiknn-mixed-gpu`)
+- Assumes continuous columns: with discrete columns, CDNOTS wraps it in `StratifiedCIT` (or use `cmiknn-mixed`)
 - Permutation-based — slower than analytic tests
 - False positive rate can rise under near-collinear conditioning at large T
 - Nadaraya-Watson smoothing over Z: calibrated for small conditioning sets (iid
@@ -179,7 +219,7 @@ Distribution-free CI using empirical CDFs and permutation p-values with early st
   estimator, which is worse still
 - A numeric `bandwidth` far below Z's scale leaves rows with no kernel neighbour;
   they fall back to the marginal CDF and ignore Z, so confounded pairs get rejected.
-  `DFCITGPU` warns once when more than 10% of a test's rows do. The warning does not
+  `DFCIT` warns once when more than 10% of a test's rows do. The warning does not
   cover rows left with one or two effective neighbours, so it stays silent for the
   automatic rule at large |Z|, where the test still over-rejects
 
@@ -196,8 +236,12 @@ Randomized Conditional Correlation via Random Fourier Features.
 - RFF approximation quality depends on bandwidth; can be inconsistent on strongly nonlinear data
 - Performance degrades at very large conditioning sets
 
-### `cmiknn-gpu`
-GPU-accelerated k-NN conditional mutual information. Nonparametric, no bandwidth selection.
+### `cmiknn`
+k-NN conditional mutual information (Frenzel-Pompe estimator, nearest-neighbour shuffle null; `CMIknn`).
+Nonparametric, no bandwidth selection. On CPU with the NumPy backend the neighbour counts run in a numba kernel
+on `workers` threads (default `-1`: the numba thread budget, which honours `NUMBA_NUM_THREADS` and
+`OMP_NUM_THREADS`; `1` or `None`: serial; `n`: up to `n` threads). The thread count does not change the
+p-value; use `workers=1` inside process pools. `workers` is ignored on CUDA. `knn=` is an alias of `k=`.
 
 **Strengths:**
 - Fully nonparametric: no kernel bandwidth to tune
@@ -208,12 +252,10 @@ GPU-accelerated k-NN conditional mutual information. Nonparametric, no bandwidth
 - k-NN estimator can be biased in high-dimensional conditioning sets
 
 ### `linsig`
-
 Linear-signature-kernel CI for path-valued data: a closed-form linear signature
 kernel (Goursat PDE recursion) + the classic KCI conditioning framework (Zhang et
-al. 2011) + a gamma/HBE null. Fast and dependency-free; its kernel is always linear.
-Formerly `sigkci` / `SigKCIGPU`: the old names still work but are deprecated, since
-the test never solved the RBF signature-kernel PDE the name implied.
+al. 2011) + a gamma/HBE null. Fast and dependency-free; its kernel is always linear,
+independent of whether the optional `sigkernel` library is installed.
 
 **Strengths:**
 - Principled test for stochastic processes (SDEs, diffusions) — operates on path space
@@ -239,12 +281,10 @@ the test never solved the RBF signature-kernel PDE the name implied.
   (nonstationarity) is not detected
 
 ### `gcm`
-
 Generalised covariance measure (Shah & Peters 2020). Regresses X and Y on Z and
 tests whether the residual product has non-zero mean.
 
 **Strengths:**
-
 - Very fast; one-dimensional score and an analytic p-value
 - Nonlinearity is handled by the nuisance regression, which you choose and can inspect; the default
   (`regressors=("spline_select",)`, shared by `wgcm` and `pcm`) is an additive cubic-spline ridge that
@@ -252,7 +292,6 @@ tests whether the residual product has non-zero mean.
 - Long-run (HAC) variance by default, so serial correlation in the residual product is accounted for
 
 **Limitations:**
-
 - Validity rests on the regressions being accurate — this is an assumption, not a technicality
 - Tests a residual moment, not full CI: an edge that changes only the conditional variance of Y is invisible
 - Blind to conditional covariance that changes sign across Z — use `wgcm` for that
@@ -260,42 +299,35 @@ tests whether the residual product has non-zero mean.
 ---
 
 ### `wgcm`
-
 Weighted GCM (Scheidegger, Hörrmann & Bühlmann 2022). Multiplies the residual
 product by a fixed bank of weights `w(Z)` before averaging, and takes the
 calibrated maximum.
 
 **Strengths:**
-
 - Recovers alternatives where GCM cancels to zero because the conditional covariance flips sign
 - The weight search is paid for by the multiplier bootstrap rather than ignored
 
 **Limitations:**
-
 - Still a residual-moment test; a wider bank never makes it omnibus
 - A larger bank widens the joint null and costs power, which matters most at small T
 
 ---
 
 ### `pcm`
-
 Projected covariance measure (Lundborg, Kim, Shah & Samworth 2024). Learns
 `E[Y|X,Z]` on held-out blocks and tests the projected residual.
 
 **Strengths:**
-
 - Learns the direction of the alternative instead of guessing it, so no weight bank is needed
 - Minimax-optimal for the conditional-mean problem (Lundborg et al. 2024)
 
 **Limitations:**
-
 - Tests conditional-**mean** independence only — reported as `inferential_target = "conditional_mean"`. It will not see variance-only or tail-only edges, by construction
 - Graph-level consistency needs the extra assumption that edges act through the mean
 
 ---
 
 ### `raft` and `rift`
-
 Random-feature F-tests: one method with two ways of adjusting for Z. Each tested
 variable is expanded on its own into its standardized value plus up to 8 random
 Fourier features (up to 4 sine/cosine pairs at random frequencies; an RBF-kernel
@@ -402,7 +434,6 @@ terms: its value is calibration when X and Y share interactions of conditioning
 variables.
 
 **Strengths:**
-
 - Cheap: a single cold `raft` call costs about 2-10 ms from T=250 to T=1000 with
   3-6 conditioning variables (1-5 ms with `z_ridge=False`); within a discovery run
   most of the conditioning-set work is cached and reused. `rift` costs about
@@ -431,7 +462,6 @@ variables.
   `raft`, with the same power as `raft` at T=400
 
 **Limitations:**
-
 - `raft`'s model of Z is **additive and smooth**. When X and Y both depend on an
   interaction of conditioning variables (e.g. on `z1 * z2`), it rejects true
   conditional independence almost always, and on non-additive systems its false
@@ -510,7 +540,7 @@ different sizes.
 
 Large d: kernel tests (`kci`, `splitkci`) slow down as conditioning sets grow.
 
-**Use:** `parcorr-gpu`, `gcmi` or `raft` — they stay fast as conditioning sets grow.
+**Use:** `parcorr`, `gcmi` or `raft` — they stay fast as conditioning sets grow.
 :::
 
 :::{grid-item-card} {fas}`feather;1em;sd-text-primary` &nbsp; Weak edges
@@ -518,22 +548,156 @@ Large d: kernel tests (`kci`, `splitkci`) slow down as conditioning sets grow.
 
 Nonlinear tests may need substantially more data than linear tests to detect low-coefficient edges.
 
-**Use:** `parcorr-gpu` at any T if `check_linearity` shows no nonlinearity.
+**Use:** `parcorr` at any T if `check_linearity` shows no nonlinearity.
 :::
 
 ::::
+
+## Backends and devices
+
+The torch-based tests take two independent choices: `backend` picks the array library
+(NumPy or torch), and `device` picks where torch runs (CPU or CUDA). PyTorch is
+optional (`pip install "causalts[torch]"`); without it the tests run on NumPy.
+
+### Backends
+
+The torch-based tests (`ParCorr`, `GCMI`, `KCI`, `SplitKCI`, `RCoT`,
+`DFCIT`, `LinSig`, `CMIknn`, `CMIknnMixed`) take
+`backend="auto" | "torch" | "numpy"`. One implementation runs on either library:
+`"auto"` uses NumPy on the CPU and torch on a GPU `device` (so a missing or broken torch is
+reported there). On a machine with CUDA, a test that may still move there (`device="auto"`, or
+`device=None` for a class with a row threshold: KCI, SplitKCI, CMIknn, CMIknnMixed, DFCIT)
+starts on torch on the CPU so it can move, at any `T` since the rows are known only at the
+first call; if it never moves it stays on torch. A seeded randomised test can therefore give
+different p-values on a CPU-only and a CUDA machine; pass `backend` explicitly to match them. `ci.backend_name`
+reports which one ran. The NumPy backend is CPU-only (`device` must be `None` or
+`"cpu"`). Both backends eigendecompose float32 matrices in float32. Deterministic
+statistics match torch to float rounding, except conditional KCI and LinSig,
+which invert ill-conditioned float32 matrices: KCI agrees to about 1.5%
+(median about 0.2%), LinSig to 0.03%, so a p-value near alpha can flip between
+backends. GCMI breaks rank ties with a tiny jitter that both backends draw from
+NumPy's generator, so for the same seed it agrees on tied data (discrete or rounded
+columns) too, except in float32 (MPS) or above about 1e6, where the jitter is rounded
+away. Tests that draw random numbers (permutations, bootstraps, random
+Fourier features, sample splits) use NumPy's generator on the NumPy backend, so their
+p-values differ from torch's for the same seed while keeping the same calibration. Cached results (`cache_dir`) are kept
+apart per backend.
+
+On the CPU, NumPy is about as fast as torch or faster for most tests. Measured on
+Apple silicon (M4 Pro) at T = 250-2000 with 0 or 3 conditioning variables, on one
+thread: from T = 1000, LinSig is 3-7x faster on NumPy, conditional KCI 2-2.6x and
+conditional SplitKCI 1.3-1.4x; at every T, RCoT is 1.2-1.7x faster and DFCIT
+1.3-2.5x; ParCorr, GCMI and unconditional KCI and SplitKCI are within about 20%.
+CMIknn, and CMIknnMixed on continuous data, take the same time on both, since torch on
+the CPU runs the same numba kernel; with a discrete conditioning variable CMIknnMixed
+computes its distances row by row with numba on NumPy but as full distance matrices
+on torch, and is 1.4-3x faster on NumPy. With all cores, torch's
+elementwise work runs in parallel and NumPy's does not, so unconditional SplitKCI is
+1.3-1.8x faster on torch from T = 1000 and conditional DFCIT about 1.15x; the other
+tests stay within about 10% or faster on NumPy. The
+example notebook `ci_backends.ipynb` shows how to choose, pin and record the backend,
+and compares the two on your machine.
+The NumPy backend's numba loops (CMIknn, DFCIT, KCI, SplitKCI) run in parallel, one
+call at a time per process, on at most the threads allowed by `NUMBA_NUM_THREADS`,
+`OMP_NUM_THREADS`, threadpoolctl limits and `torch.get_num_threads()`. Set
+`CAUSALTS_NUMBA_PARALLEL=0` to run them serially. On a CUDA GPU torch is far faster.
+
+On CUDA, float32 symmetric eigensolves of order 220-512 (KCI, SplitKCI, LinSig)
+are padded to order 513 so cuSOLVER takes its faster, more accurate
+path. Set `CAUSALTS_EIGH_PAD=0`, or call
+`causalts.ci_tests.set_eigh_padding(False)`, to use torch's plain `eigh`
+(`set_eigh_padding(None)` returns to the environment variable).
+
+### Device selection
+
+On the torch backend, `device` picks CPU or CUDA. CUDA is not always faster: at
+small T, kernel launch overhead can make the CPU quicker than the GPU. The
+default (`None`) therefore uses CUDA, when available, only from the number of
+rows where it was faster in CDNOTS benchmarks on an NVIDIA L4 (8 CPU threads):
+
+| Test | `device=None` on a CUDA machine |
+|---|---|
+| `dfcit` | CUDA |
+| `kci`, `splitkci` | CUDA from T = 500 |
+| `cmiknn`, `cmiknn-mixed` | CUDA from T = 750 |
+| `parcorr`, `gcmi`, `linsig`, `rcot` | CPU |
+
+The test starts on CPU and its first call moves it to CUDA once the data has
+enough rows, so a test built on a placeholder and given its data later (as
+discovery does) still decides on the real T. `ci.device_probe` records the
+choice, e.g. `{"chose": "cuda", "reason": "T>=500", "T": 998}`. Without CUDA
+every test runs on CPU (never on Apple MPS). The crossover depends on the GPU,
+the CPU and the conditioning sets, so for another machine pass `device`
+explicitly or use `device="auto"`.
+
+`device="auto"` measures instead. The test starts on CPU. On its first call
+(or first `batch_test`), it times a few CI calls on fresh CPU and CUDA copies of
+itself, on its own data and with its own `backend`, at conditioning-set sizes 0,
+3 and 6 where the data has enough columns, discarding one warmup call per device
+and size. It moves to CUDA when CUDA's median time is lower. The choice is made once per instance. `ci.device` is the
+device in use, and `ci.device_probe` holds the timings and the reason. The probe
+stops starting new calls after about 5 seconds, but it always runs at least one
+call per device, so for a slow test (e.g. CMIknn at a few thousand rows) it costs
+about one CPU call plus one CUDA call. If the budget runs out before any timed
+call, the choice uses those first calls. If CUDA fails calls that CPU runs (e.g.
+out of memory), the test stays on CPU. Without CUDA, or on the NumPy backend
+(`backend="numpy"`, or `backend="auto"` without a usable torch), `device="auto"` is simply CPU,
+with no probe (`ci.device_probe["reason"]` is `"no_cuda"`, `"numpy_backend"`, or `"torch_import_error"` when an installed torch fails to import, which also warns once).
+Below 200 rows it runs on CPU without probing, and probes later if it is given
+more rows (e.g. after `StratifiedCIT` has tested a small stratum). Copies of a
+test made before its first call, such as `MIPooledCIT`'s copy per imputation,
+share one probe and one device. The CPU timings use the current torch thread
+settings.
+
+```python
+from causalts.ci_tests import KCI
+
+ci_test = KCI(df.values, device="auto")
+ci_test(0, 1, [2])
+ci_test.device, ci_test.device_probe["chose"]
+```
+
+**Process pools.** Workers that each probe while sharing one GPU measure
+contention, not speed. Probe once in the parent, under the workers' thread
+settings, and give the workers the result as an explicit device:
+
+```python
+from causalts.ci_tests import probe_device
+
+device = probe_device("kci", df.values)  # "cpu" or "cuda"
+```
+
+Build each worker's test with that `device` and an explicit `backend` (e.g.
+`create_ci_test("kci", data, device=device, backend="torch")`), so no worker
+chooses again. For `cmiknn` on CPU also pass `workers=1`, or each process's
+numba kernel uses all cores. `device_record(ci)` gives a test's registry name,
+backend and device for a result record.
+
+The probe initialises CUDA in the parent, and CUDA cannot be re-initialised in
+a forked child, so start the workers with `spawn` or `forkserver`, e.g.
+`ProcessPoolExecutor(mp_context=multiprocessing.get_context("spawn"))`, not with
+`fork` (the Linux default before Python 3.14).
+
+**Reproducibility.** An explicit `device` behaves as before. Under
+`"auto"`, every randomised test draws its random numbers (permutations, bootstrap
+weights, random features) on CPU, so a seed gives the same draws whichever device
+is chosen. P-values can still differ slightly between devices because floating-point
+results differ. For example, `cmiknn` computes distances in float32 on CUDA
+and float64 on CPU, and `parcorr` with `method="ols"` solves in float32 on a GPU
+and float64 on CPU. To record which device produced a result, store
+`causalts.ci_tests.device_record(ci_test)` with it.
 
 ## Result Caching
 
 All CI tests support persistent result caching via `cache_dir`. This can dramatically speed up repeated runs on the same data (e.g. re-running with a different `alpha`, or resuming after a crash).
 
 ```python
-from causalts.ci_tests import SplitKCIGPU
+from causalts.ci_tests import SplitKCI
 
-ci_test = SplitKCIGPU(df.values, device="cpu", cache_dir="/tmp/myrun_splitkci")
+ci_test = SplitKCI(df.values, device="cpu", cache_dir="/tmp/myrun_splitkci")
 
 # Subsequent runs with the same data reuse cached p-values
-ci_test2 = SplitKCIGPU(df.values, device="cpu", cache_dir="/tmp/myrun_splitkci")
+ci_test2 = SplitKCI(df.values, device="cpu", cache_dir="/tmp/myrun_splitkci")
 ```
 
 The cache key is derived from the data hash and test parameters. Caches are safe to share across runs on the same dataset. Delete the directory to invalidate.
@@ -544,18 +708,18 @@ The in-memory p-value cache is always on, and it treats `(X, Y, Z)` and `(Y, X, 
 (and any order within Z) as one test. For a test whose computation is not symmetric
 in X and Y, the orientation queried first therefore decides the value for both; for
 example the conditional `kci` and `linsig` statistics differ between the two
-orientations. `cmiknn-gpu` (and `cmiknn-mixed-gpu`) also draw their permutation null
+orientations. `cmiknn` (and `cmiknn-mixed`) also draw their permutation null
 from one generator per instance, so a p-value depends on the tests run before it on
 that instance. This is the default, kept so that p-values match earlier releases.
 
-Pass `order_independent=True` to `KCIGPU`, `LinSigCIGPU`, `GCMIGPU`, `CMIknnGPU` or
-`CMIknnMixedGPU` to get one answer per test: each query is computed in one canonical
-order, and `CMIknnGPU` draws each test's randomness from `seed` and the test itself.
+Pass `order_independent=True` to `KCI`, `LinSig`, `GCMI`, `CMIknn` or
+`CMIknnMixed` to get one answer per test: each query is computed in one canonical
+order, and `CMIknn` draws each test's randomness from `seed` and the test itself.
 Other tests ignore the flag. It is part of the cache key, so entries computed with and
 without it are kept apart.
 
 ```python
-ci_test = KCIGPU(df.values, approx="hbe", order_independent=True)
+ci_test = KCI(df.values, approx="hbe", order_independent=True)
 ```
 
 ## Custom CI Tests

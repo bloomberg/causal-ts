@@ -14,7 +14,7 @@ import pandas as pd
 import pytest
 
 from causalts.cdnots.ancestral import CausalKnowledge
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
 needs_tigramite = pytest.mark.skipif(
     importlib.util.find_spec("tigramite") is None, reason="needs tigramite"
@@ -22,7 +22,7 @@ needs_tigramite = pytest.mark.skipif(
 
 
 def _ci():
-    return ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    return ParCorr(np.zeros((2, 2)), device="cpu")
 
 
 def _df(cols=("X", "Y", "Z"), seed=0, T=200):

@@ -12,12 +12,14 @@ tigramite
 
   Modified files:
     - causalts/plotting/_core.py
-    - causalts/ci_tests/cmiknn.py
-    - causalts/ci_tests/independence_tests_base.py
-    - causalts/ci_tests/parcorr.py
     - causalts/synthetic_data/structural_causal_processes.py
 
   All modifications made by Mohammad Fesanghary (July 28, 2025).
+
+  Code following tigramite's implementation:
+    - causalts/ci_tests/cmiknn.py: the shuffle test's restricted permutation,
+      block shuffle and early-stopping rule follow tigramite's CMIknn and
+      CondIndTest, so both draw the same null.
 
 causal-learn
 ------------

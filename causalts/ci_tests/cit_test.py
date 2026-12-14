@@ -16,6 +16,8 @@ from hashlib import sha1
 import numpy as np
 import pandas as pd
 
+from ._device import cache_device_tag, resolve_pending_device
+
 
 def stable_seed(*parts):
     """Deterministic 32-bit seed from arbitrary values.
@@ -95,6 +97,19 @@ class CIUntestableError(Exception):
         return (type(self), (self.reason, self.detail, self.n_rows))
 
 
+def _had_torch_only(cls):
+    """``cls`` is, or subclasses, a causal-ts CI test that had only a torch
+    implementation before the array backends (one of the former ``*GPU``
+    classes)."""
+    from ._renamed import OLD_CLASS_NAMES
+
+    names = set(OLD_CLASS_NAMES.values())
+    return any(
+        k.__name__ in names and k.__module__.startswith(__package__ + ".")
+        for k in cls.__mro__
+    )
+
+
 def fresh_untestable(err):
     """A new :class:`CIUntestableError` with the fields of a cached one.
 
@@ -161,9 +176,9 @@ class CIT_Base(object):
     always on, treats ``(X, Y, Z)`` and ``(Y, X, Z)`` as one test, so by default
     the orientation queried first decides the value for both, and a test that
     draws from the instance generator depends on the tests run before it. With
-    ``order_independent=True``, ``KCIGPU``, ``LinSigCIGPU``, ``GCMIGPU`` and
-    ``CMIknnGPU`` / ``CMIknnMixedGPU`` compute every query in one canonical
-    order, and ``CMIknnGPU`` draws each test's randomness from ``seed`` and the
+    ``order_independent=True``, ``KCI``, ``LinSig``, ``GCMI`` and
+    ``CMIknn`` / ``CMIknnMixed`` compute every query in one canonical
+    order, and ``CMIknn`` draws each test's randomness from ``seed`` and the
     test itself, so a p-value depends on neither the call order nor the
     orientation. Other tests ignore it. Off by default so p-values match
     earlier releases.
@@ -204,6 +219,17 @@ class CIT_Base(object):
     #: :meth:`set_strict_untestable`.
     strict_untestable = False
 
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        if "_be" not in state and _had_torch_only(type(self)):
+            # Pickled before the NumPy backend existed (0.28 and earlier),
+            # when these tests always ran on torch.
+            from ._backend import get_backend
+
+            self._be = get_backend("torch")
+            self.backend_name = self._be.name
+            self._backend_auto = False
+
     def set_strict_untestable(self, strict=True):
         """Switch strict mode (see :class:`CIUntestableError`) on or off.
 
@@ -216,8 +242,8 @@ class CIT_Base(object):
             self.pvalue_cache = {}
             self.pvalue_local = {}
         self.strict_untestable = strict
-        # any inner test with a strict mode, not only CIT_Base (tigramite-based
-        # PartialCorr / CMIKNN inside StratifiedCIT have their own setter)
+        # any inner test with a strict mode, not only CIT_Base (a registered
+        # non-CIT_Base test inside StratifiedCIT may have its own setter)
         inner = getattr(self, "inner_cit", None)
         setter = getattr(inner, "set_strict_untestable", None)
         if setter is not None:
@@ -414,6 +440,80 @@ class CIT_Base(object):
             x, y = y, x
         return x, y, z
 
+    @property
+    def _param_hash_untagged(self):
+        """``param_hash`` without the device tag, for subclasses that build on it."""
+        d = self.__dict__
+        return d.get("_param_hash_base", d.get("param_hash"))  # pickles before 0.29
+
+    @property
+    def param_hash(self):
+        """The cache's parameter key, with ``_cuda`` (or ``_mps``) appended
+        off the CPU.
+
+        CUDA runs some tests in float32 (e.g. CMIknn's statistic), so its
+        p-values can differ slightly from CPU's; the suffix keeps the two apart
+        in the in-memory and disk caches. It is read at call time, because a
+        test built with ``device=None`` or ``"auto"`` chooses its device on the
+        first query. The query hash, which also seeds per-test draws, carries
+        no device tag, so a seed gives the same draws on either device.
+        """
+        d = self.__dict__
+        base = self._param_hash_untagged
+        if base is None:
+            return None
+        # Hot path (read on every query): reuse the tag while the device object
+        # is the same; _move and resolve replace it when the device changes.
+        dev = d.get("device")
+        if dev is not None and d.get("_tag_device") is dev:
+            return base + d["_tag"]
+        tag = cache_device_tag(self)
+        if dev is not None:
+            d["_tag_device"], d["_tag"] = dev, tag
+        return base + tag
+
+    @param_hash.setter
+    def param_hash(self, value):
+        d = self.__dict__
+        old = self._param_hash_untagged
+        if isinstance(value, str) and isinstance(old, str):
+            # ``param_hash += s`` reads the tagged value: store ``old + s``, so
+            # the tag is added once, on read.
+            tag = cache_device_tag(self)
+            if tag and value.startswith(old + tag):
+                value = old + value[len(old) + len(tag) :]
+        d["_param_hash_base"] = value
+
+    #: True when :meth:`statistic` skips the significance step (the test's
+    #: ``__call__`` checks ``_statistic_only`` before its null).
+    _supports_statistic_only = False
+
+    def statistic(self, X, Y, condition_set=None):
+        """The test statistic of one query, as ``self(X, Y, Z)[1]``.
+
+        A test with ``_supports_statistic_only`` (``CMIknn``,
+        ``CMIknnMixed``) computes the statistic alone: no permutation null,
+        no p-value cache entry, its generator and test counters left as they
+        were. Every other test runs in full; for an analytic test (ParCorr and
+        most others) that costs little, for DFCIT, KCI and the other
+        permutation tests it includes the null.
+        """
+        if not self._supports_statistic_only:
+            return self(X, Y, condition_set)[1]
+        d = self.__dict__
+        import copy
+
+        rs = d.get("random_state")
+        saved = (copy.deepcopy(rs), self.n_tests, self.n_actual_tests)
+        d["_statistic_only"] = True
+        try:
+            return self(X, Y, condition_set)[1]
+        finally:
+            d["_statistic_only"] = False
+            if saved[0] is not None:
+                d["random_state"] = saved[0]
+            self.n_tests, self.n_actual_tests = saved[1], saved[2]
+
     def _test_seed(self, cache_key):
         """A 32-bit seed for one test, from ``seed`` and the test's cache key.
 
@@ -589,4 +689,8 @@ class CIT_Base(object):
 
         sorted_xy = sorted([x_hash, y_hash])
         combined_hash = "_".join((sorted_xy[0], sorted_xy[1], z_hash))
+        # A device still to be chosen (device=None or "auto") is chosen before
+        # the key is used: ``param_hash`` names the device (see below), so a
+        # value is never stored under the other device's key.
+        resolve_pending_device(self, X, Y, Z)
         return combined_hash

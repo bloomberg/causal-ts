@@ -1,7 +1,7 @@
 # Copyright 2026 Bloomberg Finance L.P.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""CPU ParCorr on a constant column (#111): p = 1, never NaN."""
+"""ParCorr on a constant column: p = 1, never NaN."""
 
 import warnings
 
@@ -63,11 +63,14 @@ def test_fisherz_boolean_data():
     assert np.isfinite(pval) and np.isfinite(stat)
 
 
-def test_parcorr_run_test_raw_constant_column():
+def _parcorr(*columns):
+    return ParCorr(np.column_stack(columns), device="cpu")
+
+
+def test_parcorr_constant_column_given_an_empty_z():
     rng = np.random.default_rng(1)
-    x = rng.standard_normal((200, 1))
-    stat, pval = ParCorr().run_test_raw(x, np.ones((200, 1)), z=np.empty((200, 0)))
-    assert (stat, pval) == (0.0, 1.0)
+    x = rng.standard_normal(200)
+    assert _parcorr(x, np.ones(200))(0, 1, []) == (1.0, 0.0)
 
 
 @pytest.mark.parametrize("T", [37, 200, 999])
@@ -75,18 +78,22 @@ def test_parcorr_run_test_raw_constant_column():
 def test_non_representable_constant_conditional(T, c):
     # Centring such a constant leaves ~1e-17, and regressing it on Z leaves
     # round-off that varies (not bit-for-bit constant): still independent.
+    # (The removed PartialCorr snapped this to exactly (0, 1); ParCorr leaves
+    # the round-off, |r| ~ 1e-17.)
     rng = np.random.default_rng(T)
-    x = rng.standard_normal((T, 1))
+    x = rng.standard_normal(T)
     z = rng.standard_normal((T, 2))
-    stat, pval = ParCorr().run_test_raw(x, np.full((T, 1), c), z=z)
-    assert (stat, pval) == (0.0, 1.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pval, stat = _parcorr(x, np.full(T, c), z)(0, 1, [2, 3])
+    assert abs(stat) < 1e-12 and pval > 1 - 1e-12
 
 
 def test_small_genuine_residual_keeps_its_dependence():
     # A variable almost explained by Z can still depend on Y through a tiny
     # residual; only a constant input column means independence.
     rng = np.random.default_rng(0)
-    z = rng.standard_normal((200, 1))
-    y = rng.standard_normal((200, 1))
-    stat, pval = ParCorr().run_test_raw(z + 1e-11 * y, y, z=z)
+    z = rng.standard_normal(200)
+    y = rng.standard_normal(200)
+    pval, stat = _parcorr(z + 1e-11 * y, y, z)(0, 1, [2])
     assert stat > 0.99 and pval < 1e-10

@@ -32,7 +32,7 @@ from causalts.ci_tests.abstain import (
     sequential_drops,
 )
 from causalts.ci_tests.cit_test import CIUntestableError
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 
 U = "U"  # an insufficient-samples answer
 N = "N"  # a numerical failure
@@ -571,7 +571,7 @@ def _heavy(seed=0, T=300, d=5, rate=0.6):
 
 
 def _parcorr():
-    return ParCorrGPU(np.zeros((4, 3)), device="cpu")
+    return ParCorr(np.zeros((4, 3)), device="cpu")
 
 
 def test_heavy_gaps_record_reduced_answers_and_outcome_counts(monkeypatch):

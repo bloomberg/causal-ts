@@ -1,16 +1,22 @@
 # Copyright 2025 Bloomberg Finance L.P.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Tests for ParCorrGPU conditional independence test."""
+"""Tests for ParCorr conditional independence test."""
 
+import csv
 import itertools
 import sys
 
 import numpy as np
 import pytest
-import torch
 
-from causalts.ci_tests import ParCorrGPU
+try:
+    import torch
+except ImportError:  # optional: the tests that need it are marked torch
+    torch = None
+
+from causalts.ci_tests import ParCorr
+from tests._lstsq_probe import lstsq_rtol, torch_lstsq_repeats
 
 DEVICE = "cpu"
 
@@ -20,7 +26,7 @@ def test_unconditional_independent():
     x = rng.standard_normal(100).astype(np.float32)
     y = rng.standard_normal(100).astype(np.float32)
     data = np.column_stack([x, y])
-    ci = ParCorrGPU(data, device=DEVICE)
+    ci = ParCorr(data, device=DEVICE)
     p, stat = ci(0, 1)
     assert 0 <= p <= 1
     assert p > 0.05
@@ -31,7 +37,7 @@ def test_unconditional_dependent():
     x = rng.standard_normal(100).astype(np.float32)
     y = (0.9 * x + 0.1 * rng.standard_normal(100)).astype(np.float32)
     data = np.column_stack([x, y])
-    ci = ParCorrGPU(data, device=DEVICE)
+    ci = ParCorr(data, device=DEVICE)
     p, stat = ci(0, 1)
     assert 0 <= p <= 1
     assert p < 0.05
@@ -39,14 +45,14 @@ def test_unconditional_dependent():
 
 def test_conditional_independent(independent_data):
     data = independent_data(n=100)
-    ci = ParCorrGPU(data, device=DEVICE)
+    ci = ParCorr(data, device=DEVICE)
     p, stat = ci(0, 1, [2])
     assert 0 <= p <= 1
 
 
 def test_conditional_dependent(dependent_data):
     data = dependent_data(n=100)
-    ci = ParCorrGPU(data, device=DEVICE)
+    ci = ParCorr(data, device=DEVICE)
     p, stat = ci(0, 1, [2])
     assert 0 <= p <= 1
     assert p < 0.05
@@ -54,7 +60,7 @@ def test_conditional_dependent(dependent_data):
 
 def test_cache(independent_data):
     data = independent_data(n=80)
-    ci = ParCorrGPU(data, device=DEVICE)
+    ci = ParCorr(data, device=DEVICE)
     p1, s1 = ci(0, 1, [2])
     n_after = ci.n_actual_tests
     p2, s2 = ci(0, 1, [2])
@@ -72,8 +78,8 @@ def test_scalar_matches_batch():
     data = rng.standard_normal((300, 12))
     tests = [(i, j, [8, 9, 10]) for i in range(4) for j in range(4, 8)]
 
-    scalar = ParCorrGPU(data, device=DEVICE)
-    batched = ParCorrGPU(data, device=DEVICE).batch_test(list(tests))
+    scalar = ParCorr(data, device=DEVICE)
+    batched = ParCorr(data, device=DEVICE).batch_test(list(tests))
 
     for (X, Y, Z), (p_b, s_b) in zip(tests, batched):
         p_s, s_s = scalar(X, Y, Z)
@@ -85,8 +91,8 @@ def test_scalar_agrees_with_ols_method():
     """The precision default and ``method="ols"`` estimate the same quantity."""
     rng = np.random.default_rng(1)
     data = rng.standard_normal((300, 10))
-    precision = ParCorrGPU(data, device=DEVICE)
-    ols = ParCorrGPU(data, device=DEVICE, method="ols")
+    precision = ParCorr(data, device=DEVICE)
+    ols = ParCorr(data, device=DEVICE, method="ols")
 
     for X, Y, Z in [(0, 1, []), (0, 1, [2]), (3, 4, [0, 1, 2, 5])]:
         p_p, s_p = precision(X, Y, Z)
@@ -111,7 +117,7 @@ def test_degenerate_subcovariance_falls_back():
         (duplicate, (1, 2, [0, 4])),
         (base, (0, 1, [0, 2])),
     ]:
-        p, stat = ParCorrGPU(data, device=DEVICE)(X, Y, Z)
+        p, stat = ParCorr(data, device=DEVICE)(X, Y, Z)
         assert 0 <= p <= 1
         assert np.isfinite(stat)
 
@@ -131,8 +137,8 @@ def _reciprocal_condition_case(seed=0, k=14, T=40, a=0.05):
 
     Every column after the first is ``sqrt(1 - a**2)`` times a unit vector over
     the previous columns plus an ``a``-scaled noise term, so conditioning
-    collapses as ``k`` grows. The construction from #73's permutation test,
-    reused as issue #74's reproduction.
+    collapses as ``k`` grows. The construction from the public scalar-guard permutation test
+    (bloomberg/causal-ts#73), reused as bloomberg/causal-ts#74's reproduction.
     """
     rng = np.random.default_rng(seed)
     L = np.zeros((k, k))
@@ -148,12 +154,15 @@ def _reciprocal_condition_case(seed=0, k=14, T=40, a=0.05):
 def test_declined_precision_falls_back_to_the_existing_ols_path():
     """A declined precision test must reproduce ``method="ols"`` exactly.
 
-    A custom float64 residualization was tried for the case the precision path
-    declines, gated by a residual-reliability threshold. It is not viable: a
-    fixed threshold on the residual norm either discards real signal or
-    accepts noise depending on the condition number of ``Z``, and the
-    threshold's correct form needs an SVD of ``Z`` to get right — strictly
-    more machinery than a residual-norm comparison can provide.
+    Building a numerically "better" fallback for the case the precision path
+    declines (float64 SVD residualization with a residual-reliability
+    threshold) went through four rounds of adversarial review, each round's
+    fix breaking on a different construction: order-dependence in the
+    conditioning guard, scale-dependence in the residual threshold, a fixed
+    threshold that both discarded real signal and accepted noise depending on
+    the conditioning of ``Z``. The threshold's correct form depends on the
+    condition number of ``Z``, which needs an SVD to get right — strictly more
+    machinery than a residual-norm comparison can provide.
 
     Falling back to ``_compute_parcorr`` (the ``method="ols"`` computation,
     unchanged since before this class supported a precision path at all)
@@ -168,8 +177,8 @@ def test_declined_precision_falls_back_to_the_existing_ols_path():
     limits near collinearity).
     """
     data = _near_singular_case()
-    ci = ParCorrGPU(data, device=DEVICE)
-    ols = ParCorrGPU(data, device=DEVICE, method="ols")
+    ci = ParCorr(data, device=DEVICE)
+    ols = ParCorr(data, device=DEVICE, method="ols")
 
     assert ci._compute_parcorr_precision(0, 1, [2, 3]) is None
     assert ci(0, 1, [2, 3]) == ols(0, 1, [2, 3])
@@ -179,7 +188,7 @@ def test_statistic_never_leaves_the_correlation_range():
     """No input may produce |rho| > 1, across a sweep of conditioning levels."""
     for k in range(12):
         data = _near_singular_case(eps=10.0 ** (-4 - k), seed=k)
-        _, stat = ParCorrGPU(data, device=DEVICE)(0, 1, [2, 3])
+        _, stat = ParCorr(data, device=DEVICE)(0, 1, [2, 3])
         assert abs(stat) <= 1.0, f"|rho| = {abs(stat)} at eps=1e-{4 + k}"
 
 
@@ -187,7 +196,7 @@ def test_well_conditioned_data_uses_the_precision_path():
     """The conditioning guard must not divert ordinary data to the slow path."""
     rng = np.random.default_rng(3)
     data = rng.standard_normal((500, 12))
-    ci = ParCorrGPU(data, device=DEVICE)
+    ci = ParCorr(data, device=DEVICE)
     for X in range(4):
         for Y in range(4, 8):
             assert ci._compute_parcorr_precision(X, Y, [8, 9, 10]) is not None
@@ -197,8 +206,8 @@ def test_precision_and_ols_do_not_share_cache_entries():
     """The two estimators differ numerically, so they must key separately."""
     rng = np.random.default_rng(4)
     data = rng.standard_normal((300, 6))
-    precision = ParCorrGPU(data, device=DEVICE)
-    ols = ParCorrGPU(data, device=DEVICE, method="ols")
+    precision = ParCorr(data, device=DEVICE)
+    ols = ParCorr(data, device=DEVICE, method="ols")
     assert precision.param_hash != ols.param_hash
 
 
@@ -212,7 +221,7 @@ def test_non_integer_indices_are_rejected():
     """
     rng = np.random.default_rng(5)
     data = rng.standard_normal((200, 5))
-    ci = ParCorrGPU(data, device=DEVICE)
+    ci = ParCorr(data, device=DEVICE)
     ci(1, 2, [])  # populate the cache entry that a coerced 1.9 or True would hit
 
     with pytest.raises(TypeError):
@@ -236,12 +245,19 @@ def test_condition_set_overlapping_x_or_y_declines_precision():
     X leaves a small but nonzero rounding residual) — that is unchanged
     legacy behavior, not a new guarantee this path makes.
     """
+    # The fallback's value is float32 lstsq noise: where torch's CPU lstsq does
+    # not repeat itself it moved rho by 0.07 over 200 calls, so there only the
+    # build-independent checks run (the decline, rho in [-1, 1]).
+    exact = torch_lstsq_repeats()
     for seed in range(20):
         data = np.random.default_rng(seed).standard_normal((300, 4))
-        ci = ParCorrGPU(data, device=DEVICE)
+        ci = ParCorr(data, device=DEVICE)
         assert ci._compute_parcorr_precision(0, 1, [0]) is None
-        ols = ParCorrGPU(data, device=DEVICE, method="ols")
-        assert ci(0, 1, [0]) == ols(0, 1, [0])
+        got = ci(0, 1, [0])
+        assert abs(got[1]) <= 1.0
+        if exact:
+            ols = ParCorr(data, device=DEVICE, method="ols")
+            assert got == ols(0, 1, [0])
 
 
 def test_conditioning_guard_is_permutation_invariant():
@@ -255,8 +271,12 @@ def test_conditioning_guard_is_permutation_invariant():
     the pivot test for one ordering of a 12-element Z while a permutation of
     the same set correctly declined, disagreeing by rho = -0.17 vs -0.97.
     """
+    # The fallback's value is float32 lstsq noise: where torch's CPU lstsq does
+    # not repeat itself it moved rho by 0.27 over 200 calls, so there only the
+    # build-independent checks run (the decline, rho in [-1, 1]).
+    exact = torch_lstsq_repeats()
     data = _reciprocal_condition_case()
-    ci = ParCorrGPU(data, device=DEVICE)
+    ci = ParCorr(data, device=DEVICE)
 
     z_a = list(range(1, 13))
     z_b = [8, 2, 3, 5, 11, 9, 4, 12, 10, 6, 1, 7]
@@ -265,8 +285,11 @@ def test_conditioning_guard_is_permutation_invariant():
     assert ci._compute_parcorr_precision(0, 13, z_a) is None
     assert ci._compute_parcorr_precision(0, 13, z_b) is None
 
-    ols = ParCorrGPU(data, device=DEVICE, method="ols")
-    assert ci(0, 13, z_a) == ols(0, 13, z_a)
+    got = ci(0, 13, z_a)
+    assert abs(got[1]) <= 1.0
+    if exact:
+        ols = ParCorr(data, device=DEVICE, method="ols")
+        assert got == ols(0, 13, z_a)
 
 
 def test_duplicate_column_under_a_different_index_declines():
@@ -277,16 +300,23 @@ def test_duplicate_column_under_a_different_index_declines():
     *different* index still reaches the precision path's conditioning guard,
     which must also decline it.
     """
+    # The fallback's value is float32 lstsq noise: where torch's CPU lstsq does
+    # not repeat itself it moved rho by 0.05 over 200 calls, so there only the
+    # build-independent checks run (the decline, rho in [-1, 1]).
+    exact = torch_lstsq_repeats()
     rng = np.random.default_rng(3975)
     n = 30
     x = rng.standard_normal(n)
     y = rng.standard_normal(n)
     data = np.column_stack([x, y, x.copy()])
-    ci = ParCorrGPU(data, device=DEVICE)
+    ci = ParCorr(data, device=DEVICE)
 
     assert ci._compute_parcorr_precision(0, 1, [2]) is None
-    ols = ParCorrGPU(data, device=DEVICE, method="ols")
-    assert ci(0, 1, [2]) == ols(0, 1, [2])
+    got = ci(0, 1, [2])
+    assert abs(got[1]) <= 1.0
+    if exact:
+        ols = ParCorr(data, device=DEVICE, method="ols")
+        assert got == ols(0, 1, [2])
 
 
 def test_residual_at_the_rounding_floor_declines():
@@ -304,11 +334,17 @@ def test_residual_at_the_rounding_floor_declines():
     x = z + 1e-15 * u
     y = z + 1e-15 * v
     data = np.column_stack([x, y, z])
-    ci = ParCorrGPU(data, device=DEVICE)
+    ci = ParCorr(data, device=DEVICE)
 
     assert ci._compute_parcorr_precision(0, 1, [2]) is None
-    ols = ParCorrGPU(data, device=DEVICE, method="ols")
-    assert ci(0, 1, [2]) == ols(0, 1, [2])
+    # In float32 x == y == z: the fallback's value is lstsq noise, compared only
+    # where torch's CPU lstsq repeats itself (it moved rho from about 1 to 0 on
+    # torch 2.6.0, failing 3 of 6 runs).
+    got = ci(0, 1, [2])
+    assert abs(got[1]) <= 1.0
+    if torch_lstsq_repeats():
+        ols = ParCorr(data, device=DEVICE, method="ols")
+        assert got == ols(0, 1, [2])
 
 
 def test_precision_decision_is_invariant_to_x_y_z_ordering():
@@ -334,7 +370,7 @@ def test_precision_decision_is_invariant_to_x_y_z_ordering():
     v = rng.standard_normal(n)
     eps = 3.409376130181348e-05
     data = np.column_stack([w + u, w + v, z, z + eps * w])
-    ci = ParCorrGPU(data, device=DEVICE)
+    ci = ParCorr(data, device=DEVICE)
 
     orderings = [(0, 1, [2, 3]), (1, 0, [2, 3]), (0, 1, [3, 2]), (1, 0, [3, 2])]
     decisions = {ci._compute_parcorr_precision(X, Y, Z) for X, Y, Z in orderings}
@@ -361,7 +397,7 @@ def test_precision_decision_invariant_near_boundary_property_sweep():
         v = rng.standard_normal(n)
         eps = 10 ** rng.uniform(-6, -3)
         data = np.column_stack([w + u, w + v, z, z + eps * w])
-        ci = ParCorrGPU(data, device=DEVICE)
+        ci = ParCorr(data, device=DEVICE)
 
         sub = ci._cov_np[np.ix_([0, 1, 2, 3], [0, 1, 2, 3])]
         diag = np.diag(sub)
@@ -383,7 +419,7 @@ def test_precision_decision_invariant_near_boundary_property_sweep():
 
 
 def test_data_swap_in_unsampled_column_misses_cache():
-    """The strided fingerprint skipped whole columns (T=30000, d=4 -> step 2).
+    """the strided fingerprint skipped whole columns (T=30000, d=4 -> step 2).
 
     Replacing only column 1 kept the fingerprint, so the cached p-value of the
     old data was returned.
@@ -391,12 +427,12 @@ def test_data_swap_in_unsampled_column_misses_cache():
     rng = np.random.default_rng(0)
     T = 30_000
     old = rng.standard_normal((T, 4))
-    ci = ParCorrGPU(old, device=DEVICE)
+    ci = ParCorr(old, device=DEVICE)
     p_old = ci(0, 1, [])[0]
     new = old.copy()
     new[:, 1] = 0.5 * old[:, 0] + rng.standard_normal(T)
     ci.data = new
-    assert ci(0, 1, []) == ParCorrGPU(new, device=DEVICE)(0, 1, [])
+    assert ci(0, 1, []) == ParCorr(new, device=DEVICE)(0, 1, [])
     assert ci(0, 1, [])[0] < 1e-6 < p_old
 
 
@@ -408,7 +444,7 @@ def test_tigramite_adapter_does_not_reuse_stale_pvalues():
     T = 30_000
     # Four columns at T=30000: the old stride (2) never read column 1 (Y).
     x, y, z1, z2 = rng.standard_normal((4, T))
-    adapter = CITestAdapter(ParCorrGPU(np.zeros((2, 2)), device=DEVICE))
+    adapter = CITestAdapter(ParCorr(np.zeros((2, 2)), device=DEVICE))
     xyz = np.array([0, 1, 2, 2])
     adapter.get_dependence_measure(np.vstack([x, y, z1, z2]), xyz)
     p_indep = adapter.get_analytic_significance(None, T, 4)
@@ -420,11 +456,11 @@ def test_tigramite_adapter_does_not_reuse_stale_pvalues():
 
 def _fresh_scalar(data, X, Y, Z):
     """``__call__`` on a new instance, so no earlier result is served from cache."""
-    return ParCorrGPU(data, device=DEVICE)(X, Y, Z)
+    return ParCorr(data, device=DEVICE)(X, Y, Z)
 
 
 def test_batch_paths_decline_where_the_scalar_guard_declines():
-    """Issue #74: both batched entry points must fall back where #73 declines.
+    """both batched entry points must fall back where the scalar guard declines.
 
     On the ~4e-18 construction, ``_batch_test_precision`` and
     ``_batch_test_fast`` inverted unconditionally and returned rho ~ -0.138
@@ -432,20 +468,27 @@ def test_batch_paths_decline_where_the_scalar_guard_declines():
     the same test answering differently depending only on which entry point
     reached it. The batched fallback must return exactly the scalar answer.
     """
+    # The fallback's value is float32 lstsq noise: where torch's CPU lstsq does
+    # not repeat itself it moved rho by 0.28 over 200 calls, so there only the
+    # build-independent checks run (the decline, rho in [-1, 1]).
+    exact = torch_lstsq_repeats()
     data = _reciprocal_condition_case()
     z = list(range(1, 13))
-    assert ParCorrGPU(data, device=DEVICE)._compute_parcorr_precision(0, 13, z) is None
+    assert ParCorr(data, device=DEVICE)._compute_parcorr_precision(0, 13, z) is None
 
     want = _fresh_scalar(data, 0, 13, z)
+    assert abs(want[1]) <= 1.0
     for kwargs in ({}, {"enable_caching": False}):
-        got = ParCorrGPU(data, device=DEVICE, **kwargs).batch_test([(0, 13, z)])[0]
-        assert got == want
+        got = ParCorr(data, device=DEVICE, **kwargs).batch_test([(0, 13, z)])[0]
+        assert abs(got[1]) <= 1.0
+        if exact:
+            assert got == want
 
 
 def test_batch_declined_and_accepted_tests_share_one_chunk():
     """A mixed chunk routes declined tests to OLS and keeps accepted ones exact.
 
-    Covers the two hazards issue #74 flagged around the fallback: it must not
+    Covers two hazards of the fallback: it must not
     break dedup (cache-equivalent orderings of a declined test share one
     result) or caching (a rerun is served from ``pvalue_cache``), and the
     well-conditioned members of the same |Z| chunk must still match the
@@ -460,7 +503,7 @@ def test_batch_declined_and_accepted_tests_share_one_chunk():
         (0, 1, [4, 5]),  # well-conditioned → precision, same chunk
         (0, 1, [2]),  # well-conditioned, other chunk
     ]
-    ci = ParCorrGPU(data, device=DEVICE)
+    ci = ParCorr(data, device=DEVICE)
     for i, t in enumerate(tests):
         assert (ci._compute_parcorr_precision(*t) is None) == (i < 3)
     results = ci.batch_test(list(tests))
@@ -477,7 +520,7 @@ def test_batch_declined_and_accepted_tests_share_one_chunk():
     assert ci.batch_test(list(tests)) == results
 
     # Without dedup each ordering is evaluated on its own; same answers.
-    fast = ParCorrGPU(data, device=DEVICE, enable_caching=False)
+    fast = ParCorr(data, device=DEVICE, enable_caching=False)
     assert fast.batch_test(list(tests)) == results
 
 
@@ -495,7 +538,7 @@ def test_batch_matches_scalar_at_the_rcond_cutoff(eps):
     t = (0, 1, [2, 3])
     want = _fresh_scalar(data, *t)
     for kwargs in ({}, {"enable_caching": False}):
-        assert ParCorrGPU(data, device=DEVICE, **kwargs).batch_test([t]) == [want]
+        assert ParCorr(data, device=DEVICE, **kwargs).batch_test([t]) == [want]
 
 
 def test_batch_exact_correlation_gets_zero_pvalue():
@@ -509,36 +552,38 @@ def test_batch_exact_correlation_gets_zero_pvalue():
         pytest.skip("this BLAS does not produce rho >= 1 for this input")
     assert want == (0.0, 1.0)
     for kwargs in ({}, {"enable_caching": False}):
-        got = ParCorrGPU(data, device=DEVICE, **kwargs).batch_test([(0, 1, [])])
+        got = ParCorr(data, device=DEVICE, **kwargs).batch_test([(0, 1, [])])
         assert got == [want]
 
 
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")
+@pytest.mark.skipif(
+    torch is None or not torch.backends.mps.is_available(), reason="needs MPS"
+)
 def test_declined_fallback_runs_on_mps():
     """MPS has no ``lstsq``; the declined fallback runs on CPU instead."""
     data = _near_singular_case()
     t = (0, 1, [2, 3])
-    want = ParCorrGPU(data, device="cpu")(*t)
-    assert ParCorrGPU(data, device="mps")(*t) == want
+    want = ParCorr(data, device="cpu", backend="torch")(*t)
+    assert ParCorr(data, device="mps")(*t) == want
     for kwargs in ({}, {"enable_caching": False}):
-        assert ParCorrGPU(data, device="mps", **kwargs).batch_test([t]) == [want]
+        assert ParCorr(data, device="mps", **kwargs).batch_test([t]) == [want]
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.skipif(torch is None or not torch.cuda.is_available(), reason="needs CUDA")
 def test_declined_fallback_runs_on_cpu_under_cuda():
     """CUDA's ``gels`` assumes a full-rank Z; declined tests use CPU ``gelsy``."""
     rng = np.random.default_rng(0)
     a, b, c = rng.standard_normal((3, 500))
     data = np.column_stack([a, b, c, c])
     t = (0, 1, [2, 3])
-    want = ParCorrGPU(data, device="cpu")(*t)
-    assert ParCorrGPU(data, device="cuda")(*t) == want
+    want = ParCorr(data, device="cpu", backend="torch")(*t)
+    assert ParCorr(data, device="cuda")(*t) == want
     for kwargs in ({}, {"enable_caching": False}):
-        assert ParCorrGPU(data, device="cuda", **kwargs).batch_test([t]) == [want]
+        assert ParCorr(data, device="cuda", **kwargs).batch_test([t]) == [want]
 
 
 def test_batch_unconditional_constant_column_falls_back():
-    """The k == 2 variance gate must match the scalar path (issue #74 scope).
+    """The k == 2 variance gate must match the scalar path.
 
     A constant column makes the (X, Y) sub-covariance singular. The scalar
     path has always declined it and answered through OLS (rho = 0, p = 1);
@@ -553,7 +598,7 @@ def test_batch_unconditional_constant_column_falls_back():
     want = [_fresh_scalar(data, *t) for t in tests]
     assert want == [(1.0, 0.0)] * 2
     for kwargs in ({}, {"enable_caching": False}):
-        got = ParCorrGPU(data, device=DEVICE, **kwargs).batch_test(list(tests))
+        got = ParCorr(data, device=DEVICE, **kwargs).batch_test(list(tests))
         assert got == want
 
 
@@ -565,11 +610,15 @@ def test_declined_fallback_is_order_invariant_and_in_range():
     a = 0.05, X, Y = 0, 1 on this BLAS). Both entry points canonicalize and
     clip the fallback, so every ordering and path gives one in-range answer.
     """
+    # The fallback's value is float32 lstsq noise: where torch's CPU lstsq does
+    # not repeat itself it moved rho by up to 1.3 over 200 calls, so there only the
+    # build-independent checks run (the decline, rho in [-1, 1]).
+    exact = torch_lstsq_repeats()
     n_declined = 0
     for seed in range(4):
         for a in (0.02, 0.05):
             data = _reciprocal_condition_case(seed=seed, k=8, T=60, a=a)
-            ci = ParCorrGPU(data, device=DEVICE)
+            ci = ParCorr(data, device=DEVICE)
             for X, Y in itertools.combinations(range(8), 2):
                 z = [c for c in range(8) if c not in (X, Y)][:5]
                 if ci._compute_parcorr_precision(X, Y, z) is not None:
@@ -579,10 +628,14 @@ def test_declined_fallback_is_order_invariant_and_in_range():
                 want = _fresh_scalar(data, *orderings[0])
                 assert abs(want[1]) <= 1.0
                 for t in orderings:
-                    assert _fresh_scalar(data, *t) == want
+                    got = _fresh_scalar(data, *t)
+                    assert abs(got[1]) <= 1.0
+                    assert not exact or got == want
                     for kwargs in ({}, {"enable_caching": False}):
-                        batch = ParCorrGPU(data, device=DEVICE, **kwargs)
-                        assert batch.batch_test([t]) == [want]
+                        batch = ParCorr(data, device=DEVICE, **kwargs)
+                        (got,) = batch.batch_test([t])
+                        assert abs(got[1]) <= 1.0
+                        assert not exact or got == want
     assert n_declined >= 50
 
 
@@ -599,9 +652,12 @@ def test_batch_exactly_singular_conditioning_set_falls_back():
     for Z in (np.c_[c, c], np.c_[trend, trend - 1.0]):
         data = np.column_stack([a, b, Z])
         want = _fresh_scalar(data, 0, 1, [2, 3])
+        # Exact where torch's CPU lstsq repeats itself; where it does not, 200
+        # calls moved rho by 6.3e-7 and p by 7.3e-8 (relative).
+        rtol = lstsq_rtol(5e-6)
         for kwargs in ({}, {"enable_caching": False}):
-            got = ParCorrGPU(data, device=DEVICE, **kwargs).batch_test([(0, 1, [2, 3])])
-            assert got == [want]
+            got = ParCorr(data, device=DEVICE, **kwargs).batch_test([(0, 1, [2, 3])])
+            np.testing.assert_allclose(got, [want], rtol=rtol, atol=0)
 
 
 def test_batch_inverse_failure_on_a_trusted_row_falls_back(monkeypatch):
@@ -610,12 +666,65 @@ def test_batch_inverse_failure_on_a_trusted_row_falls_back(monkeypatch):
     rng = np.random.default_rng(0)
     a, b, c = rng.standard_normal((3, 300))
     data = np.column_stack([a, b, c, c])  # exactly singular Z
-    ci = ParCorrGPU(data, device=DEVICE, enable_caching=False)
+    ci = ParCorr(data, device=DEVICE, enable_caching=False)
     real = ci._batch_conditioning_guard
 
     def trusting_guard(sub_cov):
         trust, near = real(sub_cov)
-        return torch.ones_like(trust), near
+        ones = (
+            np.ones_like(trust)
+            if isinstance(trust, np.ndarray)
+            else torch.ones_like(trust)
+        )
+        return ones, near
 
     monkeypatch.setattr(ci, "_batch_conditioning_guard", trusting_guard)
     assert ci.batch_test([(0, 1, [2, 3])]) == [_fresh_scalar(data, 0, 1, [2, 3])]
+
+
+@pytest.mark.parametrize(
+    "backend", ["numpy", pytest.param("torch", marks=pytest.mark.torch)]
+)
+@pytest.mark.parametrize("method", ["precision", "ols"])
+def test_singleton_list_x_y_match_scalars(backend, method):
+    """X=[0] names the same variable as X=0 (as the former PartialCorr
+    accepted), on the scalar and batch paths."""
+    rng = np.random.default_rng(0)
+    data = rng.standard_normal((200, 4))
+    data[:, 1] += 0.5 * data[:, 0]
+    data[:, 2] += 0.5 * data[:, 1]
+    ci = ParCorr(data, device="cpu", backend=backend, method=method)
+    ref = ParCorr(data, device="cpu", backend=backend, method=method)(0, 2, [1])[0]
+    assert ci([0], [2], [1])[0] == pytest.approx(ref, abs=1e-12)
+    assert ci(np.array([0]), (2,), [1])[0] == pytest.approx(ref, abs=1e-12)
+    fresh = ParCorr(data, device="cpu", backend=backend, method=method)
+    out = fresh.batch_test([([0], [2], [1]), (0, 2, [1]), ([0], 2, None)])
+    assert [p for p, _ in out[:2]] == pytest.approx([ref, ref], abs=1e-12)
+    assert out[2][0] == pytest.approx(ci(0, 2)[0], abs=1e-12)
+
+
+@pytest.mark.torch
+@pytest.mark.parametrize("method", ["precision", "ols"])
+def test_cpu_cache_entries_are_not_cuda_entries(tmp_path, method):
+    """CPU (float64 OLS) and CUDA (float32) results never share a cache key:
+    the scalar and batch paths, in memory and on disk, key on param_hash,
+    which carries the device tag."""
+    rng = np.random.default_rng(0)
+    data = rng.standard_normal((120, 4))
+    ci = ParCorr(
+        data, device="cpu", backend="torch", method=method, cache_dir=str(tmp_path)
+    )
+    ci(0, 2, [1])
+    ci.batch_test([(0, 3, [1]), (1, 3, [0, 2])])
+    ci.flush_cache()
+    cpu_hash = ci.param_hash
+    keys = set(ci.pvalue_cache)
+    with open(tmp_path / f"{ci.data_hash}.csv") as f:
+        rows = list(csv.reader(f))[1:]
+    assert len(keys) == 3 and {k[1] for k in keys} == {cpu_hash}
+    assert {r[1] for r in rows} == {cpu_hash}
+    ci.__dict__["device"] = torch.device("cuda", 0)  # as a move to CUDA would
+    assert ci.param_hash == cpu_hash + "_cuda"
+    for X, Y, Z in [(0, 2, [1]), (0, 3, [1]), (1, 3, [0, 2])]:
+        key = (f"{ci.method}-{ci._get_array_hash(X, Y, Z)}", ci.param_hash)
+        assert key not in ci.pvalue_cache

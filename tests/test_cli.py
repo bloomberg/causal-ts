@@ -27,18 +27,17 @@ def test_ci_test_info(options):
 @pytest.mark.parametrize(
     "test_name, last_line",
     [
-        ("parcorr-gpu", "Works at any T and any d. Misses nonlinear edges."),
+        ("parcorr", "Works at any T and any d. Misses nonlinear edges."),
         ("gcmi", "(monotone) nonlinearity only; misses non-monotone dependencies."),
         ("kci", "Most general kernel test. O(T^3) — slow at large T."),
         ("splitkci", "loses power at small T; performance improves with larger T."),
         ("dfcit", "found). Results vary by graph structure."),
         ("rcot", "sized to the sample; deterministic (seed=42)."),
         (
-            "cmiknn-gpu",
+            "cmiknn",
             "The permutation null stops early once the p-value is decided.",
         ),
-        ("linsig", "Captures temporal structure that pointwise tests ignore."),
-        ("sigkci", "Deprecated alias for linsig; will be removed in a future release."),
+        ("linsig", "is installed. See docs/ci_tests.md."),
         ("raft", "channel for power at small T."),
     ],
 )
@@ -856,7 +855,8 @@ def test_discover_pcmciplus_json_edges(tmp_path):
     assert res.exit_code == 0, res.output
     s = json.loads(res.output)
     assert s["algorithm"] == "pcmciplus"
-    assert s["ci_test"] == "parcorr (tigramite)"
+    assert s["ci_test"] == "parcorr"
+    assert s["ci_test_provider"] == "causal-ts"
     assert s["alpha"] == 0.01 and s["alpha_parameter"] == "pc_alpha"
     edges = {(e["source"], e["target"], e["lag"]) for e in s["edges"]}
     assert {("X0", "X1", 1), ("X1", "X2", 1)} <= edges
@@ -915,7 +915,7 @@ def test_discover_tigramite_rejects_discrete_column_ci_test(tmp_path):
         tmp_path, str(path), "-a", "pcmciplus", "--ci-test", "cmiknn-mixed-gpu"
     )
     assert res.exit_code == 1
-    assert "cmiknn-mixed-gpu with cdnots" in res.output
+    assert "cmiknn-mixed with cdnots" in res.output
 
 
 def test_discover_tigramite_native_ci_test_choice(tmp_path):
@@ -934,7 +934,7 @@ def test_discover_tigramite_native_ci_test_choice(tmp_path):
     assert "gpdc is a tigramite CI test" in res.output
 
 
-def test_discover_tigramite_overlapping_ci_test_is_noted_and_seeded(
+def test_discover_tigramite_prefixed_ci_test_is_tigramites_and_seeded(
     tmp_path, monkeypatch
 ):
     pytest.importorskip("tigramite")
@@ -951,13 +951,56 @@ def test_discover_tigramite_overlapping_ci_test_is_noted_and_seeded(
     path = _tigramite_csv(tmp_path)
     res = CliRunner().invoke(
         main,
-        ["-s", "7", "-d", "cpu", "-o", str(tmp_path), "discover", str(path)]
-        + ["-a", "pcmciplus", "--ci-test", "parcorr", "--max-lag", "1", "--no-plot"],
+        ["-s", "7", "-d", "cpu", "-o", str(tmp_path), "discover", str(path), "-a"]
+        + ["pcmciplus", "--ci-test", "Tigramite:ParCorr", "--max-lag", "1"]
+        + ["--no-plot"],
     )
     assert res.exit_code == 0, res.output
-    assert "runs tigramite's own parcorr, not causal-ts's" in res.output
     assert "--device cpu does not apply" in res.output
-    assert seen["ci_test"] == "parcorr" and seen["ci_kwargs"] == {"seed": 7}
+    assert seen["ci_test"] == "tigramite:parcorr"
+    assert seen["ci_kwargs"] == {"seed": 7}
+    (outdir,) = tmp_path.glob("discover_pcmciplus_*")
+    s = json.loads((outdir / "summary.json").read_text())
+    assert (s["ci_test"], s["ci_test_provider"]) == ("tigramite:parcorr", "tigramite")
+    res = _discover_json(tmp_path, str(path), "--ci-test", "tigramite:parcorr")
+    assert res.exit_code == 2
+    assert "tigramite:parcorr is a tigramite CI test" in res.output
+
+
+@pytest.mark.parametrize("name", ["parcorr", "parcorr-gpu", "cmiknn"])
+def test_discover_tigramite_registry_name_runs_the_causalts_test(
+    tmp_path, monkeypatch, name
+):
+    pytest.importorskip("tigramite")
+    import causalts.tigramite_result as tr
+
+    seen = {}
+    real = tr.run_tigramite_algorithm
+
+    def spy(*args, **kw):
+        seen.update(kw)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(tr, "run_tigramite_algorithm", spy)
+    path = _tigramite_csv(tmp_path)
+    res = CliRunner().invoke(
+        main,
+        ["-d", "cpu", "-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
+        + ["--ci-test", name, "--max-lag", "1", "--no-plot"],
+    )
+    assert res.exit_code == 0, res.output
+    canonical = name.removesuffix("-gpu")
+    assert "through an adapter" not in res.output
+    assert (
+        type(seen["ci_test"]).__name__
+        == {
+            "parcorr": "ParCorr",
+            "cmiknn": "CMIknn",
+        }[canonical]
+    )
+    (outdir,) = tmp_path.glob("discover_pcmciplus_*")
+    s = json.loads((outdir / "summary.json").read_text())
+    assert (s["ci_test"], s["ci_test_provider"]) == (canonical, "causal-ts")
 
 
 @pytest.mark.parametrize(
@@ -1207,9 +1250,50 @@ def test_discover_pcmciplus_impute_mi_with_seed_and_unpoolable_test(tmp_path):
     assert res.exit_code == 0, res.output
     assert json.loads(res.output)["impute"] == "mi"
     # A test MI cannot pool: a CLI error, not a traceback.
-    res = CliRunner().invoke(main, base + ["--impute", "mi", "--ci-test", "cmiknn"])
+    res = CliRunner().invoke(
+        main, base + ["--impute", "mi", "--ci-test", "tigramite:cmiknn"]
+    )
     assert res.exit_code == 1
     assert "Traceback" not in res.output and "Error" in res.output
+
+
+def test_discover_pcmciplus_impute_mi_parcorr_override(tmp_path):
+    """With --impute mi, a test registered over "parcorr" is pooled for an unset
+    --ci-test, while tigramite:parcorr pools the built-in ParCorr."""
+    pytest.importorskip("tigramite")
+    from causalts import ci_tests
+    from causalts.ci_tests import ParCorr, register_ci_test
+
+    used = []
+
+    class Mine(ParCorr):
+        def __call__(self, *a, **k):
+            used.append(1)
+            return super().__call__(*a, **k)
+
+        def batch_test(self, *a, **k):
+            used.append(1)
+            return super().batch_test(*a, **k)
+
+    path = _tigramite_csv(tmp_path)
+    df = pd.read_csv(path)
+    mask = np.random.default_rng(3).random(df.shape) < 0.05
+    mask[:5] = False
+    df.mask(mask).to_csv(path, index=False)
+    args = ["-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
+    args += ["--max-lag", "1", "--impute", "mi"]
+    args += ["--impute-kwargs", '{"m": 2}', "--no-plot", "--json"]
+    register_ci_test("parcorr", override=True)(Mine)
+    try:
+        res = CliRunner().invoke(main, args)
+        assert res.exit_code == 0, res.output
+        assert used
+        used.clear()
+        res = CliRunner().invoke(main, args + ["--ci-test", "tigramite:parcorr"])
+        assert res.exit_code == 0, res.output
+        assert not used
+    finally:
+        ci_tests._REGISTRY.pop("parcorr", None)
 
 
 def test_discover_pcmciplus_impute_mi_labels_the_pooled_test(tmp_path):
@@ -1219,16 +1303,21 @@ def test_discover_pcmciplus_impute_mi_labels_the_pooled_test(tmp_path):
     mask = np.random.default_rng(3).random(df.shape) < 0.05
     mask[:5] = False
     df.mask(mask).to_csv(path, index=False)
-    res = CliRunner().invoke(
-        main,
-        ["-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
-        + ["--max-lag", "1", "--ci-test", "parcorr", "--impute", "mi"]
-        + ["--impute-kwargs", '{"m": 3}', "--no-plot", "--json"],
-    )
+    args = ["-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
+    args += ["--max-lag", "1", "--impute", "mi"]
+    args += ["--impute-kwargs", '{"m": 3}', "--no-plot", "--json"]
+    # tigramite's ParCorr runs as a pooled ParCorr
+    res = CliRunner().invoke(main, args + ["--ci-test", "tigramite:parcorr"])
     assert res.exit_code == 0, res.output
-    assert "runs tigramite's own parcorr" not in res.output
     s = json.loads(res.stdout)
-    assert s["ci_test"] == "parcorr-gpu (MI-pooled)"
+    assert s["ci_test"] == "parcorr (causal-ts, MI-pooled)"
+    assert s["ci_test_provider"] == "causal-ts"
+    for extra in ([], ["--ci-test", "parcorr"]):  # unset is parcorr
+        res = CliRunner().invoke(main, args + extra)
+        assert res.exit_code == 0, res.output
+        s = json.loads(res.stdout)
+        assert (s["ci_test"], s["ci_test_provider"]) == ("parcorr", "causal-ts")
+        assert s["ci_execution"]["note"].startswith("impute='mi'")
 
 
 def test_discover_pcmciplus_impute_mi_reports_untested_links(tmp_path):
@@ -1277,10 +1366,16 @@ def test_discover_tigramite_flags_untested_unresolved_links(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "algo, pointer",
-    [("pcmciplus", "flagged untested"), ("cdnots", "untested_queries")],
+    "algo, pointer, extra",
+    [
+        ("pcmciplus", "flagged untested", []),
+        ("pcmciplus", "flagged untested", ["--ci-test", "tigramite:parcorr"]),
+        ("cdnots", "untested_queries", []),
+    ],
 )
-def test_discover_validate_with_gaps_notes_untestable_windows(tmp_path, algo, pointer):
+def test_discover_validate_with_gaps_notes_untestable_windows(
+    tmp_path, algo, pointer, extra
+):
     if algo == "pcmciplus":
         pytest.importorskip("tigramite")
     x = np.random.default_rng(0).standard_normal((50, 2))
@@ -1293,27 +1388,73 @@ def test_discover_validate_with_gaps_notes_untestable_windows(tmp_path, algo, po
         ["-q", "-s", "0", "-o", str(tmp_path), "discover", str(path)]
         + ["-a", algo, "--max-lag", "1", "--impute", "mi", "--no-plot"]
         + ["--impute-kwargs", '{"m": 2, "n_sweeps": 2}', "--json"]
-        + ["--validate", "--n-bootstrap", "3"],
+        + ["--validate", "--n-bootstrap", "3"]
+        + extra,
     )
     assert res.exit_code == 0, res.output
     note = json.loads(res.stdout)["stability"]["note"]
     assert "could not test" in note and pointer in note
 
 
-def test_discover_tigramite_explicit_parcorr_gpu_is_noted(tmp_path):
+def test_discover_tigramite_default_and_tigramite_only_names(tmp_path):
     pytest.importorskip("tigramite")
     path = _tigramite_csv(tmp_path)
     args = ["-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
-    args += ["--max-lag", "1", "--no-plot"]
-    res = CliRunner().invoke(main, args + ["--ci-test", "parcorr-gpu"])
-    assert res.exit_code == 0, res.output
-    assert "runs causal-ts ParCorrGPU through an adapter" in res.output
-    assert '"ci_test": "parcorr-gpu"' in "".join(
-        p.read_text() for p in tmp_path.glob("discover_pcmciplus_*/summary.json")
-    )
-    res = CliRunner().invoke(main, args)  # default: tigramite's ParCorr, no note
+    args += ["--max-lag", "1", "--no-plot", "--json"]
+    res = CliRunner().invoke(main, args)  # default: causal-ts parcorr, no note
     assert res.exit_code == 0, res.output
     assert "through an adapter" not in res.output
+    s = json.loads(res.stdout)
+    assert (s["ci_test"], s["ci_test_provider"]) == ("parcorr", "causal-ts")
+    res = CliRunner().invoke(main, args + ["--ci-test", "robust_parcorr"])
+    assert res.exit_code == 0, res.output
+    s = json.loads(res.stdout)
+    assert (s["ci_test"], s["ci_test_provider"]) == ("robust_parcorr", "tigramite")
+
+
+def test_discover_tigramite_summary_names_a_registered_override_as_user(tmp_path):
+    """summary.json takes the provider from the test that ran: a class
+    registered over "parcorr" is user code, not causal-ts."""
+    pytest.importorskip("tigramite")
+    import causalts.ci_tests as cit
+    from causalts.ci_tests import ParCorr, register_ci_test
+
+    class MyParCorr(ParCorr):
+        pass
+
+    path = _tigramite_csv(tmp_path)
+    args = ["-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
+    args += ["--max-lag", "1", "--no-plot", "--json"]
+    try:
+        register_ci_test("parcorr", override=True)(MyParCorr)
+        res = CliRunner().invoke(main, args)
+    finally:
+        cit._REGISTRY.pop("parcorr", None)
+        cit._REGISTRY_FLAGS.pop("parcorr", None)
+    assert res.exit_code == 0, res.output
+    s = json.loads(res.stdout)
+    assert s["ci_test_provider"] == "user"
+    assert s["ci_test_class"].endswith("MyParCorr")
+
+
+def test_discover_ci_backend_recorded_only_where_it_applies(tmp_path):
+    pytest.importorskip("tigramite")
+    path = _tigramite_csv(tmp_path)
+    args = ["-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
+    args += ["--max-lag", "1", "--no-plot", "--json", "--ci-backend", "numpy"]
+    res = CliRunner().invoke(main, args)  # the causal-ts parcorr
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.stdout)["ci_backend"] == "numpy"
+    res = CliRunner().invoke(main, args + ["--ci-test", "tigramite:parcorr"])
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.stdout)["ci_backend"] is None
+
+
+def test_ci_test_info_and_help_mention_the_tigramite_prefix():
+    res = CliRunner().invoke(main, ["ci-test-info"])
+    assert res.exit_code == 0 and "tigramite:parcorr" in res.output
+    res = CliRunner().invoke(main, ["discover", "--help"])
+    assert res.exit_code == 0 and "tigramite:<name>" in " ".join(res.output.split())
 
 
 def test_generate_help_lists_all_registered_datasets():
@@ -1851,3 +1992,90 @@ def test_discover_knowledge_reaches_tigramite(tmp_path):
     summary = _summary(out)
     assert ("river", "rain") not in _lag0_edges(summary)
     assert summary["knowledge_check"]["violated"] == 0
+
+
+# Every CLI path that builds a causal-ts test: --ci-backend reaches the test
+# that ran, and summary.json's ci_execution describes it.
+_CI_EXEC_PATHS = [
+    ("cdnots", [], False),
+    ("cdnots+", [], False),
+    ("cedar", [], False),
+    ("grace", [], False),
+    ("grace-ss", [], False),
+    ("reap", [], False),
+    ("pcmciplus", ["--ci-test", "parcorr"], False),
+    ("pcmci", ["--ci-test", "parcorr"], False),
+    ("lpcmci", ["--ci-test", "parcorr"], False),
+    ("cdnots", ["--impute", "mi", "--impute-kwargs", '{"m": 2}'], True),
+    ("pcmciplus", ["--impute", "mi", "--impute-kwargs", '{"m": 2}'], True),
+]
+
+
+@pytest.mark.parametrize("backend", ["numpy", "torch"])
+@pytest.mark.parametrize("algorithm, extra, gaps", _CI_EXEC_PATHS)
+def test_ci_execution_and_ci_backend_reach_the_test_that_ran(
+    tmp_path, monkeypatch, algorithm, extra, gaps, backend
+):
+    if algorithm in ("pcmci", "pcmciplus", "lpcmci"):
+        pytest.importorskip("tigramite")
+    if backend == "torch" or algorithm in ("grace", "grace-ss"):
+        pytest.importorskip("torch")
+    if algorithm in ("grace", "grace-ss"):
+        pytest.importorskip("pytorch_lightning")
+    from causalts.ci_tests.parcorr import ParCorr
+
+    backends = []
+    real = ParCorr.__call__
+
+    def spy(self, *a, **k):
+        backends.append(self.backend_name)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(ParCorr, "__call__", spy)
+    csv = _tigramite_csv(tmp_path)
+    if gaps:
+        df = pd.read_csv(csv)
+        mask = np.random.default_rng(3).random(df.shape) < 0.05
+        mask[:5] = False
+        df.mask(mask).to_csv(csv, index=False)
+    res, out = _discover(
+        tmp_path,
+        csv,
+        "-a",
+        algorithm,
+        "--ci-backend",
+        backend,
+        "--no-plot",
+        *extra,
+    )
+    assert res.exit_code == 0, res.output
+    s = _summary(out)
+    ex = s["ci_execution"]
+    assert s["ci_backend"] == backend and ex["backend"] == backend
+    # the tests that ran (scalar calls; batched paths may make none)
+    assert set(backends) <= {backend}
+    if gaps:
+        assert ex["device"] is None and ex["note"].startswith("impute='mi'")
+    else:
+        assert ex["device"] == "cpu"
+
+
+def test_pcmci_ci_execution_comes_from_the_copy_tigramite_ran(tmp_path, monkeypatch):
+    """tigramite deep-copies the test; ci_execution is the copy's record."""
+    pytest.importorskip("tigramite")
+    import causalts.tigramite_discovery as td
+
+    real = td.CITestAdapter.set_dataframe
+
+    def mark(self, dataframe):
+        # only the copy tigramite holds gets a dataframe (and runs)
+        self._gpu_test.device_probe = {"chose": "cpu", "reason": "ran"}
+        return real(self, dataframe)
+
+    monkeypatch.setattr(td.CITestAdapter, "set_dataframe", mark)
+    csv = _tigramite_csv(tmp_path)
+    res, out = _discover(
+        tmp_path, csv, "-a", "pcmciplus", "--ci-test", "parcorr", "--no-plot"
+    )
+    assert res.exit_code == 0, res.output
+    assert _summary(out)["ci_execution"]["device_probe"]["reason"] == "ran"

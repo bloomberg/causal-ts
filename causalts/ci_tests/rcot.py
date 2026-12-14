@@ -1,17 +1,53 @@
 # Copyright 2025 Bloomberg Finance L.P.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import sys
+
 import numpy as np
-import torch
 from scipy.stats import gamma
 
+from ._backend import backend_of, get_backend
+from ._device import maybe_probe, resolve_backend, resolve_device
 from .cit_test import CIT_Base, stable_seed
 
-#: Linear-algebra failures RCoT can hit on few rows (not OOM / device errors).
-_LINALG_ERRORS = (
-    getattr(torch.linalg, "LinAlgError", np.linalg.LinAlgError),
-    np.linalg.LinAlgError,
-)
+
+def _linalg_errors():
+    """Linear-algebra failures RCoT can hit on few rows (not OOM / device errors).
+
+    NumPy's, plus torch's when torch is loaded (only then can it raise one);
+    looked up at ``except`` time so importing this module never imports torch.
+    """
+    errors = (np.linalg.LinAlgError,)
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        errors += (getattr(torch.linalg, "LinAlgError", np.linalg.LinAlgError),)
+    return errors
+
+
+def _resolve_backend(x, backend, device=None):
+    """Backend for a module-level call: explicit, else ``x``'s, else ``"auto"``.
+
+    NumPy input with ``backend=None`` goes to ``"auto"``: NumPy on the CPU, torch
+    on another ``device``.
+    """
+    if backend is not None:
+        return get_backend(backend, device)
+    if isinstance(x, (np.ndarray, list, tuple)):
+        return get_backend("auto", device)
+    return backend_of(x)
+
+
+def _as_float64(be, x, device):
+    """``torch.Tensor(x).double().to(device)``: input that is not already a tensor
+    passes through float32 (the legacy constructor casts ndarrays and lists to
+    the default dtype), on both backends."""
+    if be.name == "torch":
+        if not isinstance(x, be.torch.Tensor):
+            x = be.torch.Tensor(x)
+        # .double() returns a float64 input as is (a strided column view stays
+        # strided); a copying cast would change the BLAS path and the rounding.
+        return x.double().to(device)
+    return np.asarray(x, dtype=np.float32).astype(np.float64)
 
 
 def normalize_gpu(a):
@@ -27,9 +63,10 @@ def normalize_gpu(a):
     torch.Tensor
         Normalized tensor.
     """
-    m = torch.mean(a, axis=0)
-    std = torch.std(a, axis=0)
-    std = torch.clamp(std, min=1e-10)
+    xp = backend_of(a).xp
+    m = xp.mean(a, axis=0)
+    std = xp.std(a, axis=0, correction=1)
+    std = xp.clip(std, min=1e-10)
     return (a - m) / std
 
 
@@ -61,6 +98,8 @@ def random_fourier_features(
         Random Fourier features.
     """
 
+    be = backend_of(x)
+    xp = be.xp
     T, c = x.shape
     pi = np.pi
 
@@ -70,16 +109,15 @@ def random_fourier_features(
     if w is None:
         # A local generator, not torch.manual_seed: a seeded call must not reset the
         # process-wide RNG under other torch code. Draws stay on the CPU, so w and b
-        # equal those of the old global seeding.
-        gen = None if seed is None else torch.Generator().manual_seed(seed)
+        # equal those of global CPU seeding with the same seed.
+        rng = be.rng(seed, use_global=True)
 
-        w = torch.randn((num_f, c), dtype=torch.double, generator=gen).to(device)
+        w = be.to_device(rng.normal((num_f, c), dtype=xp.float64), device)
         w = w / sigma
 
-        b = torch.rand(num_f, dtype=torch.double, generator=gen).to(device)
-        b = 2 * pi * b.reshape(-1, 1)
-        # b = 2 * pi * b.repeat_interleave(T,dim=0).reshape(-1,T)
-    feat = np.sqrt(2) * (torch.cos(w @ x.T + b)).T
+        b = be.to_device(rng.uniform((num_f,), dtype=xp.float64), device)
+        b = 2 * pi * xp.reshape(b, (-1, 1))
+    feat = np.sqrt(2) * (xp.cos(w @ x.T + b)).T
 
     return feat
 
@@ -103,8 +141,10 @@ def Sta_perm(f_x, f_y, r, num_f2):
     torch.Tensor
         Test statistic.
     """
-    Cxy = torch.cov(torch.cat((f_x.T, f_y.T), axis=0))[:num_f2, num_f2:]
-    Sta = r * torch.sum(Cxy**2)
+    be = backend_of(f_x)
+    xp = be.xp
+    Cxy = be.cov(xp.concat((f_x.T, f_y.T), axis=0))[:num_f2, num_f2:]
+    Sta = r * xp.sum(Cxy**2)
     return Sta
 
 
@@ -117,6 +157,7 @@ def RIT(
     approx="hbe",
     nperm=200,
     max_sample_4_std_est=500,
+    backend=None,
 ):
     """Perform the Randomized Independence Test (RIT).
 
@@ -139,6 +180,10 @@ def RIT(
     max_sample_4_std_est : int, optional
         Maximum sample size for standard deviation estimation.
         Default is 500.
+    backend : str, optional
+        ``"torch"`` or ``"numpy"``; None follows ``x`` (``"auto"`` for NumPy
+        input: NumPy on the CPU, torch on a GPU ``device``). Pass ``"torch"``
+        for torch's random streams on the CPU.
 
     Returns
     -------
@@ -147,30 +192,27 @@ def RIT(
     Sta : float
         Test statistic.
     """
+    be = _resolve_backend(x, backend, device)
+    xp = be.xp
+    if be.name == "numpy":
+        device = "cpu"
+    x = _as_float64(be, x, device)
+    y = _as_float64(be, y, device)
 
-    # device = "cuda" if torch.cuda.is_available() else "cpu"
-
-    if not isinstance(x, torch.Tensor):
-        x = torch.Tensor(x)
-    x = x.double().to(device)
-    if not isinstance(y, torch.Tensor):
-        y = torch.Tensor(y)
-    y = y.double().to(device)
-
-    if (torch.std(x) == 0) or (torch.std(y) == 0):
+    if (xp.std(x, correction=1) == 0) or (xp.std(y, correction=1) == 0):
         return 1, 0  # if sd of x or sd of y == 0 then x and y are independent
 
     T = len(x)
-    x = x.reshape(T, -1)
-    y = y.reshape(T, -1)
+    x = xp.reshape(x, (T, -1))
+    y = xp.reshape(y, (T, -1))
 
     r1 = max_sample_4_std_est if T > max_sample_4_std_est else T
 
     x = normalize_gpu(x)
     y = normalize_gpu(y)
 
-    sigma_x = torch.median(torch.nn.functional.pdist(x[:r1,], p=2))
-    sigma_y = torch.median(torch.nn.functional.pdist(y[:r1,], p=2))
+    sigma_x = be.median_lower(be.pdist(x[:r1,]))
+    sigma_y = be.median_lower(be.pdist(y[:r1,]))
 
     four_x = random_fourier_features(
         x, w=None, b=None, num_f=num_f2, sigma=sigma_x, seed=seed, device=device
@@ -181,44 +223,55 @@ def RIT(
     f_x = normalize_gpu(four_x)
     f_y = normalize_gpu(four_y)
 
-    Sta = Sta_perm(f_x, f_y, T, num_f2).item()
+    Sta = be.item(Sta_perm(f_x, f_y, T, num_f2))
     if approx == "perm":
-        Stas = []
-        gen = None if seed is None else torch.Generator().manual_seed(seed)
-        for i in range(nperm):
-            perm = torch.randperm(T, generator=gen)
-            Sta_p = Sta_perm(f_x[perm, :], f_y, T, num_f2)
-            Stas.append(Sta_p)
-        Stas = torch.stack(Stas)
-        p = 1 - (Stas < Sta).sum().item() / len(Stas)
-
+        p = _perm_pvalue(be, f_x, f_y, Sta, T, num_f2, nperm, seed)
     else:
-        res_x = f_x - f_x.mean(axis=0).reshape(-1)
-        res_y = f_y - f_y.mean(axis=0).reshape(-1)
-        res = (res_x.unsqueeze(-2) * res_y.unsqueeze(-1)).reshape(res_x.size(0), -1)
-
-        Cov = 1 / T * ((res.T) @ res)
-        w = torch.linalg.eigvalsh(Cov)
-        eig_thresh = max(1e-10, 1e-10 * w.max().item()) if w.numel() > 0 else 1e-10
-        eig_ = w[w > eig_thresh]
-
-        if approx == "sw":  # Satterthwaite-Welch
-            w = eig_.sum()
-            u = (eig_**2).sum() / (w**2)
-            k = 0.5 / u
-            theta = 2 * u * w
-            a, scale = k.item(), theta.item()
-            p = 1 - gamma.cdf(Sta, a=a, scale=scale)
-        if approx == "hbe":  # Hall-Buckley-Eagleson
-            K_1 = eig_.sum()
-            K_2 = 2 * (eig_**2).sum()
-            K_3 = 8 * (eig_**3).sum()
-            nu = 8 * (K_2**3) / (K_3**2)
-            k = nu / 2
-            xx = ((2 * nu / K_2).sqrt()) * (Sta - K_1) + nu
-            xx, a = xx.item(), k.item()
-            p = 1 - gamma.cdf(xx, a=a, scale=2)
+        p = _gamma_pvalue(
+            be, f_x - xp.mean(f_x, axis=0), f_y - xp.mean(f_y, axis=0), Sta, T, approx
+        )
     return max(0, p), Sta
+
+
+def _perm_pvalue(be, res_x, res_y, Sta, T, num_f2, nperm, seed):
+    """Permutation p-value of ``Sta_perm`` (rows of ``res_x`` shuffled)."""
+    rng = be.rng(seed, use_global=True)
+    Stas = []
+    for i in range(nperm):
+        perm = rng.permutation(T)
+        Stas.append(Sta_perm(res_x[perm], res_y, T, num_f2))
+    Stas = be.xp.stack(Stas)
+    return 1 - be.item(be.xp.sum(Stas < Sta)) / len(Stas)
+
+
+def _gamma_pvalue(be, res_x, res_y, Sta, T, approx):
+    """Satterthwaite-Welch (``"sw"``) or Hall-Buckley-Eagleson (``"hbe"``) p-value."""
+    xp = be.xp
+    res = xp.reshape(res_x[:, None, :] * res_y[:, :, None], (res_x.shape[0], -1))
+
+    Cov = 1 / T * ((res.T) @ res)
+    w = be.eigvalsh(Cov)
+    eig_thresh = max(1e-10, 1e-10 * be.item(xp.max(w))) if w.shape[0] > 0 else 1e-10
+    eig_ = w[w > eig_thresh]
+
+    p = None
+    if approx == "sw":  # Satterthwaite-Welch
+        w = xp.sum(eig_)
+        u = xp.sum(eig_**2) / (w**2)
+        k = 0.5 / u
+        theta = 2 * u * w
+        a, scale = be.item(k), be.item(theta)
+        p = 1 - gamma.cdf(Sta, a=a, scale=scale)
+    if approx == "hbe":  # Hall-Buckley-Eagleson
+        K_1 = xp.sum(eig_)
+        K_2 = 2 * xp.sum(eig_**2)
+        K_3 = 8 * xp.sum(eig_**3)
+        nu = 8 * (K_2**3) / (K_3**2)
+        k = nu / 2
+        xx = (xp.sqrt(2 * nu / K_2)) * (Sta - K_1) + nu
+        xx, a = be.item(xx), be.item(k)
+        p = 1 - gamma.cdf(xx, a=a, scale=2)
+    return p
 
 
 def rcot(
@@ -232,6 +285,7 @@ def rcot(
     approx="hbe",
     nperm=200,
     max_sample_4_std_est=500,
+    backend=None,
 ):
     """Perform the Randomized Conditional Independence Test (RCOT).
 
@@ -258,6 +312,10 @@ def rcot(
     max_sample_4_std_est : int, optional
         Maximum sample size for standard deviation estimation.
         Default is 500.
+    backend : str, optional
+        ``"torch"`` or ``"numpy"``; None follows ``x`` (``"auto"`` for NumPy
+        input: NumPy on the CPU, torch on a GPU ``device``). Pass ``"torch"``
+        for torch's random streams on the CPU.
 
     Returns
     -------
@@ -266,40 +324,39 @@ def rcot(
     Sta : float
         Test statistic.
     """
-
-    if device is None:
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+    be = _resolve_backend(x, backend, device)
+    xp = be.xp
+    if be.name == "numpy":
+        device = "cpu"
+    elif device is None:
+        device = "cuda" if be.torch.cuda.is_available() else "cpu"
     # Unconditional Testing
     if z is None or len(z) == 0:
-        return RIT(x, y, num_f2=num_f2, approx=approx, seed=seed, device=device)
+        return RIT(
+            x, y, num_f2=num_f2, approx=approx, seed=seed, device=device, backend=be
+        )
 
-    if not isinstance(x, torch.Tensor):
-        x = torch.Tensor(x)
-    x = x.double().to(device)
-    if not isinstance(y, torch.Tensor):
-        y = torch.Tensor(y)
-    y = y.double().to(device)
+    x = _as_float64(be, x, device)
+    y = _as_float64(be, y, device)
 
-    if torch.std(x) == 0 or torch.std(y) == 0:
+    if xp.std(x, correction=1) == 0 or xp.std(y, correction=1) == 0:
         return 1, 0  # if sd of x or sd of y == 0 then x and y are independent
 
     T = len(x)
-    x = x.reshape(T, -1)
-    y = y.reshape(T, -1)
+    x = xp.reshape(x, (T, -1))
+    y = xp.reshape(y, (T, -1))
 
-    if not isinstance(z, torch.Tensor):
-        z = torch.Tensor(z)
-    z = z.double().to(device)
-    z = z.reshape(T, -1)
+    z = _as_float64(be, z, device)
+    z = xp.reshape(z, (T, -1))
     r1 = max_sample_4_std_est if T > max_sample_4_std_est else T
 
     x = normalize_gpu(x)
     y = normalize_gpu(y)
     z = normalize_gpu(z)
 
-    sigma_x = torch.median(torch.nn.functional.pdist(x[:r1,], p=2))
-    sigma_y = torch.median(torch.nn.functional.pdist(y[:r1,], p=2))
-    sigma_z = torch.median(torch.nn.functional.pdist(z[:r1,], p=2))
+    sigma_x = be.median_lower(be.pdist(x[:r1,]))
+    sigma_y = be.median_lower(be.pdist(y[:r1,]))
+    sigma_z = be.median_lower(be.pdist(z[:r1,]))
 
     four_x = random_fourier_features(
         x, w=None, b=None, num_f=num_f2, sigma=sigma_x, seed=seed, device=device
@@ -315,17 +372,17 @@ def rcot(
     f_y = normalize_gpu(four_y)
     f_z = normalize_gpu(four_z)
 
-    Cxy = torch.cov(torch.cat((f_x.T, f_y.T), axis=0))[:num_f2, num_f2:]
-    Czz = torch.cov(torch.cat((f_z.T, f_z.T), axis=0))[:num_f, :num_f]
+    Cxy = be.cov(xp.concat((f_x.T, f_y.T), axis=0))[:num_f2, num_f2:]
+    Czz = be.cov(xp.concat((f_z.T, f_z.T), axis=0))[:num_f, :num_f]
 
-    Imat = torch.eye(num_f, device=x.device)
-    L = torch.linalg.cholesky(Czz + Imat * 1e-10)
-    L_inv = torch.linalg.solve_triangular(L, Imat, upper=False)
+    Imat = xp.eye(num_f, dtype=be.default_float(), device=be.device_of(x))
+    L = be.cholesky(Czz + Imat * 1e-10)
+    L_inv = be.solve_triangular_lower(L, Imat)
 
-    i_Czz = torch.matmul(L_inv.T, L_inv)  # numf,numf
+    i_Czz = L_inv.T @ L_inv  # numf,numf
 
-    Cxz = torch.cov(torch.cat((f_x.T, f_z.T), axis=0))[:num_f2, num_f2:]  # numf2,numf
-    Czy = torch.cov(torch.cat((f_z.T, f_y.T), axis=0))[:num_f, num_f:]  # numf,numf2
+    Cxz = be.cov(xp.concat((f_x.T, f_z.T), axis=0))[:num_f2, num_f2:]  # numf2,numf
+    Czy = be.cov(xp.concat((f_z.T, f_y.T), axis=0))[:num_f, num_f:]  # numf,numf2
 
     z_i_Czz = f_z @ i_Czz
     e_x_z = z_i_Czz @ Cxz.T
@@ -334,47 +391,18 @@ def rcot(
     res_y = f_y - e_y_z
 
     if approx == "perm":
-        Sta = Sta_perm(res_x, res_y, T, num_f2).item()
-        Stas = []
-        gen = None if seed is None else torch.Generator().manual_seed(seed)
-        for i in range(nperm):
-            perm = torch.randperm(T, generator=gen)
-            Sta_p = Sta_perm(res_x[perm], res_y, T, num_f2)
-            Stas.append(Sta_p)
-        Stas = torch.stack(Stas)
-        p = np.array(1 - (Stas < Sta).sum().item() / len(Stas))
+        Sta = be.item(Sta_perm(res_x, res_y, T, num_f2))
+        p = np.array(_perm_pvalue(be, res_x, res_y, Sta, T, num_f2, nperm, seed))
 
     else:
         matmul = Cxz @ (i_Czz @ Czy)
         Cxy_z = Cxy - matmul  # less accurate for permutation testing
-        Sta = T * torch.sum(Cxy_z**2).item()
-
-        res = (res_x.unsqueeze(-2) * res_y.unsqueeze(-1)).reshape(res_x.size(0), -1)
-        Cov = 1 / T * ((res.T) @ res)
-        w = torch.linalg.eigvalsh(Cov)
-        eig_thresh = max(1e-10, 1e-10 * w.max().item()) if w.numel() > 0 else 1e-10
-        eig_ = w[w > eig_thresh]
-
-        if approx == "sw":  # Satterthwaite-Welch
-            w = (eig_).sum()
-            u = (eig_**2).sum() / (w**2)
-            k = 0.5 / u
-            theta = 2 * u * w
-            a, scale = k.item(), theta.item()
-            p = 1 - gamma.cdf(Sta, a=a, scale=scale)
-        if approx == "hbe":  # Hall-Buckley-Eagleson
-            K_1 = eig_.sum()
-            K_2 = 2 * (eig_**2).sum()
-            K_3 = 8 * (eig_**3).sum()
-            nu = 8 * (K_2**3) / (K_3**2)
-            k = nu / 2
-            xx = ((2 * nu / K_2).sqrt()) * (Sta - K_1) + nu
-            xx, a = xx.item(), k.item()
-            p = 1 - gamma.cdf(xx, a=a, scale=2)
+        Sta = T * be.item(xp.sum(Cxy_z**2))
+        p = _gamma_pvalue(be, res_x, res_y, Sta, T, approx)
     return max(0, p), Sta
 
 
-class RCOTGPU(CIT_Base):
+class RCoT(CIT_Base):
     """
     GPU-accelerated implementation of the RCOT.
     """
@@ -383,6 +411,10 @@ class RCOTGPU(CIT_Base):
 
     # Passed on to CIT_Base in **kwargs and read back for the cache key.
     _kwargs_read_by_subclass = frozenset({"rcot_backend"})
+
+    #: device=None runs on CPU at every T (CPU was as fast or faster in
+    #: CDNOTS benchmarks on an L4 GPU; see causalts.ci_tests._device).
+    _cuda_min_T = None
 
     def __init__(
         self,
@@ -395,9 +427,10 @@ class RCOTGPU(CIT_Base):
         seed=42,
         n_avg=1,
         device=None,
+        backend="auto",
         **kwargs,
     ):
-        """Initialize the RCOTGPU class.
+        """Initialize the RCoT class.
 
         Parameters
         ----------
@@ -432,16 +465,27 @@ class RCOTGPU(CIT_Base):
             harmonic mean, applied only when T <= 300. Default is 1 (a single
             draw); averaging costs ``n_avg`` times the runtime.
         device : str, optional
-            Device to use ('cuda' or 'cpu'). Default is None.
+            Device to use ('cuda', 'cpu' or 'auto'). None (default): CPU (see
+            causalts.ci_tests._device).
+        backend : str, optional
+            ``"auto"`` (NumPy on the CPU, torch on other devices), ``"torch"``
+            or ``"numpy"``. The random features come from each library's own RNG,
+            so NumPy p-values differ from torch's for the same seed.
         """
-        self.device = device
-        if self.device is None:
-            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        device = resolve_device(self, device, locals())
+        self._be = resolve_backend(self, backend, device)
+        self.backend_name = self._be.name
+        self.device = device  # resolve_device has replaced None
 
         self._data = data
         if data is not None:
-            self.data_torch = torch.Tensor(np.asarray(data).copy()).to(self.device)
+            self.data_torch = self._be.asarray(
+                np.asarray(data).copy(),
+                dtype=self._be.default_float(),
+                device=self.device,
+            )
 
+        # The cache's method name predates the class rename; kept so caches stay valid.
         super().__init__(data, method="rcotgpu", **kwargs)
         self.num_f = num_f
         self.num_f2 = num_f2
@@ -456,6 +500,7 @@ class RCOTGPU(CIT_Base):
             f"T{data.shape[0]}-z{num_f}-xy{xy}-{approx}-{nperm}-"
             f"navg{self.n_avg}-seed{seed}-bknd_{rcot_backend}"
             f"-ms{max_sample_4_std_es}-min{self._min_samples}-c2"
+            f"{self._be.cache_tag}"
         )
         self._data = data
 
@@ -468,7 +513,9 @@ class RCOTGPU(CIT_Base):
         self._data = d
         if d is not None:
             self._has_nan = bool(np.isnan(d).any())
-            self.data_torch = torch.Tensor(np.asarray(d).copy()).to(self.device)
+            self.data_torch = self._be.asarray(
+                np.asarray(d).copy(), dtype=self._be.default_float(), device=self.device
+            )
         else:
             self._has_nan = False
 
@@ -513,6 +560,7 @@ class RCOTGPU(CIT_Base):
         combined_hash = cache_key, self.param_hash
         if combined_hash in self.pvalue_cache:
             return self.pvalue_cache[combined_hash]
+        maybe_probe(self, X, Y, condition_set)  # usually a no-op (see _device)
         self.n_actual_tests += 1  # actually need to compute now
 
         data_t = self.data_torch
@@ -522,7 +570,7 @@ class RCOTGPU(CIT_Base):
             if mask.sum() < self._min_samples:
                 self.pvalue_cache[combined_hash] = (1.0, 0.0)
                 return 1.0, 0.0
-            data_t = torch.tensor(
+            data_t = self._be.asarray(
                 self._data[mask], dtype=data_t.dtype, device=self.device
             )
 
@@ -541,6 +589,7 @@ class RCOTGPU(CIT_Base):
             approx=self.approx,
             nperm=self.nperm,
             max_sample_4_std_est=self.max_sample_4_std_es,
+            backend=self._be,
         )
 
         # Harmonic-mean averaging over multiple RFF draws stabilises p-values when
@@ -555,7 +604,7 @@ class RCOTGPU(CIT_Base):
         if effective_n_avg == 1:
             try:
                 p, stat = rcot(seed=base_seed, **rcot_kwargs)
-            except _LINALG_ERRORS as exc:
+            except _linalg_errors() as exc:
                 # A conditioning covariance that is not positive definite on
                 # few rows. In strict mode that is an explicit numerical
                 # failure, never independence; legacy mode re-raises as
@@ -574,7 +623,7 @@ class RCOTGPU(CIT_Base):
                 seed_i = None if base_seed is None else base_seed + i
                 try:
                     p_i, stat_i = rcot(seed=seed_i, **rcot_kwargs)
-                except _LINALG_ERRORS as exc:
+                except _linalg_errors() as exc:
                     self._raise_untestable("numerical_failure", repr(exc)[:200])
                     raise
                 ps.append(max(p_i, 1e-300))  # guard against exact zero

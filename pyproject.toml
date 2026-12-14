@@ -50,17 +50,16 @@ classifiers = [
 dependencies = [
   "numpy>=1.24",
   "pandas>=1.5",
-  "torch>=2.0",
   "scipy>=1.10",
   "networkx>=3.0",
   "causal-learn>=0.1.3",
   "dcor>=0.6",
+  "array-api-compat>=1.12",
   "tqdm>=4.60",
   "scikit-learn>=1.2",
   "statsmodels>=0.14",
   "numba>=0.57",
   "matplotlib>=3.7",
-  "pytorch-lightning>=2.0",
   "click>=8.0",
 ]
 
@@ -76,12 +75,18 @@ Issues = "https://github.com/bloomberg/causal-ts/issues"
 Changelog = "https://github.com/bloomberg/causal-ts/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
+# PyTorch backend of the CI tests (GPU, and the torch path on CPU). Without it
+# the CI tests run on NumPy.
+torch = ["torch>=2.0"]
+# GRACE's neural gates (run_grace, run_stability_selection). REAP needs neither.
+grace = ["torch>=2.0", "pytorch-lightning>=2.0"]
 dowhy = ["dowhy>=0.11"]
 tigramite = ["tigramite>=5.2"]
 parquet = ["pyarrow>=10.0"]
 dev = [
   "pytest>=7.0",
   "pytest-cov>=4.0",
+  "pytest-xdist>=3.0",
   "black>=23.0",
   "isort>=5.12",
   "flake8>=6.0",
@@ -152,6 +157,9 @@ formats = "examples///ipynb,examples/scripts///py:percent"
 testpaths = ["tests"]
 markers = [
   "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+  "torch: needs PyTorch (the torch extra); skipped without it",
+  "grace: needs PyTorch and Lightning (the grace extra); skipped without them",
+  "tigramite: needs tigramite (the tigramite extra); skipped without it",
 ]
 
 [tool.coverage.run]

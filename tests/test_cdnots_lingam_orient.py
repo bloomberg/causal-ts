@@ -13,7 +13,7 @@ from causalts.cdnots.phase3_utils import (
     run_cdnots_plus,
 )
 from causalts.cdnots.skeleton_discovery import initialize_graph
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 
 
 def _pair(noise, T=1000, seed=0):
@@ -31,7 +31,7 @@ def _pair(noise, T=1000, seed=0):
 def _run(df, **kw):
     return run_cdnots_plus(
         df,
-        ParCorrGPU(df.values, device="cpu"),
+        ParCorr(df.values, device="cpu"),
         num_lags=1,
         include_C=False,
         alpha=0.01,
@@ -112,7 +112,7 @@ def test_gaussian_data_with_a_trend_is_left_alone_under_include_c():
     df = pd.DataFrame({"X0": x0, "X1": x1})
     res = run_cdnots_plus(
         df,
-        ParCorrGPU(df.values, device="cpu"),
+        ParCorr(df.values, device="cpu"),
         num_lags=1,
         include_C=True,
         alpha=0.01,
@@ -310,7 +310,7 @@ def test_decisions_name_their_variables_and_the_field_is_declared():
     from causalts.cdnots.phase3_utils import run_cdnots
 
     df = _pair("uniform")
-    plain = run_cdnots(df, ParCorrGPU(df.values, device="cpu"), num_lags=1, alpha=0.01)
+    plain = run_cdnots(df, ParCorr(df.values, device="cpu"), num_lags=1, alpha=0.01)
     assert plain.lag0_orientations is None
 
 

@@ -12,7 +12,7 @@ import pytest
 from causalts.cdnots.phase3_utils import run_cdnots
 from causalts.cedar.discovery import run_cedar
 from causalts.ci_tests.gcm import GCM
-from causalts.ci_tests.gcmi_gpu import GCMIGPU
+from causalts.ci_tests.gcmi import GCMI
 from causalts.ci_tests.mi_pooled import (
     P_POOLED_TESTS,
     POOLING_RULES,
@@ -20,16 +20,16 @@ from causalts.ci_tests.mi_pooled import (
     pool_pvalues,
     resolve_mi_pool,
 )
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
-from causalts.ci_tests.pyRcot_gpu import RCOTGPU
+from causalts.ci_tests.parcorr import ParCorr
 from causalts.ci_tests.raft import RAFTCI, RIFTCI
+from causalts.ci_tests.rcot import RCoT
 from causalts.ci_tests.wgcm import WGCM
 
 P_RULES = ("licht_rubin", "d2")
 
 
 def _rcot():
-    return RCOTGPU(np.zeros((10, 3)), device="cpu")
+    return RCoT(np.zeros((10, 3)), device="cpu")
 
 
 def _gaps(seed, T=200, rate=0.3):
@@ -169,7 +169,7 @@ def test_d2_matches_hand_computation():
 
 
 def test_auto_keeps_rubin_for_normal_statistics():
-    pc = ParCorrGPU(np.zeros((4, 3)), device="cpu")
+    pc = ParCorr(np.zeros((4, 3)), device="cpu")
     assert resolve_mi_pool(pc) == "rubin"
     assert resolve_mi_pool(GCM(np.zeros((10, 3)))) == "rubin"
     # Rubin-capable tests stay on Rubin's rules
@@ -202,7 +202,7 @@ def test_nonlinear_tests_default_to_d2(make):
 @pytest.mark.parametrize(
     "make",
     [
-        lambda: GCMIGPU(np.zeros((10, 3)), device="cpu"),
+        lambda: GCMI(np.zeros((10, 3)), device="cpu"),
         lambda: RIFTCI(np.zeros((10, 3))),  # not in the calibration study
     ],
 )
@@ -237,7 +237,7 @@ def test_identical_copies_reproduce_base_result(rule):
     X, _ = _gaps(1)
     w = MIPooledCIT(_rcot(), m=3, pooling=rule)
     w.set_mi_data(X, [X.copy() for _ in range(3)])
-    base = RCOTGPU(X, device="cpu")
+    base = RCoT(X, device="cpu")
     assert w(0, 1, [2]) == base(0, 1, [2])
     assert w.batch_test([(0, 1, [2])]) == [base(0, 1, [2])]
 
@@ -399,8 +399,7 @@ def test_every_supported_test_reads_each_copy(name):
 @pytest.mark.parametrize("runner", ["run_pcmci", "run_pcmciplus"])
 def test_pcmci_accepts_cmiknn_with_mi(runner):
     pytest.importorskip("tigramite")
-    # CMIKNN is a CondIndTest, not a CIT_Base; the tigramite MI path must
-    # still accept it, as CDNOTS and Cedar do
+    # the tigramite MI path accepts CMIknn, as CDNOTS and Cedar do
     import causalts.tigramite_discovery as td
 
     _, obs = _gaps(7, T=120, rate=0.2)
@@ -426,9 +425,9 @@ def test_d2_is_stable_when_copies_nearly_agree():
 
 
 def test_unstudied_subclass_of_a_supported_test_raises():
-    from causalts.ci_tests.cmiknn_mixed_gpu import CMIknnMixedGPU
+    from causalts.ci_tests.cmiknn_mixed import CMIknnMixed
 
-    test = CMIknnMixedGPU(np.zeros((30, 3)), device="cpu", discrete_cols=[])
+    test = CMIknnMixed(np.zeros((30, 3)), device="cpu", discrete_cols=[])
     with pytest.raises(NotImplementedError, match="not supported"):
         resolve_mi_pool(test)
 

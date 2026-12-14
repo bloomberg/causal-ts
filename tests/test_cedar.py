@@ -14,7 +14,7 @@ from causalts.cedar.lag_selection import (
     select_all_significant_lags,
     select_lags,
 )
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.result import CausalResult
 
 DEVICE = "cpu"
@@ -36,7 +36,7 @@ def small_df():
 
 @pytest.fixture
 def ci_test():
-    return ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    return ParCorr(np.zeros((2, 2)), device=DEVICE)
 
 
 @pytest.fixture
@@ -155,7 +155,7 @@ def test_old_sypi_still_works(small_df, tmp_path):
     """Old SYPI class is still importable and functional."""
     from causalts.cedar import SYPI
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     sypi = SYPI(
         data=small_df,
         ci_test=ci,
@@ -269,7 +269,7 @@ def test_include_c_keeps_lagged_edge_whose_strongest_lag_is_0(
     """include_C blanked an X-X pair whose top lag was 0 instead of
     falling back to its significant lag 1, dropping the true edge."""
     df = _shared_shock_trend(0)
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     for include_C in (False, True):
         res = run_cedar(
             df,
@@ -294,7 +294,7 @@ def test_mci_pruning_never_conditions_on_the_target_itself():
     z = rng.standard_normal(T)
     z[1:] += 0.6 * y[:-1]
     df = pd.DataFrame({"X": x, "Y": y, "Z": z})
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     kw = dict(max_lag=1, include_lag0=True, include_C=False, n_permutations=50)
     unpruned = run_cedar(df, ci, prune=False, **kw).cg_tig
     assert unpruned[0, 1, 0] and unpruned[1, 0, 0]  # the setting of the issue
@@ -332,7 +332,7 @@ def test_include_c_lag_selection_uses_the_same_fdr_family(monkeypatch, multi_lag
     monkeypatch.setattr(cd, "compute_lag_pvalues", fake_pvalues)
     rng = np.random.default_rng(0)
     df = pd.DataFrame(rng.standard_normal((200, 2)), columns=["X0", "X1"])
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     for include_C in (False, True):
         res = run_cedar(
             df,
@@ -395,9 +395,7 @@ def test_partial_dcor_regression_f1(ci_test):
         )
         res = gen.sample(seed=seed, T=300, max_tries=10000)
         df, gt = res["df"], res["ground_truth"]
-        from causalts.ci_tests import PartialCorr
-
-        ci = PartialCorr(df.values)
+        ci = ParCorr(df.values, device="cpu")
         r = run_cedar(df, ci, alpha_cond1=0.01, alpha_cond2=0.01, max_lag=2)
         f1_values.append(_eval(r.cg_tig, gt))
 

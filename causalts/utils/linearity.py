@@ -111,13 +111,11 @@ def check_linearity(data, alpha=0.05, max_lag=1, pairs=None):
     elif n_nonlinear > 0:
         summary = (
             f"{n_nonlinear}/{n_total} pairs show significant nonlinearity "
-            f"(alpha={alpha}). Mostly linear — parcorr-gpu likely sufficient, "
+            f"(alpha={alpha}). Mostly linear — parcorr likely sufficient, "
             f"but check flagged pairs."
         )
     else:
-        summary = (
-            "No significant nonlinearity detected. " "parcorr-gpu should work well."
-        )
+        summary = "No significant nonlinearity detected. " "parcorr should work well."
 
     return {
         "results": results,

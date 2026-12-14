@@ -60,11 +60,87 @@ TIGRAMITE_CI_TESTS = (
 )
 
 
-def is_tigramite_ci_test(name) -> bool:
-    """Whether ``name`` is a CI test tigramite implements natively."""
-    return isinstance(name, str) and (
-        name.lower().replace("-", "_") in TIGRAMITE_CI_TESTS
+#: Prefix that selects tigramite's own test of a name, e.g. ``"tigramite:parcorr"``.
+TIGRAMITE_PREFIX = "tigramite:"
+
+
+def tigramite_alternative(name):
+    """``"tigramite:<name>"`` when error messages can suggest tigramite's test
+    of ``name``, else None: tigramite has no such test, or the wrappers refuse
+    it (``cmiknn_mixed`` needs a data-type mask they do not pass)."""
+    native = str(name).strip().lower().replace("-", "_")
+    if native in TIGRAMITE_CI_TESTS and native != "cmiknn_mixed":
+        return TIGRAMITE_PREFIX + native
+    return None
+
+
+#: tigramite's ParCorr (the RPCMCI default; PCMCI, PCMCI+ and
+#: LPCMCI default to the causal-ts ``"parcorr"``).
+TIGRAMITE_PARCORR = TIGRAMITE_PREFIX + "parcorr"
+
+
+def resolve_pcmci_ci_test(name):
+    """``(provider, name)`` for a CI-test name given to the PCMCI wrappers.
+
+    A causal-ts registry name or alias (``"parcorr"``, ``"cmiknn"``,
+    ``"cmiknn-mixed"``, ``"kci"``, ...) is ``("causal-ts", registry name)``:
+    the causal-ts test, run through an adapter. ``"tigramite:<name>"`` is
+    ``("tigramite", <name>)``, tigramite's own test, for any name in
+    :data:`TIGRAMITE_CI_TESTS` (hyphens or underscores, any case). A name
+    only tigramite has (``"gpdc"``, ``"robust_parcorr"``, ...) is tigramite's
+    without the prefix too.
+
+    Raises
+    ------
+    ValueError
+        For a name neither registry knows.
+    """
+    if not isinstance(name, str):
+        raise TypeError(f"CI-test name must be a string, got {type(name).__name__}")
+    key = name.strip()
+    if key.lower().startswith(TIGRAMITE_PREFIX):
+        native = key[len(TIGRAMITE_PREFIX) :].strip().lower().replace("-", "_")
+        if native not in TIGRAMITE_CI_TESTS:
+            raise ValueError(
+                f"Unknown tigramite CI test {name!r}. tigramite's tests: "
+                + ", ".join(TIGRAMITE_PREFIX + t for t in TIGRAMITE_CI_TESTS)
+            )
+        return "tigramite", native
+    from .ci_tests import list_ci_tests, resolve_ci_test
+
+    try:
+        return "causal-ts", resolve_ci_test(key).name
+    except ValueError:
+        pass
+    native = key.lower().replace("-", "_")
+    # A case or underscore variant of a causal-ts name ("Parcorr",
+    # "cmiknn_mixed") must not quietly run tigramite's test of that name.
+    ours = {n.replace("-", "_"): n for n in list_ci_tests(aliases=True)}
+    if native in ours:
+        alt = tigramite_alternative(native)
+        hint = f"; use {alt!r} for tigramite's test" if alt else ""
+        raise ValueError(
+            f"CI test {name!r}: causal-ts names are lower case, with hyphens "
+            f"({ours[native]!r}){hint}"
+        )
+    if native in TIGRAMITE_CI_TESTS:
+        return "tigramite", native
+    raise ValueError(
+        f"Unknown CI test {name!r}. causal-ts tests: "
+        f"{', '.join(sorted(list_ci_tests()))}; tigramite's: "
+        + ", ".join(TIGRAMITE_PREFIX + t for t in TIGRAMITE_CI_TESTS)
     )
+
+
+def is_tigramite_ci_test(name) -> bool:
+    """Whether the PCMCI wrappers run tigramite's own test for ``name``
+    (see :func:`resolve_pcmci_ci_test`); False for objects and unknown names."""
+    if not isinstance(name, str):
+        return False
+    try:
+        return resolve_pcmci_ci_test(name)[0] == "tigramite"
+    except ValueError:
+        return False
 
 
 def _result_data(df, impute, impute_kwargs, tig_df=None):
@@ -488,16 +564,26 @@ def _min_threshold(td, fn_name, algorithm, alpha_key, alpha, kw):
 
     params = inspect.signature(getattr(td, fn_name)).parameters
     keys = ("pc_alpha", "alpha_level") if algorithm == "pcmci" else ("pc_alpha",)
-    levels = []
+    pairs = []
     for key in keys:
         if key == alpha_key and alpha is not None:
-            val = alpha
+            pairs.append((key, alpha))
         elif key in kw:
-            val = kw[key]
+            pairs.append((key, kw[key]))
         elif key in params:
-            val = params[key].default
-        else:
-            continue
+            pairs.append((key, params[key].default))
+    return smallest_level(pairs, algorithm)
+
+
+def smallest_level(pairs, algorithm):
+    """Smallest finite significance level in ``[(parameter, value), ...]``.
+
+    A list of ``pc_alpha`` candidates counts by its minimum, and
+    ``pc_alpha=None`` by the minimum of tigramite's automatic grid for
+    ``algorithm`` (where known). None when there is no level.
+    """
+    levels = []
+    for key, val in pairs:
         if val is None and key == "pc_alpha":
             val = _AUTO_PC_ALPHA_MIN.get(algorithm)
         # Python or NumPy numbers, alone or in a list/array; skip NaN/inf.
@@ -515,6 +601,44 @@ def _min_threshold(td, fn_name, algorithm, alpha_key, alpha, kw):
     return min(levels) if levels else None
 
 
+def ci_kwargs_for_level(name, ci_kwargs, level):
+    """Constructor kwargs for the causal-ts test ``name`` run at ``level``.
+
+    The built-in ``dfcit`` sizes its block-shuffle null and early stop from
+    its own ``alpha`` (default 0.05), so it gets the run's smallest threshold,
+    making ``p < level`` reachable, unless ``ci_kwargs`` sets ``alpha``. A test
+    registered over ``"dfcit"`` gets ``ci_kwargs`` unchanged.
+
+    Raises
+    ------
+    ValueError
+        For a ``ci_kwargs`` key the test does not take. The PCMCI wrappers
+        once passed these to tigramite's test of the same name, so dropping
+        them with a warning could quietly change the statistical method.
+    """
+    from .ci_tests import ci_test_class, resolve_ci_test
+
+    kw = dict(ci_kwargs or {})
+    spec = resolve_ci_test(name)
+    known = getattr(ci_test_class(name), "_known_kwargs", None)
+    unknown = sorted(set(kw) - set(known())) if known is not None and kw else []
+    if unknown:
+        alt = tigramite_alternative(spec.name)
+        hint = f"; for tigramite's test pass ci_test={alt!r}" if alt else ""
+        raise ValueError(
+            f"ci_kwargs {unknown} are not options of the causal-ts "
+            f"{spec.name!r} test ({ci_test_class(name).__name__}){hint}"
+        )
+    if (
+        spec.name == "dfcit"
+        and spec.builtin
+        and "alpha" not in kw
+        and level is not None
+    ):
+        kw["alpha"] = level
+    return kw
+
+
 def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, **kw):
     """Run a tigramite wrapper by name and return a :class:`TigramiteResult`.
 
@@ -528,14 +652,15 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
     max_lag : int
         The wrapper's ``tau_max``.
     ci_test : str, object or None
-        ``None`` (default) is tigramite's own ``"parcorr"``. A name in
-        :data:`TIGRAMITE_CI_TESTS` runs tigramite's test of that name (this
-        includes ``"parcorr"``, ``"cmiknn"`` and ``"gsquared"``, which
-        causal-ts also registers). Any other string is a causal-ts CI test
+        ``None`` (default) is ``"parcorr"``. A causal-ts registry name
+        (``"parcorr"``, ``"cmiknn"``, ``"kci"``, ...) is the causal-ts test
         (:func:`~causalts.ci_tests.create_ci_test`, built with ``device`` if
         given and with ``ci_kwargs``), driven through ``CITestAdapter``.
-        Objects pass through. ``"cmiknn_mixed"`` is refused: it needs a
-        data-type mask the wrappers do not pass to tigramite.
+        ``"tigramite:<name>"`` runs tigramite's own test of that name, and so
+        does a name only tigramite has (``"gpdc"``, ``"robust_parcorr"``,
+        ...); see :func:`resolve_pcmci_ci_test`. Objects pass through.
+        ``"tigramite:cmiknn_mixed"`` is refused: it needs a data-type mask
+        the wrappers do not pass to tigramite.
     alpha : float or None
         Significance level: ``alpha_level`` for PCMCI, ``pc_alpha`` for
         PCMCI+ and LPCMCI. ``None`` keeps the wrapper's default.
@@ -616,7 +741,12 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
     # (None raises, listing the options; pairwise_complete / mi keep the gaps).
     device = kw.pop("device", None)
     kw.pop("return_result", None)  # always a TigramiteResult here
-    if isinstance(ci_test, str) and ci_test.lower().replace("-", "_") == "gpdc_torch":
+    if ci_test is None:
+        ci_test = "parcorr"
+    provider, name = (
+        resolve_pcmci_ci_test(ci_test) if isinstance(ci_test, str) else (None, None)
+    )
+    if provider == "tigramite" and name == "gpdc_torch":
         import importlib.util
 
         if importlib.util.find_spec("gpytorch") is None:
@@ -627,29 +757,22 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
                 "with: pip install gpytorch",
                 name="gpytorch",
             )
-    if ci_test is None:
-        ci_test = "parcorr"
-    elif isinstance(ci_test, str) and ci_test.lower().replace("-", "_") == (
-        "cmiknn_mixed"
-    ):
+    if provider == "tigramite" and name == "cmiknn_mixed":
         raise ValueError(
             f"{algorithm}: tigramite's cmiknn_mixed needs a data-type mask, which "
             "the causal-ts wrappers do not pass yet. For mixed data use "
-            "cmiknn-mixed-gpu with cdnots, cdnots+, grace or reap."
+            "cmiknn-mixed with cdnots, cdnots+, grace or reap."
         )
-    elif isinstance(ci_test, str) and not is_tigramite_ci_test(ci_test):
+    elif provider == "causal-ts":
         from .ci_tests import create_ci_test
 
         # ci_kwargs are constructor options for the test (the wrapper reads
         # them only for a name, and this name becomes an object below).
-        ci_kw = dict(kw.pop("ci_kwargs", None) or {})
-        if ci_test.lower() == "dfcit" and "alpha" not in ci_kw:
-            # dfcit sizes its block-shuffle null and early stop from its own
-            # alpha (default 0.05): give it the run's smallest threshold so
-            # p < alpha is reachable (as discover_df does for other engines).
-            ci_alpha = _min_threshold(td, fn_name, algorithm, alpha_key, alpha, kw)
-            if ci_alpha is not None:
-                ci_kw["alpha"] = ci_alpha
+        ci_kw = ci_kwargs_for_level(
+            name,
+            kw.pop("ci_kwargs", None),
+            _min_threshold(td, fn_name, algorithm, alpha_key, alpha, kw),
+        )
         ci_test = create_ci_test(ci_test, values, device=device, **ci_kw)
     if not isinstance(ci_test, str) and getattr(ci_test, "discrete_cols", None):
         # CITestAdapter hands the test a fresh (T, k) array per test, so column
@@ -658,7 +781,7 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
         raise ValueError(
             f"{algorithm}: {type(ci_test).__name__} indexes discrete columns of "
             "the input data, which tigramite's per-test arrays do not keep. For "
-            "mixed data use cmiknn-mixed-gpu with cdnots, cdnots+, grace or reap."
+            "mixed data use cmiknn-mixed with cdnots, cdnots+, grace or reap."
         )
     if alpha is not None:
         if alpha_key in kw:

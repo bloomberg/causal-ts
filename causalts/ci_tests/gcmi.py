@@ -4,13 +4,14 @@
 import sys
 
 import numpy as np
-import torch
 from scipy import stats
 
+from ._backend import NumpyRNG, backend_of
+from ._device import cache_device_tag, maybe_probe, resolve_backend, resolve_device
 from .cit_test import CIT_Base
 
 
-class GCMIGPU(CIT_Base):
+class GCMI(CIT_Base):
     """Fast nonlinear CI test via Gaussian Copula Mutual Information (GCMI).
 
     Transforms variables to Gaussian marginals via the empirical copula, then
@@ -28,23 +29,42 @@ class GCMIGPU(CIT_Base):
     data : np.ndarray, shape (T, n_features)
         Input data array.
     device : str or None
-        Torch device ('cuda', 'mps', 'cpu'). Auto-detected if None.
+        Torch device ('cuda', 'mps', 'cpu' or 'auto'). None (default): CPU
+        (see causalts.ci_tests._device).
     jitter : float, optional (default: 1e-10)
         Tiny noise added to break rank ties in degenerate data.
+    backend : str, optional
+        ``"auto"`` (default: NumPy on the CPU, torch on other devices),
+        ``"torch"`` or ``"numpy"``. Both draw the tie-breaking jitter from NumPy's generator,
+        so for the same seed they break ties alike and their statistics agree
+        to float rounding, on tied data too, as long as the jitter survives
+        rounding: not in float32 (MPS), nor for values above about 1e6, where
+        ties remain and each library orders them its own way.
     """
 
-    def __init__(self, data, device=None, jitter=1e-10, **kwargs):
+    #: device=None runs on CPU at every T (CPU was as fast or faster in
+    #: CDNOTS benchmarks on an L4 GPU; see causalts.ci_tests._device).
+    _cuda_min_T = None
+
+    def __init__(self, data, device=None, jitter=1e-10, backend="auto", **kwargs):
+        device = resolve_device(self, device, locals())
+        # The cache's method name predates the class rename; kept so caches stay valid.
         super().__init__(data=data, method="gcmi_gpu", **kwargs)
 
-        if device is None:
-            if torch.cuda.is_available():
-                device = "cuda"
-            elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-                device = "mps"
-            else:
-                device = "cpu"
-        self.device = torch.device(device)
+        self._be = resolve_backend(self, backend, device)
+        self.backend_name = self._be.name
+        if self._be.name == "numpy":
+            self.device = "cpu"
+        else:
+            # resolve_device has replaced None
+            self.device = self._be.torch.device(device)
         self.jitter = jitter
+
+    def _jitter_tag(self):
+        """Cache-key tag for torch with jitter: before NumPy drew torch's
+        jitter, torch's p-values on tied data differed, so its old cached rows
+        are not served. NumPy's draws, and so its keys, are unchanged."""
+        return "-npjit" if self._be.name != "numpy" and self.jitter > 0 else ""
 
     def get_data(self):
         return self._data
@@ -64,7 +84,8 @@ class GCMIGPU(CIT_Base):
         cache_key = self._get_array_hash(X, Y, condition_set)
         param_hash = (
             f"gcmi_gpu-jit{self.jitter}-seed{self._base_seed}-ms{self._min_samples}"
-            f"{self._oi_tag}"
+            f"{self._oi_tag}{self._be.cache_tag}{self._jitter_tag()}"
+            f"{cache_device_tag(self)}"
         )
         if np.ndim(X) > 0 and len(X) > 1 or np.ndim(Y) > 0 and len(Y) > 1:
             # Builds before the multivariate statistic tested X[0] vs X[1]:
@@ -77,13 +98,14 @@ class GCMIGPU(CIT_Base):
             condition_set = sorted(condition_set)
         else:
             # Builds before the univariate path took the pseudo-inverse of the Z
-            # block returned p = 1 for a redundant Z column (#142): a separate
+            # block returned p = 1 for a redundant Z column: a separate
             # key keeps their cached rows out.
             param_hash += "-zpinv"
         cached = self.pvalue_cache.get((cache_key, param_hash))
         if cached is not None:
             return cached[0], cached[1]
 
+        maybe_probe(self, X, Y, condition_set)  # usually a no-op (see _device)
         X, Y, condition_set = self._canonical_query(X, Y, condition_set)
         data = self.data
         if self._has_nan:
@@ -126,33 +148,30 @@ class GCMIGPU(CIT_Base):
 
         Parameters
         ----------
-        data_t : torch.Tensor, shape (T, d)
+        data_t : array, shape (T, d)
         seed : int or None
             Seed for the tie-breaking jitter; None leaves it unseeded.
 
         Returns
         -------
-        normalized : torch.Tensor, shape (T, d)
+        normalized : array, shape (T, d)
         """
+        be, xp = self._be, self._be.xp
         T = data_t.shape[0]
         if self.jitter > 0:
-            # CPU generator, then moved: device generators differ by backend.
-            gen = torch.Generator()
-            if seed is None:
-                gen.seed()
-            else:
-                gen.manual_seed(seed)
-            noise = torch.randn(
-                data_t.shape, generator=gen, device="cpu", dtype=data_t.dtype
-            )
-            data_t = data_t + self.jitter * noise.to(data_t.device)
+            # NumPy's generator on every backend, then moved to the device: the
+            # same noise breaks ties alike on NumPy and torch.
+            rng = NumpyRNG(seed, use_global=seed is None)
+            noise = rng.gen.standard_normal(tuple(data_t.shape))
+            noise = be.asarray(noise, dtype=data_t.dtype, device=self.device)
+            data_t = data_t + self.jitter * noise
 
         # Double argsort → ranks in [0, T-1]
-        ranks = data_t.argsort(dim=0).argsort(dim=0).float()
+        ranks = xp.astype(be.argsort(be.argsort(data_t, axis=0), axis=0), xp.float32)
         # Scale to open interval (0, 1)
         uniform = (ranks + 0.5) / T
         # Probit: Φ⁻¹(u) = √2 · erfinv(2u − 1)
-        return torch.erfinv(2.0 * uniform - 1.0) * (2.0**0.5)
+        return be.erfinv(2.0 * uniform - 1.0) * (2.0**0.5)
 
     def _gcmi_pval(self, raw, n_z, n_x=1, n_y=1, seed=None):
         """Compute GCMI statistic and analytic p-value.
@@ -170,15 +189,16 @@ class GCMIGPU(CIT_Base):
         cmi : float
         pval : float
         """
+        be, xp = self._be, self._be.xp
         T = raw.shape[0]
-        dtype = torch.float32 if str(self.device).startswith("mps") else torch.float64
-        data_t = torch.tensor(raw, dtype=dtype, device=self.device)
+        dtype = xp.float32 if str(self.device).startswith("mps") else xp.float64
+        data_t = be.asarray(raw, dtype=dtype, device=self.device)
         normed = self._copula_normalize(data_t, seed=seed)  # (T, d)
 
         # Covariance of the normalized data
-        cov = torch.cov(normed.T)  # (d, d)
+        cov = be.cov(normed.T)  # (d, d)
         # Regularize for numerical stability
-        cov = cov + 1e-10 * torch.eye(cov.shape[0], device=self.device, dtype=cov.dtype)
+        cov = cov + 1e-10 * xp.eye(cov.shape[0], device=self.device, dtype=cov.dtype)
 
         if n_x > 1 or n_y > 1:
             return self._gcmi_multivariate(cov, T, n_x, n_y, n_z)
@@ -193,7 +213,7 @@ class GCMIGPU(CIT_Base):
         ``_gcmi_multivariate`` and with the same ``tol``. An increasing function
         of a Z column is an exact copy of it after the copula transform, so the
         full covariance is often singular; inverting it failed and returned
-        p = 1 (#142). Here a redundant Z column only lowers the rank of Z, and
+        p = 1. Here a redundant Z column only lowers the rank of Z, and
         the degrees of freedom are ``T - rank(Z) - 2``.
 
         X or Y left with no residual variance given Z is determined by Z, and
@@ -202,21 +222,23 @@ class GCMIGPU(CIT_Base):
         although there are at least two rows raises ``ValueError`` rather than
         returning a p-value.
         """
-        cov = cov.cpu().double()  # MPS has no float64
-        if not torch.isfinite(cov).all():
+        be = backend_of(cov)
+        xp = be.xp
+        cov = be.to_float64(be.to_device(cov, "cpu"))  # MPS has no float64
+        if not bool(xp.all(xp.isfinite(cov))):
             if T < 2:
                 return 0.0, np.nan  # no sample covariance
             raise ValueError(
                 "gcmi: the covariance of the copula-normalised data is not finite"
             )
-        scale = float(torch.diagonal(cov).max())
+        scale = float(xp.max(xp.linalg.diagonal(cov)))
         resid = cov[:2, :2]
         r_z = 0
         if n_z > 0:
             szz = cov[2:, 2:]
-            r_z = int((torch.linalg.eigvalsh(szz) > tol * scale).sum())
+            r_z = int(xp.sum(be.eigvalsh(szz) > tol * scale))
             s_xz = cov[:2, 2:]
-            szz_pinv = torch.linalg.pinv(szz, atol=tol * scale, hermitian=True)
+            szz_pinv = be.pinv_hermitian(szz, atol=tol * scale)
             resid = resid - s_xz @ szz_pinv @ s_xz.T
         # Before the 'determined by Z' check: when Z spans the centred sample
         # (rank(Z) >= T - 1) the residuals vanish for any X and Y, which would
@@ -264,29 +286,31 @@ class GCMIGPU(CIT_Base):
         # The normal scores are float32 (ranks via .float()), so a direction
         # with relative variance below ~1e-6 is rounding noise: ``tol`` sets
         # every rank and the Z pseudo-inverse with that one cutoff.
-        cov = cov.cpu().double()  # MPS has no float64
-        if T < 2 or not torch.isfinite(cov).all():
+        be = backend_of(cov)
+        xp = be.xp
+        cov = be.to_float64(be.to_device(cov, "cpu"))  # MPS has no float64
+        if T < 2 or not bool(xp.all(xp.isfinite(cov))):
             return 0.0, np.nan  # no sample covariance to decompose
         ix = list(range(n_x))
         iy = list(range(n_x, n_x + n_y))
         ixy = ix + iy
         iz = list(range(n_x + n_y, n_x + n_y + n_z))
-        scale = float(torch.diagonal(cov).max())
+        scale = float(xp.max(xp.linalg.diagonal(cov)))
 
         def _basis(m):
             """Whitening basis of the non-negligible directions of PSD m."""
-            vals, vecs = torch.linalg.eigh(m)
+            vals, vecs = be.eigh(m)
             keep = vals > tol * scale
-            return vecs[:, keep] / vals[keep].sqrt()
+            return vecs[:, keep] / xp.sqrt(vals[keep])
 
         resid = cov[ixy][:, ixy]
         r_z = 0
         if iz:
             szz = cov[iz][:, iz]
-            vals = torch.linalg.eigvalsh(szz)
-            r_z = int((vals > tol * scale).sum())
+            vals = be.eigvalsh(szz)
+            r_z = int(xp.sum(vals > tol * scale))
             s_xz = cov[ixy][:, iz]
-            szz_pinv = torch.linalg.pinv(szz, atol=tol * scale, hermitian=True)
+            szz_pinv = be.pinv_hermitian(szz, atol=tol * scale)
             resid = resid - s_xz @ szz_pinv @ s_xz.T
         if T - 1 <= r_z + 1:
             # Z leaves no residual degrees of freedom: a zero residual rank
@@ -297,7 +321,7 @@ class GCMIGPU(CIT_Base):
         r_x, r_y = wx.shape[1], wy.shape[1]
         if r_x == 0 or r_y == 0:
             return 0.0, 1.0  # X or Y is determined by Z: nothing left to test
-        rho = torch.linalg.svdvals(wx.T @ resid[:n_x, n_x:] @ wy).numpy()
+        rho = be.to_numpy(be.svdvals(wx.T @ resid[:n_x, n_x:] @ wy))
         rho = np.clip(rho, 0.0, 1.0 - 1e-15)
         cmi = float(-0.5 * np.log1p(-(rho**2)).sum())
         bartlett = T - r_z - (r_x + r_y + 3) / 2.0

@@ -21,7 +21,7 @@ from causalts.cdnots.ancestral import (
 )
 from causalts.cedar import run_cedar
 from causalts.cedar.discovery import Cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.lges import lges_discovery
 from causalts.tigramite_discovery import run_pcmci, run_pcmciplus
 
@@ -34,7 +34,7 @@ pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
 
 def _ci():
-    return ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    return ParCorr(np.zeros((2, 2)), device="cpu")
 
 
 @pytest.fixture
@@ -201,14 +201,22 @@ def test_fixed_require_outside_any_range_raises_in_algorithms():
     k = CausalKnowledge().require_edge("A", "B", lags=[1, 2])
     k.require_edge("A", "B", lags=3, quantifier="all")
     with pytest.raises(ValueError, match="outside the range"):
-        run_pcmciplus(df, 3, knowledge=k)
-    with pytest.raises(ValueError, match="outside the range"):
         lges_discovery(df, 3, knowledge=k)
     # inside the range it satisfies the group
     ok = CausalKnowledge().require_edge("A", "B", lags=[1, 2])
     ok.require_edge("A", "B", lags=2)
     plan = ok.compile(NAMES, range(4))
     assert plan.any_groups == () and (0, 1, 2) in plan.required
+
+
+@pytest.mark.tigramite
+def test_fixed_require_outside_any_range_raises_in_pcmciplus():
+    rng = np.random.default_rng(1)
+    df = pd.DataFrame(rng.standard_normal((200, 4)), columns=NAMES)
+    k = CausalKnowledge().require_edge("A", "B", lags=[1, 2])
+    k.require_edge("A", "B", lags=3, quantifier="all")
+    with pytest.raises(ValueError, match="outside the range"):
+        run_pcmciplus(df, 3, knowledge=k)
 
 
 # ---------------------------------------------------------------------------
@@ -490,20 +498,26 @@ def test_results_carry_the_plan(df3):
             run_cdnots(df3, _ci(), num_lags=2, knowledge=k),
             run_cdnots_plus(df3, _ci(), num_lags=2, knowledge=k),
             run_cedar(df3, _ci(), 2, knowledge=k),
-            run_pcmci(df3, 2, knowledge=k, tau_min=1, return_result=True),
         ):
             assert isinstance(res.knowledge_plan, ConstraintPlan)
             assert (0, 1, 1) in res.knowledge_plan.forbidden
         _, info = lges_discovery(df3, 2, knowledge=k)
         assert (0, 1, 1) in info["knowledge_plan"].forbidden
+        for res in (run_cdnots(df3, _ci(), num_lags=2), run_cedar(df3, _ci(), 2)):
+            assert res.knowledge_plan is None
+
+
+@pytest.mark.tigramite
+def test_pcmci_results_carry_the_plan(df3):
+    k = CausalKnowledge().forbid_edge("A", "B", lags=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = run_pcmci(df3, 2, knowledge=k, tau_min=1, return_result=True)
+        assert isinstance(res.knowledge_plan, ConstraintPlan)
+        assert (0, 1, 1) in res.knowledge_plan.forbidden
+        assert run_pcmci(df3, 2, return_result=True).knowledge_plan is None
         _, info = run_pcmciplus(df3, 2, knowledge=k)
         assert info["knowledge_plan"].lags == (0, 1, 2)
-        for res in (
-            run_cdnots(df3, _ci(), num_lags=2),
-            run_cedar(df3, _ci(), 2),
-            run_pcmci(df3, 2, return_result=True),
-        ):
-            assert res.knowledge_plan is None
 
 
 # ---------------------------------------------------------------------------

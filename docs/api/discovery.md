@@ -407,7 +407,7 @@ import numpy as np
 import pandas as pd
 
 from causalts import run_cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.regime import RegimeConfig, SeasonalRegimeDetector, run_regime_discovery
 
 idx = pd.date_range("2020-01-01", periods=4 * 365, freq="D")
@@ -420,7 +420,7 @@ def discovery_fn(seg, max_lag, alpha, **kw):
     # Forward the regime's alpha; a callback that ignores it uses Cedar's defaults.
     return run_cedar(
         seg,
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         max_lag=max_lag,
         alpha_cond1=alpha,
         alpha_cond2=alpha,
@@ -490,7 +490,7 @@ with `method="pcmci"` or `"pcmciplus"`) take the same `impute=` /
 |---|---|---|---|---|
 | `None` (default) | CDNOTS, CDNOTS+, Cedar: same as `"pairwise_complete"`. PCMCI: NaN raises `ValueError` listing the options | yes | yes | raises on NaN |
 | `"pairwise_complete"` | each CI test drops the rows with a gap in its own variables and lags | yes | yes | yes (tigramite `missing_flag`, any CI test) |
-| `"mi"` | `m` imputed copies (`mi_impute`, BVAR), every CI test pooled over them (`MIPooledCIT`): Rubin's rules for `ParCorrGPU` (`GCM` / `PCM` experimental); experimental pooled p-values (`"pooling": "auto"` picks D2 and warns, or `"licht_rubin"`) for KCI, SplitKCI, RCoT, CMIknn, RAFT, DFCIT, WGCM | yes | experimental (CI stages only) | yes (also tigramite `"parcorr"`, run as `ParCorrGPU`) |
+| `"mi"` | `m` imputed copies (`mi_impute`, BVAR), every CI test pooled over them (`MIPooledCIT`): Rubin's rules for `ParCorr` (`GCM` / `PCM` experimental); experimental pooled p-values (`"pooling": "auto"` picks D2 and warns, or `"licht_rubin"`) for KCI, SplitKCI, RCoT, CMIknn, RAFT, DFCIT, WGCM | yes | experimental (CI stages only) | yes (also tigramite's ParCorr, `"tigramite:parcorr"`, run as `ParCorr`) |
 | `"var_em"` | one VAR-EM fill before discovery | yes | yes | yes |
 | `"causal_iterative"` | one fill from the discovered Markov blankets | yes | no | no |
 
@@ -502,7 +502,7 @@ and degrades when whether a value is missing depends on the value itself
 (MNAR). Measured cost: about 14 times complete-case discovery at `m=10` on our
 linear grid. In our nonlinear simulations it was 3-26 times with RaFT
 and 12-65 times with RCoT, and 20-70 times for a single nonlinear query (imputation, cloning and `m` times the CI tests). For
-every algorithm it works only with the CI tests it can pool: `ParCorrGPU` by
+every algorithm it works only with the CI tests it can pool: `ParCorr` by
 Rubin's rules, experimentally `GCM` and `PCM` (moment pooling; a nuisance fit
 that fails on one copy makes the query untestable), and experimentally the
 nonlinear tests below by their p-values. Other tests raise
@@ -567,8 +567,8 @@ and counted in `result.impute_info`, which for `"mi"` also holds the resolved
 settings (`m`, `seed`, `n_lags`, `n_sweeps`, `ridge`), the resolved pooling
 rule and the stationarity-draw counts. On complete data nothing changes.
 
-Nonlinear CI tests (experimental). `KCIGPU`, `SplitKCIGPU`, `RCOTGPU`,
-`CMIKNN`, `RAFTCI`, `DFCITGPU` and `WGCM` expose no estimate with a known
+Nonlinear CI tests (experimental). `KCI`, `SplitKCI`, `RCoT`,
+`CMIknn`, `RAFTCI`, `DFCIT` and `WGCM` expose no estimate with a known
 variance, so their `m` p-values are pooled instead: by D2 (Li, Meng,
 Raghunathan & Rubin 1991), which `"pooling": "auto"` selects, or, by name,
 `"licht_rubin"` (z-transform the p-values, then Rubin's rules; Licht 2010).
@@ -584,7 +584,7 @@ Compare D2 with `"licht_rubin"` as a sensitivity analysis rather than relying
 on one rule.
 
 ```python
-run_cdnots(df, RCOTGPU(...), impute="mi", impute_kwargs={"m": 20})  # BVAR, D2 (warns)
+run_cdnots(df, RCoT(...), impute="mi", impute_kwargs={"m": 20})  # BVAR, D2 (warns)
 ```
 
 When it helps. In the developmental simulations MI beat complete case for
@@ -662,7 +662,7 @@ the algorithm's maximum tested lag exactly (`max_lag=0` gives a VAR(0); pass
 to `n_lags`, so a direct effect at a deeper lag is imputed as absent (the VAR
 still carries indirect dependence at every lag); a lower `n_lags` therefore
 raises unless `allow_short_imputation_lag=True`. `ridge` (1.0) is the prior
-precision of the standardised lag and `exog` coefficients. `ParCorrGPU` is pooled on Fisher z with Barnard-Rubin
+precision of the standardised lag and `exog` coefficients. `ParCorr` is pooled on Fisher z with Barnard-Rubin
 degrees of freedom; `GCM` and `PCM` on their mean residual product and its
 standard error. Every copy must give a valid answer; a query untestable on
 any copy is untestable as a whole (no survivor pooling). On complete data

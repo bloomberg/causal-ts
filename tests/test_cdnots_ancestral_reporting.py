@@ -13,7 +13,7 @@ import causalts.cdnots.phase3_utils as p3
 from causalts import run_cdnots
 from causalts.cdnots.ancestral import CausalKnowledge, apply_ancestral_constraints
 from causalts.cdnots.phase3_utils import run_cdnots_plus
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
 RUNNERS = {"cdnots": run_cdnots, "cdnots+": run_cdnots_plus}
 
@@ -33,7 +33,7 @@ def chain():
 
 
 def _ci():
-    return ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    return ParCorr(np.zeros((2, 2)), device="cpu")
 
 
 def test_refinement_change_undone_by_ancestral_cleanup_is_not_reported(

@@ -6,21 +6,25 @@
 # Test with Applications to Causal Discovery", JMLR 23(152):1-34, 2022.
 # Reference implementation: https://github.com/zhanruicai/CItest (MIT license)
 
+import math
 import warnings
 
 import numpy as np
-import torch
 
+from ._backend import backend_of, no_grad
+from ._device import maybe_probe, resolve_backend, resolve_device
+from ._numba import Kernel, float_kind
 from .cit_test import CIT_Base
 
 
 def _standardize_columns(z):
     """Centre each column of z and scale it to unit sd (a constant column to 0)."""
-    if z.dim() == 1:
-        z = z.unsqueeze(1)
-    sd = z.std(dim=0, keepdim=True)
-    sd = torch.where(sd < 1e-10, torch.ones_like(sd), sd)
-    return (z - z.mean(dim=0, keepdim=True)) / sd
+    xp = backend_of(z).xp
+    if z.ndim == 1:
+        z = z[:, None]
+    sd = xp.std(z, axis=0, correction=1, keepdims=True)
+    sd = xp.where(sd < 1e-10, xp.ones_like(sd), sd)
+    return (z - xp.mean(z, axis=0, keepdims=True)) / sd
 
 
 def _multivariate_silverman_bandwidth(n, d):
@@ -42,29 +46,31 @@ def _pca_whiten(z, var_threshold=0.999):
     var_threshold of total variance). Returns whitened z with
     uncorrelated, unit-variance columns.
     """
-    if z.dim() == 1 or z.shape[1] == 1:
+    if z.ndim == 1 or z.shape[1] == 1:
         return z
+    be = backend_of(z)
+    xp = be.xp
 
-    z_centered = z - z.mean(dim=0, keepdim=True)
+    z_centered = z - xp.mean(z, axis=0, keepdims=True)
     cov = z_centered.T @ z_centered / (z.shape[0] - 1)
-    eigvals, eigvecs = torch.linalg.eigh(cov)
+    eigvals, eigvecs = be.eigh(cov)
 
     # Keep components in descending eigenvalue order
-    eigvals = eigvals.flip(0)
-    eigvecs = eigvecs.flip(1)
+    eigvals = xp.flip(eigvals, axis=0)
+    eigvecs = xp.flip(eigvecs, axis=1)
 
     # Retain dims explaining var_threshold of variance
-    total = eigvals.sum()
-    cumvar = eigvals.cumsum(0) / total.clamp(min=1e-10)
-    n_keep = int((cumvar < var_threshold).sum().item()) + 1
+    total = xp.sum(eigvals)
+    cumvar = xp.cumulative_sum(eigvals, axis=0) / xp.clip(total, min=1e-10)
+    n_keep = int(xp.sum(cumvar < var_threshold)) + 1
     n_keep = max(1, min(n_keep, z.shape[1]))
 
-    eigvals_k = eigvals[:n_keep].clamp(min=1e-10)
+    eigvals_k = xp.clip(eigvals[:n_keep], min=1e-10)
     eigvecs_k = eigvecs[:, :n_keep]
 
     # Project and scale to unit variance
     z_proj = z_centered @ eigvecs_k
-    return z_proj / eigvals_k.sqrt().unsqueeze(0)
+    return z_proj / xp.sqrt(eigvals_k)[None, :]
 
 
 def _gaussian_kernel_weights(z, h):
@@ -72,11 +78,12 @@ def _gaussian_kernel_weights(z, h):
 
     Returns (n, n) matrix where W[i, j] = K_h(z_i - z_j).
     """
-    if z.dim() == 1:
-        z = z.unsqueeze(1)
-    sq_dist = torch.cdist(z, z, p=2) ** 2
+    be = backend_of(z)
+    if z.ndim == 1:
+        z = z[:, None]
+    sq_dist = be.cdist(z, z) ** 2
     d = z.shape[1]
-    return torch.exp(-sq_dist / (2 * h**2)) / ((2 * torch.pi) ** (d / 2.0))
+    return be.xp.exp(-sq_dist / (2 * h**2)) / ((2 * math.pi) ** (d / 2.0))
 
 
 # Share of rows falling back to the marginal CDF above which the test warns.
@@ -97,40 +104,45 @@ def _estimate_conditional_cdfs(x, z, h, leave_one_out=False, return_n_fallback=F
 
     Returns vector of length n with CDF values.
     """
-    if z.dim() == 1:
-        z = z.unsqueeze(1)
+    be = backend_of(z)
+    xp = be.xp
+    if z.ndim == 1:
+        z = z[:, None]
     K = _gaussian_kernel_weights(z, h)
-    indicator = (x.unsqueeze(0) <= x.unsqueeze(1)).float()
+    indicator = xp.astype(x[None, :] <= x[:, None], xp.float32)
     if leave_one_out:
-        K.fill_diagonal_(0.0)  # K is freshly built above, so in place is safe
-        K_raw = K.sum(dim=1)
-        U = (K * indicator).sum(dim=1) / K_raw.clamp(min=1e-30)
+        diag = be.asarray(np.arange(K.shape[0]), device=be.device_of(K))
+        K[diag, diag] = 0.0  # K is freshly built above, so in place is safe
+        K_raw = xp.sum(K, axis=1)
+        U = xp.sum(K * indicator, axis=1) / xp.clip(K_raw, min=1e-30)
         has_weight = K_raw > 1e-30
-        U = torch.where(has_weight, U, indicator.mean(dim=1))
+        U = xp.where(has_weight, U, xp.mean(indicator, axis=1))
         if return_n_fallback:
-            return U, int((~has_weight).sum().item())
+            return U, int(xp.sum(~has_weight))
         return U
     weighted_ind = K * indicator
-    K_sum = K.sum(dim=1).clamp(min=1e-10)
-    U = weighted_ind.sum(dim=1) / K_sum
+    K_sum = xp.clip(xp.sum(K, axis=1), min=1e-10)
+    U = xp.sum(weighted_ind, axis=1) / K_sum
     if not return_n_fallback:
         return U
     # Rows whose only weight is their own: U_i is pinned to 1 whatever Z is.
-    n_isolated = int(((K.sum(dim=1) - K.diagonal()) <= 1e-30).sum().item())
+    n_isolated = int(xp.sum((xp.sum(K, axis=1) - xp.linalg.diagonal(K)) <= 1e-30))
     return U, n_isolated
 
 
 def _estimate_marginal_cdf(z):
     """Estimate marginal CDF: W_i = P(Z <= z_i) = mean(Z <= z_i)."""
-    if z.dim() == 1:
-        return (z.unsqueeze(0) <= z.unsqueeze(1)).float().mean(dim=1)
+    xp = backend_of(z).xp
+    if z.ndim == 1:
+        return xp.mean(xp.astype(z[None, :] <= z[:, None], xp.float32), axis=1)
     else:
         cdfs = []
         for col in range(z.shape[1]):
+            c = z[:, col]
             cdfs.append(
-                (z[:, col].unsqueeze(0) <= z[:, col].unsqueeze(1)).float().mean(dim=1)
+                xp.mean(xp.astype(c[None, :] <= c[:, None], xp.float32), axis=1)
             )
-        return torch.stack(cdfs, dim=1)
+        return xp.stack(cdfs, axis=1)
 
 
 def _build_uu_matrix(u):
@@ -138,27 +150,127 @@ def _build_uu_matrix(u):
 
     uu[i,j] = exp(-|u_i - u_j|) + (exp(-u_i) + exp(u_i-1)) + (exp(-u_j) + exp(u_j-1)) + 2*exp(-1) - 4
     """
-    u_dist = torch.cdist(u.unsqueeze(1), u.unsqueeze(1), p=1).squeeze()
-    if u_dist.dim() == 0:
-        u_dist = u_dist.unsqueeze(0).unsqueeze(0)
-    ui = torch.exp(-u) + torch.exp(u - 1)
-    uu = torch.exp(-u_dist) + ui.unsqueeze(1) + ui.unsqueeze(0) + 2 * np.exp(-1) - 4
+    be = backend_of(u)
+    xp = be.xp
+    # (n, n) for every n (the squeeze/unsqueeze this replaced was a no-op).
+    u_dist = be.cdist(u[:, None], u[:, None], p=1)
+    ui = xp.exp(-u) + xp.exp(u - 1)
+    uu = xp.exp(-u_dist) + ui[:, None] + ui[None, :] + 2 * np.exp(-1) - 4
     return uu
 
 
 def _build_ww_matrix(w):
     """Build the ww kernel matrix from marginal CDF values."""
-    if w.dim() == 1:
-        w_dist = torch.cdist(w.unsqueeze(1), w.unsqueeze(1), p=1).squeeze()
-        if w_dist.dim() == 0:
-            w_dist = w_dist.unsqueeze(0).unsqueeze(0)
+    be = backend_of(w)
+    xp = be.xp
+    if w.ndim == 1:
+        w_dist = be.cdist(w[:, None], w[:, None], p=1)
     else:
-        w_dist = torch.zeros(w.shape[0], w.shape[0], device=w.device)
+        n = w.shape[0]
+        w_dist = xp.zeros((n, n), dtype=be.default_float(), device=be.device_of(w))
         for col in range(w.shape[1]):
-            w_dist += torch.cdist(
-                w[:, col].unsqueeze(1), w[:, col].unsqueeze(1), p=1
-            ).squeeze()
-    return torch.exp(-w_dist)
+            c = w[:, col][:, None]
+            w_dist += be.cdist(c, c, p=1)
+    return xp.exp(-w_dist)
+
+
+def _permute_rows_cols(be, uu, perms):
+    """``out[b, i, j] = uu[perms[b, i], perms[b, j]]`` for a batch of permutations
+    (torch: one gather; the NumPy path never stacks the batch, see
+    ``_perm_stats``)."""
+    n = uu.shape[0]
+    return be.torch.gather(uu[perms], 2, perms.unsqueeze(1).expand(-1, n, -1))
+
+
+# Rows per partial sum in the permutation-statistic kernel: a fixed number, so
+# the summation order (and the result) does not depend on the thread count.
+_PERM_STAT_ROWS = 16
+
+
+def _build_perm_stat(prange):
+    """``out[k, b] = sum_{i in block k} sum_j uu[p[b, i], p[b, j]] * f[i, j]``,
+    blocks of ``_PERM_STAT_ROWS`` rows, accumulated in float64.
+
+    Parallel over row blocks, with the permutations inside, so a block of ``f``
+    stays in cache across the batch. Each product is formed in the inputs'
+    dtype, as before; four accumulators per row break the add latency chain.
+    """
+    rows = _PERM_STAT_ROWS
+
+    def kernel(uu, perms, f, out):
+        batch, n = perms.shape
+        n_blocks = out.shape[0]
+        n4 = n - n % 4
+        for k in prange(n_blocks):
+            i0 = k * rows
+            i1 = min(i0 + rows, n)
+            row = np.empty(n, dtype=uu.dtype)
+            for b in range(batch):
+                p = perms[b]
+                acc = 0.0
+                for i in range(i0, i1):
+                    # A sequential copy streams the row into L1; gathering
+                    # straight from uu misses cache on most elements.
+                    row[:] = uu[p[i]]
+                    fi = f[i]
+                    s0 = 0.0
+                    s1 = 0.0
+                    s2 = 0.0
+                    s3 = 0.0
+                    for j in range(0, n4, 4):
+                        s0 += row[p[j]] * fi[j]
+                        s1 += row[p[j + 1]] * fi[j + 1]
+                        s2 += row[p[j + 2]] * fi[j + 2]
+                        s3 += row[p[j + 3]] * fi[j + 3]
+                    for j in range(n4, n):
+                        s0 += row[p[j]] * fi[j]
+                    acc += (s0 + s1) + (s2 + s3)
+                out[k, b] = acc
+
+    return kernel
+
+
+_PERM_STAT = Kernel("dfcit_perm_stat", _build_perm_stat)
+
+
+def _perm_stats(be, uu, perms, fixed):
+    """``(batch,)`` statistics ``mean(uu[p][:, p] * fixed)``, one per row of perms.
+
+    On NumPy, a numba kernel (see ``_numba``) sums the products without storing
+    them: O(n^2) memory, whatever the batch. It sums in another order than
+    NumPy's ``mean`` (agreeing to about 1e-16 relative), so callers compare its
+    values with its own identity-permutation value, not with ``mean(uu *
+    fixed)``. Without numba each permutation is formed and averaged in turn,
+    giving exactly the values the batched ``mean`` gave. Torch gathers the
+    whole batch.
+    """
+    xp = be.xp
+    batch = perms.shape[0]
+    n = uu.shape[0]
+    if be.name == "torch":
+        uu_perm = _permute_rows_cols(be, uu, perms)
+        fixed_flat = xp.reshape(fixed, (-1,))
+        return xp.mean(xp.reshape(uu_perm, (batch, n * n)) * fixed_flat, axis=1)
+    fixed = xp.reshape(fixed, (n, n))
+    if float_kind(uu, fixed):
+        dtype = np.result_type(uu, fixed)
+        n_blocks = -(-n // _PERM_STAT_ROWS)
+        out = np.zeros((n_blocks, batch), dtype=np.float64)
+        if _PERM_STAT(
+            np.ascontiguousarray(uu, dtype=dtype),
+            # unsigned: numba skips the negative-index check (about 1.3x faster)
+            np.ascontiguousarray(perms, dtype=np.uint64),
+            np.ascontiguousarray(fixed, dtype=dtype),
+            out,
+        ):
+            # Blocks added one by one, in order, so a permutation's value does
+            # not depend on the thread count or on the batch it came in
+            # (np.sum's order depends on the array's shape).
+            total = out[0].copy()
+            for k in range(1, n_blocks):
+                total += out[k]
+            return (total / (n * n)).astype(dtype, copy=False)
+    return xp.stack([xp.mean(uu[p][:, p] * fixed) for p in perms])
 
 
 def _permutation_test(
@@ -188,20 +300,26 @@ def _permutation_test(
         If > 1, use block shuffle (permute contiguous blocks of rows) instead of
         fully random permutation. Preserves short-range temporal autocorrelation
         in the null distribution. Recommended for unconditional tests (Z empty)
-        on autocorrelated time series. DFCITGPU's ``sig_blocklength="auto"`` uses
+        on autocorrelated time series. DFCIT's ``sig_blocklength="auto"`` uses
         ``_auto_block_length(n, _min_blocks(min(alpha, 0.01)))`` (sqrt(n),
         shortened to keep enough blocks to reach p < alpha; row shuffling if
         that is under 2 rows) for the n rows a test actually uses.
     """
-    gen = torch.Generator(device="cpu")
+    be = backend_of(uu)
+    xp = be.xp
+    gen = be.rng(seed, device="cpu")
     rng_block = None
-    if seed is not None:
-        gen.manual_seed(seed)
     if block_length is not None and block_length > 1:
         rng_block = np.random.default_rng(seed if seed is not None else 0)
 
-    fixed_flat = fixed.reshape(-1)
-    n_sq = n * n
+    if be.name == "numpy":
+        # The NumPy kernel sums in its own order: compare its null values with
+        # its identity-permutation value, so an identity draw ties exactly, as
+        # it does with torch's (and the fallback's) mean.
+        identity = np.arange(n, dtype=np.int64)[None, :]
+        ref = _perm_stats(be, uu, identity, fixed)[0]
+    else:
+        ref = stat
 
     count_ge = 0
     total = 0
@@ -227,19 +345,17 @@ def _permutation_test(
                 )
                 if n > n_blocks * bl:
                     p = np.concatenate([p, np.arange(n_blocks * bl, n)])
-                raw_perms.append(torch.tensor(p, dtype=torch.long))
-            perms = torch.stack(raw_perms).to(device)
+                raw_perms.append(be.asarray(p.astype(np.int64)))
+            perms = be.to_device(xp.stack(raw_perms), device)
         else:
-            perms = torch.stack(
-                [torch.randperm(n, generator=gen) for _ in range(batch)]
-            ).to(device)
-        uu_rows = uu[perms]
-        uu_perm = torch.gather(uu_rows, 2, perms.unsqueeze(1).expand(-1, n, -1))
-        perm_stats = (uu_perm.reshape(batch, n_sq) * fixed_flat).mean(dim=1)
+            perms = be.to_device(
+                xp.stack([gen.permutation(n) for _ in range(batch)]), device
+            )
+        perm_stats = _perm_stats(be, uu, perms, fixed)
 
-        count_ge += (perm_stats >= stat).sum().item()
+        count_ge += int(xp.sum(perm_stats >= ref))
         total += batch
-        null_dist.extend(perm_stats.cpu().tolist())
+        null_dist.extend(be.to_numpy(perm_stats).tolist())
         running_pvals.append(count_ge / total)
 
         if not early_stop or total < min_perms:
@@ -258,7 +374,7 @@ def _permutation_test(
         null_std = np.std(null_arr)
         if null_std > 0:
             q = np.quantile(null_arr, alpha)
-            z = np.abs(stat.item() - q) / null_std
+            z = np.abs(be.item(stat) - q) / null_std
             if z > 5:
                 break
 
@@ -273,16 +389,19 @@ def _permutation_test(
 
 def _regress_out(target, z):
     """OLS-residualize target against z. Returns residuals."""
-    if z.dim() == 1:
-        z = z.unsqueeze(1)
-    z_with_intercept = torch.cat([z, torch.ones(z.shape[0], 1, device=z.device)], dim=1)
+    be = backend_of(z)
+    xp = be.xp
+    if z.ndim == 1:
+        z = z[:, None]
+    ones = xp.ones((z.shape[0], 1), dtype=be.default_float(), device=be.device_of(z))
+    z_with_intercept = xp.concat([z, ones], axis=1)
     # beta = (Z'Z)^{-1} Z' target
-    beta = torch.linalg.lstsq(z_with_intercept, target.unsqueeze(1)).solution
-    resid = target - (z_with_intercept @ beta).squeeze()
+    beta = be.lstsq(z_with_intercept, target[:, None])
+    resid = target - (z_with_intercept @ beta)[:, 0]
     return resid
 
 
-@torch.no_grad()
+@no_grad
 def citest_cind(
     x,
     y,
@@ -329,7 +448,7 @@ def citest_cind(
     With ``h=None`` each Z column is standardized and ``h`` follows the
     d-dimensional Silverman rule; a numeric ``h`` is used on Z as given.
     """
-    device = x.device
+    device = backend_of(x).device_of(x)
     n = x.shape[0]
 
     if residualize:
@@ -339,7 +458,7 @@ def citest_cind(
             x_res, y_res, n_perm=n_perm, seed=seed, alpha=alpha, early_stop=early_stop
         )
 
-    if whiten_z and z.dim() > 1 and z.shape[1] > 1:
+    if whiten_z and z.ndim > 1 and z.shape[1] > 1:
         z = _pca_whiten(z)
 
     # The marginal CDFs W are rank-based, so they are the same on scaled Z.
@@ -364,7 +483,7 @@ def citest_cind(
                 "DFCIT: over 10% of rows have no kernel neighbour and ignore Z; "
                 "the bandwidth is too small for Z's scale.",
                 UserWarning,
-                stacklevel=3,  # past @torch.no_grad()'s wrapper to the caller
+                stacklevel=3,  # past the @no_grad wrapper to the caller
             )
 
     uu = _build_uu_matrix(U)
@@ -372,15 +491,15 @@ def citest_cind(
     ww = _build_ww_matrix(W)
 
     vv_ww = vv * ww
-    stat = (uu * vv_ww).mean()
+    stat = backend_of(uu).xp.mean(uu * vv_ww)
 
     p_val = _permutation_test(
         uu, vv_ww, stat, n_perm, n, device, seed, alpha, early_stop
     )
-    return p_val, stat.cpu().item()
+    return p_val, backend_of(uu).item(stat)
 
 
-@torch.no_grad()
+@no_grad
 def citest_uind(
     x, y, n_perm=500, seed=None, alpha=0.05, early_stop=True, block_length=None
 ):
@@ -392,7 +511,8 @@ def citest_uind(
         Block length for block-shuffle null distribution. Recommended for
         autocorrelated time series. If None, uses fully random permutation.
     """
-    device = x.device
+    be = backend_of(x)
+    device = be.device_of(x)
     n = x.shape[0]
 
     U = _estimate_marginal_cdf(x)
@@ -401,7 +521,7 @@ def citest_uind(
     uu = _build_uu_matrix(U)
     vv = _build_uu_matrix(V)
 
-    stat = (uu * vv).mean()
+    stat = be.xp.mean(uu * vv)
 
     p_val = _permutation_test(
         uu,
@@ -415,7 +535,7 @@ def citest_uind(
         early_stop,
         block_length=block_length,
     )
-    return p_val, stat.cpu().item()
+    return p_val, be.item(stat)
 
 
 def _min_blocks(alpha):
@@ -450,7 +570,7 @@ def _auto_block_length(n, min_blocks=5):
     return bl if bl > 1 else None
 
 
-class DFCITGPU(CIT_Base):
+class DFCIT(CIT_Base):
     """GPU-accelerated Distribution-Free Conditional Independence Test.
 
     Implements Cai, Li, Zhang (JMLR 2022) using empirical conditional CDFs
@@ -462,6 +582,10 @@ class DFCITGPU(CIT_Base):
     sum with either bandwidth; ``False`` restores the self-included estimator,
     which over-rejects as ``|Z|`` grows.
     """
+
+    #: device=None moves to CUDA, when available, from this many rows (CDNOTS
+    #: benchmarks on an L4 GPU; see causalts.ci_tests._device).
+    _cuda_min_T = 0
 
     def __init__(
         self,
@@ -476,12 +600,16 @@ class DFCITGPU(CIT_Base):
         seed=42,
         sig_blocklength="auto",
         leave_one_out=True,
+        backend="auto",
         **kwargs,
     ):
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        device = resolve_device(self, device, locals())
+        self._be = resolve_backend(self, backend, device)
+        self.backend_name = self._be.name
+        self.device = device  # resolve_device has replaced None
         self._data = data
-        self.data_torch = torch.tensor(np.asarray(data).copy(), dtype=torch.float32).to(
-            self.device
+        self.data_torch = self._be.asarray(
+            np.asarray(data).copy(), dtype=self._be.xp.float32, device=self.device
         )
         self.n_perm = n_perm
         self.bandwidth = bandwidth
@@ -521,7 +649,7 @@ class DFCITGPU(CIT_Base):
             return
         self._warned_sparse = True
         warnings.warn(
-            f"DFCITGPU: {frac:.0%} of rows in a conditional test have no kernel "
+            f"DFCIT: {frac:.0%} of rows in a conditional test have no kernel "
             f"neighbour at bandwidth {h:.3g} and ignore Z, so a "
             f"confounded pair can be rejected. The bandwidth is too small for "
             f"Z's scale (bandwidth={self.bandwidth!r}).",
@@ -533,8 +661,8 @@ class DFCITGPU(CIT_Base):
     def set_data(self, d):
         self._data = d
         self._has_nan = bool(np.isnan(d).any())
-        self.data_torch = torch.tensor(np.asarray(d).copy(), dtype=torch.float32).to(
-            self.device
+        self.data_torch = self._be.asarray(
+            np.asarray(d).copy(), dtype=self._be.xp.float32, device=self.device
         )
         # The CLI builds the test on a placeholder and assigns the data later,
         # so the automatic block length must follow the data actually tested.
@@ -569,7 +697,7 @@ class DFCITGPU(CIT_Base):
             f"T{T}-nperm{self.n_perm}-bw_{self._bw_tag()}"
             f"-whiten{self.whiten_z}-resid{self.residualize}-bl{bl}"
             f"-es{self.early_stop}-a{self.alpha}-seed{self._seed}"
-            f"-ms{self._hash_min_samples}"
+            f"-ms{self._hash_min_samples}{self._be.cache_tag}"
         )
 
     data = property(get_data, set_data)
@@ -591,6 +719,7 @@ class DFCITGPU(CIT_Base):
                 self.n_actual_tests -= 1
             return p, stat
 
+        maybe_probe(self, X, Y, condition_set)  # usually a no-op (see _device)
         self._last_sparse = False  # set by _warn_sparse during this test
         data_t = self.data_torch
         if self._has_nan:
@@ -600,7 +729,7 @@ class DFCITGPU(CIT_Base):
                 p, stat = 1.0, 0.0
                 self.pvalue_cache[combined_hash] = (p, stat)
                 return p, stat
-            data_t = self.data_torch[torch.from_numpy(mask).to(self.device)]
+            data_t = self.data_torch[self._be.asarray(mask, device=self.device)]
 
         x = data_t[:, X]
         y = data_t[:, Y]
@@ -624,7 +753,7 @@ class DFCITGPU(CIT_Base):
                 if not self._warned_short_blocks:  # once, not once per test
                     self._warned_short_blocks = True
                     warnings.warn(
-                        f"DFCITGPU: sig_blocklength={block_length} leaves fewer "
+                        f"DFCIT: sig_blocklength={block_length} leaves fewer "
                         f"than {min_blocks} blocks in some tests' complete rows "
                         f"(first: {n_rows}); those tests use shorter blocks.",
                         UserWarning,

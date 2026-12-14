@@ -160,6 +160,7 @@ def test_discover_json_without_c_is_unchanged(tmp_path, trend_csv):
     assert not any("c_node" in e for e in out["edges"])
 
 
+@pytest.mark.grace
 def test_discover_json_grace_with_c_exports_observed_edges(
     tmp_path, trend_csv, monkeypatch
 ):

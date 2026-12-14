@@ -55,6 +55,7 @@ class _Spy:
 # ---------------------------------------------------------------------------
 # GRACE: c_preset reaches the CDNOTS skeleton
 # ---------------------------------------------------------------------------
+@pytest.mark.grace
 def test_grace_forwards_c_preset_to_skeleton(monkeypatch):
     df = _df()
     spy = _Spy(d=df.shape[1], max_lag=2, n_c_cols=2)
@@ -72,6 +73,7 @@ def test_grace_forwards_c_preset_to_skeleton(monkeypatch):
     assert spy.calls[0]["include_C"] is True
 
 
+@pytest.mark.grace
 def test_grace_default_c_preset_is_linear(monkeypatch):
     df = _df()
     spy = _Spy(d=df.shape[1], max_lag=2, n_c_cols=1)
@@ -86,6 +88,7 @@ def test_grace_default_c_preset_is_linear(monkeypatch):
     assert spy.calls[0]["c_preset"] == "linear"
 
 
+@pytest.mark.grace
 def test_grace_rejects_unknown_c_preset_before_running_skeleton(monkeypatch):
     df = _df()
     spy = _Spy(d=df.shape[1], max_lag=2)
@@ -97,6 +100,7 @@ def test_grace_rejects_unknown_c_preset_before_running_skeleton(monkeypatch):
     assert spy.calls == [], "preset must be validated before the expensive skeleton"
 
 
+@pytest.mark.grace
 def test_grace_multicolumn_preset_widens_the_model(monkeypatch):
     """A 2-column preset must add 2 model variables, not 1."""
     df = _df()
@@ -124,6 +128,7 @@ def test_grace_multicolumn_preset_widens_the_model(monkeypatch):
     assert seen["cols"][d:] == ["C_lin", "C_sin"]
 
 
+@pytest.mark.grace
 def test_grace_result_shape_unaffected_by_multicolumn_preset():
     """End-to-end: C columns are stripped, whatever the preset's width."""
     df = _df(T=60, d=3)
@@ -144,6 +149,7 @@ def test_grace_result_shape_unaffected_by_multicolumn_preset():
     assert shapes["linear+sin"] == (3, 3, 3)
 
 
+@pytest.mark.grace
 def test_grace_include_c_defaults_true_for_backward_compatibility(monkeypatch):
     df = _df()
     spy = _Spy(d=df.shape[1], max_lag=2, n_c_cols=1)
@@ -158,6 +164,7 @@ def test_grace_include_c_defaults_true_for_backward_compatibility(monkeypatch):
     assert spy.calls[0]["include_C"] is True
 
 
+@pytest.mark.grace
 def test_grace_include_c_false_reaches_the_skeleton(monkeypatch):
     df = _df()
     spy = _Spy(d=df.shape[1], max_lag=2)
@@ -172,6 +179,7 @@ def test_grace_include_c_false_reaches_the_skeleton(monkeypatch):
     assert spy.calls[0]["include_C"] is False
 
 
+@pytest.mark.grace
 def test_grace_rejects_model_c_without_skeleton_c():
     with pytest.raises(ValueError, match="requires include_C=True"):
         gd.run_cdnots_gated(
@@ -179,6 +187,7 @@ def test_grace_rejects_model_c_without_skeleton_c():
         )
 
 
+@pytest.mark.grace
 def test_grace_ss_forwards_include_c_to_ci_skeleton(monkeypatch):
     calls = []
 
@@ -203,6 +212,7 @@ def test_grace_ss_forwards_include_c_to_ci_skeleton(monkeypatch):
     assert calls[0]["c_preset"] == "linear+sin"
 
 
+@pytest.mark.grace
 def test_cli_no_c_reaches_grace(monkeypatch):
     """`--no-c` used to be silently ignored by GRACE."""
     calls = []
@@ -360,7 +370,7 @@ def test_discover_df_named_ci_test_reaches_refinement_candidate(monkeypatch, alg
     discover_df(_df(), algorithm=algorithm, ci_test="parcorr", max_lag=2)
     factory = spy.calls[0]["ci_test_class"]
     test = factory(_df().values, cache_dir=None, data_hash=None)
-    assert type(test).__name__ == "PartialCorr"
+    assert type(test).__name__ == "ParCorr"
 
 
 def test_discover_df_named_ci_test_turns_on_grace_ss_ci_skeleton(monkeypatch):

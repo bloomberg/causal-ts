@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from causalts.ci_tests.parcorr import PartialCorr
+from causalts.ci_tests.parcorr import ParCorr
 from causalts.grace.gated_discovery import run_ci_skeleton
 
 
@@ -21,8 +21,8 @@ def _frame(seed):
     return pd.DataFrame({"X0": x0, "X1": x1, "X2": rng.standard_normal(120)})
 
 
-class _Recording(PartialCorr):
-    """PartialCorr that remembers the cache file of each instance."""
+class _Recording(ParCorr):
+    """ParCorr that remembers the cache file of each instance."""
 
     cache_files = []
 
@@ -37,7 +37,7 @@ def recording():
     return _Recording
 
 
-def _skeleton(df, cache_dir, ci_test_class=PartialCorr, **kwargs):
+def _skeleton(df, cache_dir, ci_test_class=ParCorr, **kwargs):
     return run_ci_skeleton(
         df,
         max_lag=1,

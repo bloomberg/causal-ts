@@ -39,7 +39,7 @@ counterfactual analysis through DoWhy.
 
 | Test | Type | Speed |
 |------|------|-------|
-| `parcorr-gpu` | Linear | instant |
+| `parcorr` | Linear | instant |
 | `gcmi` | Monotone nonlinear | instant |
 | `raft` / `rift` | Random-feature F-test (conditional mean) | fast |
 | `rcot` | Nonlinear (RFF, full CI) | fast |
@@ -49,8 +49,8 @@ counterfactual analysis through DoWhy.
 | `dfcit` | Distribution-free | moderate |
 | `gcm` | Residual score (regression) | fast |
 | `wgcm` / `pcm` | Residual score (regression) | moderate |
-| `cmiknn-gpu` | Nonparametric (k-NN) | slow |
-| `cmiknn-mixed-gpu` | Mixed discrete-continuous (k-NN) | slow |
+| `cmiknn` | Nonparametric (k-NN) | slow |
+| `cmiknn-mixed` | Mixed discrete-continuous (k-NN) | slow |
 
 
 ## Getting Started
@@ -69,6 +69,14 @@ uv venv  # create a virtual env
 uv pip install causalts
 ```
 
+With extras (PyTorch for the CI tests on GPU; GRACE's neural gates; DoWhy for
+SCMs, counterfactuals and effect estimation; tigramite for PCMCI/PCMCI+/LPCMCI):
+
+```bash
+pip install "causalts[torch]"  # or "causalts[grace]" for GRACE (adds PyTorch Lightning)
+pip install "causalts[dowhy,tigramite]"
+```
+
 For development, clone the repository:
 
 ```bash
@@ -78,17 +86,18 @@ cd causal-ts
 
 ```bash
 # Option 1: pip
-pip install -e ".[dev,dowhy,tigramite]"
+pip install -e ".[dev,grace,dowhy,tigramite]"
 
 # Option 2 (recommended): uv
 uv venv  # create a virtual env
-uv pip install -e ".[dev,dowhy,tigramite]"
+uv pip install -e ".[dev,grace,dowhy,tigramite]"
 ```
 
-PyTorch is installed automatically. CUDA and Apple MPS are auto-detected at
+PyTorch is optional: without it everything runs except GRACE's neural gates, with
+the CI tests on NumPy (CPU). With it, CUDA and Apple MPS are auto-detected at
 runtime; CPU is the fallback. The `dowhy` extra needs Python 3.13 or older
 until DoWhy supports 3.14; on newer Python leave it out (e.g.
-`.[dev,tigramite]`).
+`.[dev,grace,tigramite]`).
 
 To let a coding agent drive causal-ts, run `causal-ts install-skill` — see the
 [CLI reference](https://causal-ts.readthedocs.io/en/latest/cli.html#install-skill).
@@ -103,7 +112,7 @@ causal-ts discover data.csv -a cdnots --ci-test raft --max-lag 3 # learn the cau
 ```
 
 Use the CI test and settings that `inspect` recommends; `raft` is a fast
-nonlinear choice, while the default `parcorr-gpu` assumes linear relations.
+nonlinear choice, while the default `parcorr` assumes linear relations.
 
 ### Reproducible example with known ground truth
 

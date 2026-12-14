@@ -53,9 +53,7 @@ lives only in an interaction of ``X`` with ``Z`` that has no main effect, or onl
 in the conditional variance; use ``kci``/``rcot`` there.
 """
 
-import hashlib
 import warnings
-from collections import OrderedDict
 from itertools import combinations
 
 import numpy as np
@@ -64,6 +62,7 @@ from scipy.interpolate import BSpline
 from scipy.linalg import qr
 from scipy.linalg import svd as _scipy_svd
 
+from ._lru import _LRU, _budget_mb, _content_key
 from .cit_test import CIT_Base, stable_seed
 
 __all__ = ["RAFTCI", "RIFTCI"]
@@ -189,38 +188,17 @@ def _left_singular(J, rtol=1e-6):
     return Q @ Ur[:, keep], s[keep]
 
 
-def _content_key(A):
-    """Hashable key for an array's shape, dtype and bytes."""
-    A = np.ascontiguousarray(A)
-    return A.shape, A.dtype.str, hashlib.sha1(A.tobytes()).hexdigest()
-
-
-class _LRU:
-    """Least-recently-used cache bounded by entry count and total bytes. The latest
-    entry is always kept, even when it alone exceeds the byte bound (a discovery
-    run reuses one large item, e.g. the multipliers of its single sample size)."""
-
-    def __init__(self, max_items, max_bytes):
-        self.max_items, self.max_bytes = max_items, max_bytes
-        self._d = OrderedDict()
-        self._bytes = 0
-
-    def get(self, key):
-        """``(True, value)`` on a hit (refreshing its recency), else ``(False, None)``."""
-        if key not in self._d:
-            return False, None
-        self._d.move_to_end(key)
-        return True, self._d[key][0]
-
-    def put(self, key, value, nbytes):
-        if key in self._d:
-            return
-        while self._d and (
-            len(self._d) >= self.max_items or self._bytes + nbytes > self.max_bytes
-        ):
-            self._bytes -= self._d.popitem(last=False)[1][1]
-        self._d[key] = (value, nbytes)
-        self._bytes += nbytes
+#: Each cache's share of ``cache_mb``. The response and conditioning-set caches
+#: are the ones that fill, so they get most of it: a response entry holds an
+#: (n, n_boot) matrix (2.4 MB at n = 1500), and a discovery run revisits ~2 per test.
+_CACHE_SHARES = (
+    ("_xi_cache", 1 / 16),
+    ("_feat_cache", 1 / 16),
+    ("_spl_cache", 1 / 32),
+    ("_z_cache", 1 / 4),
+    ("_resp_cache", 1 / 2),
+    ("_basis_cache", 1 / 32),
+)
 
 
 class RAFTCI(CIT_Base):
@@ -328,10 +306,17 @@ class RAFTCI(CIT_Base):
         per variable, which recovers power at small T. ``True``: always; an int: at
         most that many usable rows. ``None`` (default): 512 with the bootstrap
         null, else off.
-    cache_mb : float
+    cache_mb : float or "auto"
         Memory budget, in MB, for this instance's caches (features, conditioning-set
         fits, response fits, bootstrap multipliers). Results do not depend on it;
-        a smaller budget only recomputes more.
+        a smaller budget only recomputes more. It bounds the cached arrays'
+        payload, not process memory, and is a soft target: each cache keeps its
+        latest entry even when that alone exceeds its share (e.g. the bootstrap
+        multipliers of a large T). ``"auto"`` scales it with the number of data
+        rows T, ``min(1024, 256 * T / 500)`` MB (256 MB until data is set), since
+        the entries grow with T: a 10-variable CDNOTS run at T = 1500 can use about
+        0.6 to 0.8 GB, so "auto" spends up to 1 GB per instance (and per parallel
+        worker) to recompute less.
 
     Notes
     -----
@@ -477,12 +462,8 @@ class RAFTCI(CIT_Base):
             raise ValueError(f"hc2 must be True or False, got {hc2!r}")
         if hc2 and variance != "dwb":
             raise ValueError("hc2=True requires variance='dwb'")
-        if isinstance(cache_mb, bool) or not (
-            isinstance(cache_mb, (int, float, np.integer, np.floating))
-            and np.isfinite(cache_mb)
-            and cache_mb > 0
-        ):
-            raise ValueError(f"cache_mb must be a positive number, got {cache_mb!r}")
+        if not (isinstance(cache_mb, str) and cache_mb == "auto"):
+            cache_mb = _budget_mb(cache_mb, 'cache_mb (or "auto")', True)
         # linear_channel: False / True / an int row cutoff; checked by type, so 1.0
         # cannot pass
         if isinstance(linear_channel, (bool, np.bool_)):
@@ -497,19 +478,20 @@ class RAFTCI(CIT_Base):
         kwargs.setdefault("method", "raft" if adjust == "additive" else "rift")
         super().__init__(data=data, **kwargs)
         self.adjust = adjust
-        # One memory budget (cache_mb, per instance) split over the caches; the
-        # conditioning-set and response caches are the ones that fill. Results do
-        # not depend on it, only the time spent recomputing evicted entries.
-        mb = float(cache_mb) * 2**20
-        self._xi_cache = _LRU(max_items=16, max_bytes=mb / 8)
-        self._feat_cache = _LRU(max_items=4096, max_bytes=mb / 8)
+        # One memory budget (cache_mb, per instance) split over the caches by
+        # _CACHE_SHARES. Results do not depend on it, only the time spent
+        # recomputing evicted entries.
+        self.cache_mb = cache_mb
+        self._xi_cache = _LRU(max_items=16, max_bytes=0)
+        self._feat_cache = _LRU(max_items=4096, max_bytes=0)
         # Content-keyed, so they stay valid when an adapter swaps the data array.
-        self._spl_cache = _LRU(max_items=1024, max_bytes=mb / 16)
-        self._z_cache = _LRU(max_items=1024, max_bytes=mb / 4)
+        self._spl_cache = _LRU(max_items=1024, max_bytes=0)
+        self._z_cache = _LRU(max_items=1024, max_bytes=0)
         # Per (response, Z) fit and bootstrap residuals, shared by every test with
         # that response and conditioning set; per (tested variable, Z) basis.
-        self._resp_cache = _LRU(max_items=4096, max_bytes=mb / 4)
-        self._basis_cache = _LRU(max_items=4096, max_bytes=mb / 16)
+        self._resp_cache = _LRU(max_items=4096, max_bytes=0)
+        self._basis_cache = _LRU(max_items=4096, max_bytes=0)
+        self._size_caches()
         self.n_boot = int(n_boot)
         self.n_rff = int(n_rff)
         self.bandwidth = float(bandwidth)
@@ -559,6 +541,29 @@ class RAFTCI(CIT_Base):
         self._has_nan = bool(np.isnan(d).any()) if d is not None else False
         if d is not None:
             self.sample_size, self.num_features = d.shape
+        if hasattr(self, "_basis_cache"):  # "auto" follows the number of rows
+            self._size_caches()
+
+    def _cache_budget_mb(self):
+        """The budget in MB: cache_mb, or for "auto" min(1024, 256 T / 500)
+        with T the data rows (256 until data is set)."""
+        if self.cache_mb != "auto":
+            return self.cache_mb
+        if self._data is None:
+            return 256.0
+        return min(1024.0, 256.0 * self._data.shape[0] / 500)
+
+    def _size_caches(self):
+        """Split the budget over the caches (shares in _CACHE_SHARES). When it
+        changes ("auto" with new data), each cache is resized at once, a smaller
+        bound evicting down to it; an unchanged budget leaves the caches as they
+        are, so reassigning same-sized data (adapters do, per test) costs nothing."""
+        mb = self._cache_budget_mb() * 2**20
+        if mb == getattr(self, "_cache_bytes", None):
+            return
+        self._cache_bytes = mb
+        for name, share in _CACHE_SHARES:
+            getattr(self, name).resize(mb * share)
 
     data = property(get_data, _assign_data)
 

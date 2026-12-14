@@ -29,7 +29,7 @@ from causalts.cdnots.phase3_utils import (
     run_cdnots,
     run_cdnots_plus,
 )
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 from causalts.utils.helpers import evaluate_graph
 
 ENGINES = [("run_cdnots", run_cdnots, "bidirected"), ("plus", run_cdnots_plus, "drop")]
@@ -54,7 +54,7 @@ def _data(T=300, d=7, seed=0):
 
 
 def _run(fn, df, **kw):
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     kw = {"include_C": False, **kw}
     return fn(
         df,
@@ -401,7 +401,7 @@ def test_cedar_and_grace_get_working_marks():
 
     cres = run_cedar(
         df,
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         max_lag=1,
         include_lag0=True,
         verbose=False,
