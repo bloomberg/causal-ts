@@ -14,6 +14,16 @@
    :show-inheritance:
 ```
 
+`generate_scp` is the benchmark generator: one call sets mechanism, topology,
+noise regime, latent confounding, interaction terms and interventional blocks,
+plus three coefficient axes -- `auto_range` (lag-1 self-loop coefficients),
+`no_self_frac` (variables with no self-loop) and `coupling_scale` (effect size
+of the cross edges). All are off by default and leave the output unchanged.
+
+```{eval-rst}
+.. autofunction:: causalts.synthetic_data.synthetic_datasets.generate_scp
+```
+
 ## Built-in Datasets
 
 ```{eval-rst}

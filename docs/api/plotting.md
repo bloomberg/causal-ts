@@ -1,11 +1,13 @@
 # Plotting API
 
-Causal-TS provides network, time-series, comparison, and diagnostic plots — all built on Matplotlib.
+Causal-TS provides network, time-series, comparison, and diagnostic plots — all built on Matplotlib, plus an interactive
+browser viewer (`plot_interactive`).
 
 ```python
 from causalts.plotting import (
     plot_graph,
     plot_time_series_graph,
+    plot_interactive,
     compare_graphs,
     plot_metrics_summary,
     plot_lag_metrics,
@@ -25,6 +27,14 @@ from causalts.plotting import (
     get_theme,
 )
 ```
+
+Worked examples, one notebook per kind of plot:
+
+- [Graph plotting](../examples/plotting): themes, `plot_graph`, `plot_time_series_graph`, highlighting, subgraphs
+- [Interactive graphs](../examples/plotting_interactive): `plot_interactive`
+- [Evaluation & diagnostics](../examples/plotting_evaluation): `compare_graphs`, `plot_metrics_summary`, `plot_lag_metrics`, `plot_pvalue_distribution`
+- [Lag & lead-lag plots](../examples/plotting_lags): `plot_lag_dependence`, `plot_lagfuncs`, Cedar's lag importance, `plot_lag_path`, `plot_lag_probability`, `plot_phase_links`
+- [Exploratory data plots](../examples/plotting_data): `corrplot`, `corr_table`, `pairs_panel`
 
 ## Themes
 
@@ -84,7 +94,8 @@ Graphviz-family layouts (`graphviz`, `neato`, `dot`, `fdp`, `sfdp`, `twopi`, and
 `pydot` backend. Both backends require a Graphviz executable (such as `neato`)
 to be installed and available on `PATH`; neither Python package is installed by
 `causalts`. If both backends are unavailable or fail, `causalts` falls back to
-a circular layout and emits a `UserWarning`.
+the `auto` layout, which needs no Graphviz (a circular layout above 500
+nodes, where `auto` gets slow), and emits a `UserWarning`.
 
 Lag labels are bold black text on a white halo, drawn above the edges
 (`link_label_style="outline"` gives the look up to 0.28.1). By default
@@ -107,6 +118,99 @@ Time-unrolled DAG — variables are columns, time is the horizontal axis, lagged
 
 ```{eval-rst}
 .. autofunction:: causalts.plotting._core.plot_time_series_graph
+```
+
+### `plot_interactive`
+
+Interactive viewer in the browser or notebook, for graphs too large to read
+in a static plot (above about 15 variables) and for per-edge details. It
+returns an `InteractiveGraph`, which renders inline in Jupyter (JupyterLab,
+classic Notebook, VS Code) as one scoped `<div>` (not an iframe, so the mouse
+wheel over it scrolls the notebook), and whose `.save(path)` writes one
+self-contained HTML file. `width="auto"` (the default) sizes the viewer to the
+graph's shape, capped at the notebook width; `width="100%"` fills it.
+
+```python
+from causalts.plotting import plot_interactive
+
+view = result.plot_interactive()                    # marks, names, C nodes, stats
+view = plot_interactive(graph, var_names=names, mode="time_series")
+view = result.plot_interactive(edge_stats={"persistence": boot["persistence"]})
+view.save("graph.html")
+```
+
+- `mode="summary"` draws one node per variable; the lags of one cause-effect
+  pair with the same mark merge into one edge labelled `1,3`, and its tooltip
+  lists each lag. Self-loops show autodependence. `mode="time_series"` draws
+  `X(t-k)` nodes, one column per time slice.
+- Marks: `-->` dark grey arrow; `o-o` one orange line with a hollow circle at
+  each end (never two arrows); `x-x` red dotted line with a bar at each end;
+  `<->` blue dashed line with two heads. Other PAG marks (`o->`, ...) are grey
+  with each end drawn from its character. C nodes are gold diamonds with an
+  on/off toggle (`include_c=False` leaves them out).
+- Tools: a plotly-style icon bar over the graph's top-right corner, shown on
+  hover (always on touch screens and while a panel is open):
+
+  | Group | Icon | Action |
+  |---|---|---|
+  | export | camera | download PNG |
+  | export | floppy disk | download HTML (pop-up: online / offline) |
+  | export | pin | export positions (JSON) |
+  | mode | magnifier | wheel zoom on/off (highlighted while on) |
+  | mode | four-arrow cross | drag mode "pan": dragging anywhere moves the view |
+  | mode | arrow on node | drag mode "move nodes" (default): a node drag moves it, a background drag pans |
+  | mode | dashed box | box-select nodes; they and the edges among them stand out, Esc clears (wheel zoom is off in this mode; + and - still zoom) |
+  | view | plus / minus | zoom in / out, centred on the view |
+  | view | fit frame | fit the whole graph in view |
+  | view | home | reset to the initial positions and zoom |
+  | panels | funnel | filters: search, lag checkboxes, statistic + threshold, C nodes |
+  | panels | gear | settings |
+
+- Interaction: hover tooltips (at most 12 lags; click an edge for a scrollable
+  list of all), drag, click a node to highlight its neighbourhood (click the
+  background to clear), and a threshold slider on a chosen statistic (it hides
+  p-values *above* the threshold, moving on a log scale, and other statistics
+  with `|value|` *below* it). Wheel zoom starts off, so scrolling a notebook
+  over the graph scrolls the notebook: click the graph or the magnifier to turn
+  it on (it is outlined), click again, click outside or press Esc to turn it
+  off.
+- p-value columns in `edge_stats`: pass `(array, "pvalue")`, or name the column
+  exactly `pval`, `pvalue`, `p-value`, `p_value` or `p value`, or a plural
+  such as `pvalues` (values in [0, 1]). They filter like the built-in p-values. A bare `p` or a suffixed
+  name (`"p max"`, `"p_corr"`) is read as a strength, with a warning.
+- Settings (the cog): tooltip fields, node and label size, label position
+  (`below`, `inside` the node, `hidden`), edge width and colour (by mark, one
+  colour, or by a statistic, diverging for signed ones), self-loops, theme and
+  layout. **Export settings** writes them as JSON; `settings=` takes that file
+  or a dict (unknown keys raise). `theme="light" | "dark" | "auto"` and
+  `self_loops=False` are also keyword arguments. Self-loops point into the
+  widest free angle around their node, as in `plot_graph`.
+- Layouts: `"auto"` is the static plot's edge-aware search up to 10 nodes and
+  a Kamada-Kawai layout per connected component above. A `{name: [x, y]}`
+  dict fixes the positions; with `layout_refine=True` the force layout starts
+  from them, places the nodes left out and keeps `pinned=[...]` nodes in place.
+  **Export positions** writes the current positions in that format (y up, unit
+  square); `load_positions(path)` reads them back for `layout=`, and
+  `load_positions(path, fmt="plot_graph", var_names=names)` gives the
+  `node_pos` of `plot_graph`.
+- Saving: `save(path)` writes a small page that loads Cytoscape.js from the
+  CDN; `save(path, offline=True)` embeds it (downloaded once, checked against
+  the SRI hash and cached in the user cache directory, or `$CAUSALTS_CACHE_DIR`).
+  The page's **Download HTML** button does the same, keeping the current
+  positions and settings.
+- `js_source`: Cytoscape.js loads from a pinned jsDelivr build checked with a
+  Subresource Integrity hash (`"cdn"`, the default, needs network when the page
+  is viewed). Pass a URL, or a local `cytoscape.min.js` to inline it into the
+  page for offline use.
+- Variable names are user data: the graph is embedded as JSON with `<`, `>`
+  and `&` escaped, and tooltips set text, never HTML.
+
+```{eval-rst}
+.. autofunction:: causalts.plotting.interactive.plot_interactive
+.. autoclass:: causalts.plotting.interactive.InteractiveGraph
+   :members: to_html, save
+.. autofunction:: causalts.plotting.interactive.load_positions
+.. autofunction:: causalts.plotting.interactive.fetch_cytoscape
 ```
 
 ### `plot_lagfuncs`

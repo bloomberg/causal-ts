@@ -18,6 +18,9 @@ import pandas as pd
 
 from ._device import cache_device_tag, resolve_pending_device
 
+#: Default ``min_samples`` of every CI test (fewer complete rows: untestable).
+DEFAULT_MIN_SAMPLES = 30
+
 
 def stable_seed(*parts):
     """Deterministic 32-bit seed from arbitrary values.
@@ -377,7 +380,7 @@ class CIT_Base(object):
             self.sample_size, self.num_features = (0, 0)
 
         self._has_nan = bool(np.isnan(data).any()) if data is not None else False
-        self._min_samples = kwargs.pop("min_samples", 30)
+        self._min_samples = kwargs.pop("min_samples", DEFAULT_MIN_SAMPLES)
         # Opt-in: one answer per test whatever the call order or orientation
         # (see _canonical_query / _test_seed). Off by default so p-values stay
         # those of earlier releases.

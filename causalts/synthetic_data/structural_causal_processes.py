@@ -17,6 +17,7 @@ from collections import defaultdict
 import numpy as np
 import scipy.sparse
 import scipy.sparse.linalg
+from scipy.special import logsumexp
 
 
 def _generate_noise(covar_matrix, time=1000, use_inverse=False):
@@ -786,6 +787,443 @@ def structural_causal_process(
     nonvalid = np.any(np.isnan(data)) or np.any(np.isinf(data))
 
     return data, nonvalid
+
+
+# ---------------------------------------------------------------------------
+# Noise / mechanism regimes for robustness evaluation.
+#
+# Each regime draws mean-zero noise with unit variance by default, so a
+# comparison across regimes isolates the *shape* of the noise rather than its
+# scale. The two exceptions are deliberate: ``heteroscedastic`` and
+# ``history_dependent`` modulate their own variance, which is the property
+# being tested. ``simulate_scp_with_noise`` uses this package's link format,
+# ``{j: [((i, -lag), coeff, func_name_or_callable), ...]}``.
+# ---------------------------------------------------------------------------
+
+NOISE_REGIMES = (
+    "gaussian",  # control
+    "laplace",  # non-Gaussian, heavy tails (FANTOM regime)
+    "student_t",  # non-Gaussian, very heavy tails (df=3)
+    "uniform",  # non-Gaussian, light/bounded tails
+    "exponential",  # non-Gaussian, skewed
+    "heteroscedastic",  # noise scale grows with the conditional mean (FANTOM)
+    "history_dependent",  # ARCH(1)-like: noise variance depends on the past (Rhino)
+    "pnl",  # Post-Nonlinear: x = g(f(pa)+noise), g monotone (FANTOM/PNL)
+)
+_REGIME_IDX = {r: i for i, r in enumerate(NOISE_REGIMES)}
+
+
+def _draw_noise(regime, det, prev, rng):
+    """One mean-0 noise sample for a given regime (unit-variance base except the
+    state/history-dependent regimes, whose variance is intentionally modulated)."""
+    if regime == "gaussian":
+        return rng.standard_normal()
+    if regime == "laplace":
+        return rng.laplace(0.0, 1.0 / np.sqrt(2.0))  # var 1
+    if regime == "student_t":
+        df = 3.0
+        return rng.standard_t(df) * np.sqrt((df - 2.0) / df)  # var 1, heavy tails
+    if regime == "uniform":
+        return rng.uniform(-np.sqrt(3.0), np.sqrt(3.0))  # var 1
+    if regime == "exponential":
+        return rng.exponential(1.0) - 1.0  # var 1, skewed
+    if regime == "heteroscedastic":
+        # FANTOM's location-scale SEM (Rahmani & Frossard, arXiv:2506.17065):
+        # x = f(pa) + g(pa)*eps, g>0. Here g(pa) = 0.3 + 0.7*|f(pa)|.
+        scale = 0.3 + 0.7 * min(abs(det), 5.0)
+        return rng.standard_normal() * scale
+    if regime == "history_dependent":
+        sigma = np.sqrt(0.3 + 0.5 * min(prev * prev, 25.0))  # ARCH(1), b<1 stationary
+        return rng.standard_normal() * sigma
+    if regime == "pnl":
+        return rng.standard_normal()  # g applied outside
+    raise ValueError(f"unknown noise regime: {regime!r}")
+
+
+def _g_pnl(u):
+    """Post-nonlinear distortion for the PNL model x=g(f(pa)+n) (Zhang & Hyvarinen,
+    UAI 2009). g'(u)=1+1.2*sech^2(1.5u) in (1,2.2] -> strictly monotone, invertible,
+    and visibly nonlinear across the range."""
+    return u + 0.8 * np.tanh(1.5 * u)
+
+
+def contemporaneous_order(links, N):
+    """Topological order over the lag-0 subgraph, or raise if it is cyclic.
+
+    Contemporaneous parents have to be evaluated before their children within a
+    single timestep. Returning an order (rather than skipping lag-0 links, as
+    this module used to) is what makes ``contemp_fraction`` mean anything: a
+    skipped link stays in the ground truth while contributing nothing to the
+    data, so every method is scored against an edge that cannot be found.
+    """
+    parents = {j: set() for j in range(N)}
+    for j in range(N):
+        for it, coeff, _f in links.get(j, []):
+            i, lagneg = it
+            if int(lagneg) == 0 and int(i) != j and float(coeff) != 0.0:
+                parents[j].add(int(i))
+
+    order, seen = [], set()
+    while len(order) < N:
+        ready = [j for j in range(N) if j not in seen and parents[j] <= seen]
+        if not ready:
+            raise ValueError(
+                "contemporaneous links contain a cycle; a lag-0 subgraph must "
+                "be a DAG to be simulable"
+            )
+        for j in sorted(ready):
+            order.append(j)
+            seen.add(j)
+    return order
+
+
+def simulate_scp_with_noise(
+    links, N, max_lag, T, regime, rng, func_map, noise_sd=1.0, burn_in=300
+):
+    """Step-wise SCP simulation with a configurable noise regime, reproducing
+    ``x_j(t) = sum_pa coeff*func(x_pa(t-lag)) + noise`` (or PNL: g(...+noise)).
+
+    Uses this package's link format ``{j: [((i, -lag), coeff, func), ...]}`` where
+    ``func`` is a name into ``func_map`` or a callable.
+
+    Contemporaneous (lag-0) parents ARE evaluated, in topological order within
+    each timestep. Skipping them puts lag-0 edges in the ground truth and not in
+    the sample -- an edge no method can find, scored against every method. A
+    cyclic lag-0 subgraph raises.
+    """
+    resolved = {}
+    for j in range(N):
+        rp = []
+        for it, coeff, f in links.get(j, []):
+            i, lagneg = it
+            lag = -int(lagneg)
+            fn = f if callable(f) else func_map[str(f)]
+            rp.append((int(i), lag, float(coeff), fn))
+        resolved[j] = rp
+
+    order = contemporaneous_order(links, N)
+
+    Tb = T + burn_in
+    X = np.zeros((Tb, N))
+    X[: max(max_lag, 1)] = rng.standard_normal((max(max_lag, 1), N))
+    for t in range(max(max_lag, 1), Tb):
+        for j in order:
+            det = 0.0
+            for i, lag, coeff, fn in resolved[j]:
+                det += coeff * fn(X[t - lag, i])
+            n = _draw_noise(regime, det, X[t - 1, j], rng)
+            u = det + noise_sd * n
+            X[t, j] = _g_pnl(u) if regime == "pnl" else u
+    return X[burn_in:]
+
+
+def _validate_offsets(log_offset, N):
+    """One finite log-scale offset per variable, or raise."""
+    supplied = {int(j): float(v) for j, v in dict(log_offset).items()}
+    if set(supplied) != set(range(N)) or not all(
+        np.isfinite(v) for v in supplied.values()
+    ):
+        raise ValueError(
+            "log_offset must hold one finite value for each of the "
+            f"{N} variables; got {len(supplied)} entries"
+        )
+    return supplied
+
+
+def simulate_scp_with_scale_edges(
+    links,
+    scale_links,
+    N,
+    max_lag,
+    T,
+    regime,
+    rng,
+    func_map,
+    noise_sd=1.0,
+    burn_in=300,
+    interaction_links=None,
+    calibration_T=6000,
+    calibration_iters=24,
+    calibration_tol=1e-4,
+    calibration_check_tol=0.15,
+    return_offsets=False,
+    log_offset=None,
+):
+    """Simulate an SCP in which some parents act on the noise *scale* only.
+
+    Same recursion as :func:`simulate_scp_with_noise`, with one addition: each
+    effect ``j`` may have a set of *scale parents* in ``scale_links``, which
+    enter the conditional variance and not the conditional mean::
+
+        x_j(t) = f(mean parents) + sigma_j(t) * eps,
+        log sigma_j(t) = o_j + sum_s coeff_s * tanh(x_s(t - lag_s))
+
+    where ``o_j`` is not analytic: it is solved for numerically so that
+    ``E[sigma_j^2] = 1`` (see the calibration block below).
+
+    This exists because the plain ``heteroscedastic`` regime sets
+    ``g = 0.3 + 0.7*|f(pa)|`` -- the scale is a deterministic function of the
+    mean, so every edge carrying variance signal also carries mean signal and a
+    mean-based test loses nothing. A scale parent has **no** mean effect, so the
+    edge is visible only to a test sensitive to conditional variance. Such edges
+    belong in the ground truth: they are real causal edges.
+
+    **Additive in the log scale, on purpose.** The first version of this used
+    ``g = 0.3 + 0.7*min(|sum_s coeff_s * x_s|, 5)``, and every pathology it
+    produced traces to that one line:
+
+    * the aggregate was CLIPPED, so once ``|sum|`` left ``[-5, 5]`` the scale
+      was pinned at 3.8 and every scale edge into that target was exactly dead
+      -- present in the ground truth, absent from the conditional distribution.
+      Measured on an accepted seed: ``std(g) = 0`` with 100% cap occupancy.
+    * scale parents entered ONE absolute value, so they could cancel each other
+      and adding a parent could weaken or silence the ones already there. Edge
+      sets nested under ``scale_frac``; realised signal did not.
+    * ``|.|`` is even, so a parent's effect on the scale reversed sign at 0.
+
+    Each parent now contributes its own bounded additive term, so no parent can
+    silence another, nothing saturates, and raising ``scale_frac`` genuinely
+    adds signal rather than rearranging it. ``tanh`` keeps ``log sigma``
+    bounded by ``sum_s |coeff_s|``, which bounds ``sigma`` itself -- necessary
+    because an unbounded log scale is an explosive multiplicative recursion.
+    The per-target offset ``o_j`` holds ``E[sigma^2]`` at 1 so a target's
+    variance does not grow with its number of scale parents; without it,
+    scale-parent COUNT would itself be a signal.
+
+    A target with no scale parents is HOMOSCEDASTIC here, rather than falling
+    back to the mean-coupled regime. The fallback meant that raising
+    ``scale_frac`` switched each newly touched target's noise model instead of
+    only adding an edge to it, so the sweep confounded "more variance-only
+    edges" with "a different noise process".
+
+    ``scale_links`` uses the same shape as ``links``,
+    ``{j: [((i, -lag), coeff, ignored), ...]}``; the function slot is unused
+    because scale parents enter linearly in magnitude.
+
+    ``interaction_links`` optionally adds cross-parent product terms,
+    ``{j: [(((a, -la), (b, -lb)), coeff), ...]}``, contributing
+    ``coeff * tanh(x_a(t-la)) * tanh(x_b(t-lb))`` to the mean; the factors are
+    squashed because a raw product diverges. A record may carry a third
+    element, a callable ``g(u, v)``, which replaces the product (the
+    interaction add-on of :func:`generate_scp`). Every other mechanism family
+    here is additive in the parents -- ``f`` is applied to one parent at a time
+    and summed -- so no amount of choosing ``f`` produces effect modification,
+    where the influence of one driver depends on the level of another. The
+    interacting parents are already parents, so the ground-truth edge set does
+    not change: this varies the functional form, not the graph.
+    """
+    resolved = {}
+    for j in range(N):
+        rp = []
+        for it, coeff, f in links.get(j, []):
+            i, lagneg = it
+            fn = f if callable(f) else func_map[str(f)]
+            rp.append((int(i), -int(lagneg), float(coeff), fn))
+        resolved[j] = rp
+
+    resolved_inter = {}
+    for j in range(N):
+        rp = []
+        for rec in (interaction_links or {}).get(j, []):
+            (ita, itb), coeff = rec[0], rec[1]
+            g = rec[2] if len(rec) > 2 else None
+            if g is not None and not callable(g):
+                raise TypeError(f"interaction term form must be callable, got {g!r}")
+            rp.append(
+                (
+                    int(ita[0]),
+                    -int(ita[1]),
+                    int(itb[0]),
+                    -int(itb[1]),
+                    float(coeff),
+                    g,
+                )
+            )
+        resolved_inter[j] = rp
+
+    resolved_scale = {}
+    for j in range(N):
+        rp = []
+        for it, coeff, _f in scale_links.get(j, []):
+            i, lagneg = it
+            rp.append((int(i), -int(lagneg), float(coeff)))
+        resolved_scale[j] = rp
+
+    # No energy/filler machinery, and no variance/autocorrelation/count
+    # matching: all of it serves to hide a VARYING scale in-degree, which
+    # _draw_scale_edges removes by construction. It also does not work. The
+    # number of scale parents is otherwise readable off one univariate
+    # statistic -- log sigma is a sum of k terms, so the residual is a scale
+    # mixture whose excess kurtosis grows with k (d=8, T=1000, 60 seeds, 480
+    # targets: -0.02 / 1.88 / 4.81 / 8.11 for k = 0 / 1 / 2 / 3, AUC 0.999 from
+    # kurtosis alone, surviving OLS residuals and standardisation). Matching
+    # each moment in turn still leaves AUC 0.78 from E[|r/sd(r)|], a latent
+    # tanh(AR(1)) driver not sharing the law of a transformed real parent.
+    any_scale = any(resolved_scale[j] for j in range(N))
+
+    def _simulate(sim_rng, log_offset, n_steps=None):
+        steps = Tb if n_steps is None else n_steps
+        X = np.zeros((steps, N))
+        X[: max(max_lag, 1)] = sim_rng.standard_normal((max(max_lag, 1), N))
+        for t in range(max(max_lag, 1), steps):
+            for j in order:
+                det = 0.0
+                for i, lag, coeff, fn in resolved[j]:
+                    det += coeff * fn(X[t - lag, i])
+                for a, la, b, lb, coeff, g in resolved_inter[j]:
+                    if g is not None:
+                        # A bounded form from the interaction add-on.
+                        det += coeff * float(g(X[t - la, a], X[t - lb, b]))
+                        continue
+                    # Squash each factor before multiplying. A raw product of
+                    # two unbounded parents grows quadratically and diverges --
+                    # the blow-up is multiplicative, so coefficient damping
+                    # cannot rescue it. tanh bounds the term by |coeff| while
+                    # keeping the cross derivative non-zero, which is the whole
+                    # point: the effect of one parent depends on the other's
+                    # level.
+                    det += coeff * np.tanh(X[t - la, a]) * np.tanh(X[t - lb, b])
+                if resolved_scale[j]:
+                    # Additive in the log scale, one bounded term per parent,
+                    # so parents cannot cancel and nothing saturates.
+                    log_sigma = log_offset[j]
+                    for i, lag, coeff in resolved_scale[j]:
+                        log_sigma += coeff * np.tanh(X[t - lag, i])
+                    n = np.exp(log_sigma) * sim_rng.standard_normal()
+                else:
+                    n = _draw_noise(regime, det, X[t - 1, j], sim_rng)
+                u = det + noise_sd * n
+                X[t, j] = _g_pnl(u) if regime == "pnl" else u
+        return X
+
+    order = contemporaneous_order(links, N)
+    Tb = T + burn_in
+    zero = {j: 0.0 for j in range(N)}
+    if not any_scale:
+        # Validated here too, so an invalid log_offset on an interaction-only
+        # call is rejected rather than ignored.
+        if log_offset is not None:
+            _validate_offsets(log_offset, N)
+        out = _simulate(rng, zero)[burn_in:]
+        return (out, dict(zero)) if return_offsets else out
+
+    def _log_m2(C, log_offset, n_steps):
+        """log E[sigma_j^2] per target, read off the KNOWN log scale.
+
+        Not from squared realised shocks: sigma is a deterministic function of
+        the trajectory, so squaring the observed innovation only adds the
+        eps^2 Monte Carlo noise back into a quantity we can evaluate exactly.
+        Reduced with logsumexp because exp(2 * log_sigma) overflows well
+        before log_sigma does.
+        """
+        out = {}
+        for j in range(N):
+            if not resolved_scale[j]:
+                out[j] = 0.0
+                continue
+            # Drop the whole burn-in, not just max_lag. The transient is where
+            # the scale recursion is furthest from stationarity, and at the
+            # defaults it was ~300 of 2300 calibration points.
+            ls = np.full(n_steps - burn_in, log_offset[j])
+            for i, lag, coeff in resolved_scale[j]:
+                ls = ls + coeff * np.tanh(C[burn_in - lag : n_steps - lag, i])
+            out[j] = float(logsumexp(2.0 * ls) - np.log(ls.size))
+        return out
+
+    # Calibration solves a FIXED POINT, not a one-shot correction. The offsets
+    # that hold E[sigma_j^2] at 1 satisfy
+    #
+    #     o_j = -0.5 * log E_{pi(o)}[exp(2 S_j)],
+    #
+    # where the expectation is over the stationary law UNDER THOSE OFFSETS. The
+    # previous version evaluated it under the zero-offset law and took a single
+    # step. In a recursive SCP that is not a small error: changing a target's
+    # noise scale changes its trajectory, which changes the scale parents of
+    # every downstream and feedback-connected target. Measured on the one-pass
+    # version (d=8, max_lag=3, T=5000, oracle residuals), mean innovation second
+    # moment by scale in-degree 1/2/3/5 was 0.958 / 0.806 / 0.628 / 0.149
+    # against a target of 1. Since the innovation scale IS the signal-to-noise
+    # ratio, a sweep over scale_frac was mostly a sweep over SNR.
+    #
+    # Iterating the same update to convergence fixes it because each pass
+    # re-measures under the current offsets.
+    Tc = calibration_T + burn_in
+    # Dedicated streams, spawned rather than read out of the bit generator's
+    # state dict -- the old `rng.bit_generator.state["state"]["state"]` layout
+    # is PCG64-specific and raises KeyError under Philox or MT19937.
+    pilot_rng, check_rng = rng.spawn(2)
+    pilot_state = pilot_rng.bit_generator.state
+
+    # Supplied offsets skip calibration entirely. Without this the offsets
+    # stored on a bundle are archival only: replaying a bundle re-runs the
+    # numerical search, so any change to calibration_T or to the search itself
+    # silently returns different data under the same seed (measured at
+    # calibration_T 6000 -> 1000: max trajectory difference 0.502, max offset
+    # difference 0.0636). With it, a stored bundle is exactly replayable.
+    if log_offset is not None:
+        supplied = _validate_offsets(log_offset, N)
+        out = _simulate(rng, supplied)[burn_in:]
+        return (out, supplied) if return_offsets else out
+
+    log_offset = dict(zero)
+    for _ in range(calibration_iters):
+        # Same pilot stream every pass, so successive iterates differ only by
+        # the offsets and the sequence cannot wander on shock noise.
+        pilot_rng.bit_generator.state = pilot_state
+        C = _simulate(pilot_rng, log_offset, n_steps=Tc)
+        # BREAK rather than continue: a non-finite pilot otherwise reaches
+        # production with whatever offsets it holds, returning an uncalibrated
+        # sample (coefficients of 1000 give inf trajectories and offsets of
+        # exactly 0.0). The raise is deferred to the independent check below so
+        # there is a single rejection path.
+        if not np.all(np.isfinite(C)):
+            break
+        lm2 = _log_m2(C, log_offset, Tc)
+        step = {j: -0.5 * lm2[j] for j in range(N)}
+        if not all(np.isfinite(s) for s in step.values()):
+            break
+        log_offset = {j: log_offset[j] + step[j] for j in range(N)}
+        if max(abs(s) for s in step.values()) < calibration_tol:
+            break
+
+    # Confirm on an INDEPENDENT stream. The offsets were fitted on the pilot
+    # trajectory, so re-reading them there is circular; a target that is off by
+    # more than the tolerance on fresh shocks has not converged, it has fitted.
+    #
+    # calibration_check_tol is a DIVERGENCE GUARD, not a bias bound. At the true
+    # offsets, log E[sigma^2] on a finite pilot still carries Monte Carlo error,
+    # and the scale process is strongly autocorrelated, so the effective sample
+    # is far below calibration_T: the residual sits near 0.04-0.06 at in-degree
+    # 1-3 and iterating cannot drive it to zero. The tolerance catches the
+    # regime where no fixed point is reached at all -- at in-degree 5 the
+    # multiplicative recursion is near-explosive, the residual runs to 2.1 and
+    # realised E[sigma^2] reaches 9.9. What makes the benchmark valid is that
+    # the error does not grow SYSTEMATICALLY with in-degree: mean m2 is ~1.02
+    # to 1.07 across the degrees that survive, against 0.958/0.806/0.628/0.149
+    # for degree 1/2/3/5 under a single calibration pass.
+    Cv = _simulate(check_rng, log_offset, n_steps=Tc)
+    if not np.all(np.isfinite(Cv)):
+        from .synthetic_datasets import ScaleCalibrationSCPError
+
+        raise ScaleCalibrationSCPError(
+            "scale calibration produced a non-finite validation trajectory; "
+            "the scale coefficients give an explosive multiplicative recursion"
+        )
+    else:
+        lm2v = _log_m2(Cv, log_offset, Tc)
+        worst = max(abs(v) for v in lm2v.values())
+        if not np.isfinite(worst) or worst > calibration_check_tol:
+            # Deferred: synthetic_datasets imports this module at load time.
+            from .synthetic_datasets import ScaleCalibrationSCPError
+
+            raise ScaleCalibrationSCPError(
+                "scale calibration did not converge: worst |log E[sigma^2]| = "
+                f"{worst:.4f} on an independent pilot (tolerance "
+                f"{calibration_check_tol})"
+            )
+
+    out = _simulate(rng, log_offset)[burn_in:]
+    return (out, dict(log_offset)) if return_offsets else out
 
 
 def _get_minmax_lag(links):

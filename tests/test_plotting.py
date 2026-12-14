@@ -44,26 +44,112 @@ def test_graphviz_layout_uses_pydot_without_unsupported_args(monkeypatch):
     assert all(np.array_equal(positions[node], expected[node]) for node in graph)
 
 
-def test_graphviz_layout_warns_before_circular_fallback(monkeypatch):
+def test_graphviz_layout_warns_before_auto_fallback(monkeypatch):
     # Regression test for https://github.com/bloomberg/causal-ts/issues/53.
     import networkx as nx
     import networkx.drawing.nx_agraph as nx_agraph
     import networkx.drawing.nx_pydot as nx_pydot
 
+    from causalts.plotting import _layout_search
     from causalts.plotting._core import compute_node_positions
 
-    graph = nx.path_graph(3)
+    graph = nx.path_graph(5)
 
     def unavailable(*args, **kwargs):
         raise ImportError("Graphviz backend is unavailable")
 
     monkeypatch.setattr(nx_agraph, "graphviz_layout", unavailable)
     monkeypatch.setattr(nx_pydot, "graphviz_layout", unavailable)
+    monkeypatch.setattr(_layout_search, "_graphviz_available", lambda: False)
 
-    with pytest.warns(UserWarning, match="falling back to circular layout"):
+    with pytest.warns(
+        UserWarning, match="'neato' unavailable; falling back to the 'auto'"
+    ):
         positions = compute_node_positions(graph, layout="neato", normalize=False)
 
     assert set(positions) == set(graph)
+    expected = _layout_search.auto_layout(graph, seed=0)
+    for node in graph:
+        assert np.allclose(positions[node], expected[node])
+    # Not the old circular fallback.
+    circle = nx.circular_layout(graph)
+    assert not all(np.allclose(positions[v], circle[v]) for v in graph)
+
+
+def test_graphviz_fallback_stays_circular_on_large_graphs(monkeypatch):
+    # The 'auto' search is too slow for very large graphs; keep the circle.
+    import networkx as nx
+    import networkx.drawing.nx_agraph as nx_agraph
+    import networkx.drawing.nx_pydot as nx_pydot
+
+    from causalts.plotting import _core, _layout_search
+
+    def unavailable(*args, **kwargs):
+        raise ImportError("Graphviz backend is unavailable")
+
+    monkeypatch.setattr(nx_agraph, "graphviz_layout", unavailable)
+    monkeypatch.setattr(nx_pydot, "graphviz_layout", unavailable)
+    monkeypatch.setattr(_layout_search, "_graphviz_available", lambda: False)
+    monkeypatch.setattr(_core, "_AUTO_FALLBACK_MAX_NODES", 4)
+
+    graph = nx.path_graph(5)
+    with pytest.warns(UserWarning, match=r"circular layout \(more than 4 nodes\)"):
+        positions = _core.compute_node_positions(graph, layout="neato", normalize=False)
+    circle = nx.circular_layout(graph)
+    for node in graph:
+        assert np.allclose(positions[node], circle[node])
+
+
+@pytest.mark.parametrize("fn", ["plot_graph", "compare_graphs"])
+def test_graphviz_fallback_matches_explicit_auto(monkeypatch, fn):
+    # Without Graphviz the default 'neato' must place nodes exactly as an
+    # explicit 'auto' does, which scores the strokes as drawn.
+    import matplotlib.pyplot as plt
+    import networkx.drawing.nx_agraph as nx_agraph
+    import networkx.drawing.nx_pydot as nx_pydot
+
+    from causalts import plotting
+    from causalts.plotting import _layout_search
+
+    def unavailable(*args, **kwargs):
+        raise ImportError("Graphviz backend is unavailable")
+
+    monkeypatch.setattr(nx_agraph, "graphviz_layout", unavailable)
+    monkeypatch.setattr(nx_pydot, "graphviz_layout", unavailable)
+    monkeypatch.setattr(_layout_search, "_graphviz_available", lambda: False)
+
+    g = np.zeros((6, 6, 3), dtype=int)
+    for i, j, lag in [
+        (0, 1, 0),
+        (1, 2, 1),
+        (2, 3, 0),
+        (3, 4, 2),
+        (4, 5, 1),
+        (5, 0, 1),
+        (0, 3, 2),
+        (1, 4, 0),
+        (2, 5, 1),
+        (1, 2, 2),
+    ]:
+        g[i, j, lag] = 1
+    names = [f"X{i}" for i in range(6)]
+
+    def positions(layout):
+        if fn == "plot_graph":
+            out = plotting.plot_graph(
+                g, var_names=names, node_layout=layout, return_pos=True
+            )
+        else:
+            out = plotting.compare_graphs(
+                g, g, var_names=names, node_layout=layout, return_pos=True
+            )
+        plt.close(out[0])
+        return np.column_stack([out[2]["x"], out[2]["y"]])
+
+    with pytest.warns(UserWarning, match="falling back to the 'auto' layout"):
+        fallback = positions("neato")
+    explicit = positions("auto")
+    assert np.allclose(fallback, explicit)
 
 
 def _make_graph():

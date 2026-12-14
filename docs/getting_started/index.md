@@ -99,6 +99,7 @@ print(f"F1={metrics['F1']:.3f}, SHD={metrics['SHD']}")
 res.plot()
 compare_graphs(ground_truth, res.cg_tig[:d, :d, :],
                var_names=list(df.columns))
+res.plot_interactive()  # Jupyter: last in the cell; or .save("graph.html")
 ```
 :::
 

@@ -805,7 +805,7 @@ plt.show()
 # | [`ci_test_comparison.ipynb`](ci_test_comparison.ipynb) | Choosing the right CI test (linear vs nonlinear, GPU) |
 # | [`cedar_deep_dive.ipynb`](cedar_deep_dive.ipynb) | CEDAR internals and lag selection |
 # | [`cdnots_or_cdnots_plus.ipynb`](cdnots_or_cdnots_plus.ipynb) | CDNOTS vs CDNOTS+ |
-# | [`plotting.ipynb`](plotting.ipynb) | Full visualisation options |
+# | [`plotting.ipynb`](plotting.ipynb) | Graph plotting; the Visualization section of the examples gallery also covers evaluation, lag and data plots |
 #
 # ---
 #

@@ -24,7 +24,7 @@
 # | 3 | [CEDAR](#3-cedar) | Scalable discovery for autoregressive time series via minimum-lag selection |
 # | 4 | [GRACE and REAP](#4-grace-and-reap) | Refine a candidate graph: neural gates with L0 regularization (GRACE) or a regression-based grow-shrink (REAP) |
 # | 5 | [LUCID](#5-lucid) | Latent-confounder correction: regime-adaptive deconfounding of a discovered graph |
-# | 6 | [Plotting](#6-plotting) | Graph visualization, comparison, metrics, p-values |
+# | 6 | [Plotting](#6-plotting) | Graph visualization (static and interactive), comparison, metrics, p-values |
 # | 7 | [Synthetic Data](#7-synthetic-data) | Named datasets and random SCP graph generation for benchmarking |
 # | 8 | [Evaluation](#8-evaluation) | `evaluate_graph` metrics |
 # | 9 | [Effect Estimation (DoWhy)](#9-effect-estimation-dowhy) | Effect estimation, counterfactuals, root cause analysis (optional) |
@@ -841,6 +841,7 @@ print(f"Edges discovered: {int(graph_b.sum())}")
 # The returned `result` object has bound methods for quick plotting and effect estimation:
 #
 # - `result.plot(var_names=None, undirected=None, **kwargs)` — wraps `tp.plot_graph` with C node labels auto-appended
+# - `result.plot_interactive(**kwargs)` — the same graph in an interactive viewer (hover, drag, filter); see [`plot_interactive`](#plot_interactive)
 # - `result.plot_pvalues(graph_true, **kwargs)` — wraps `tp.plot_pvalue_distribution(result.pvalue_matrix, ...)`; needs `return_pvals=True`
 # - `result.to_binary(undirected=...)`, `result.to_marks()` — re-render the CPDAG kept on `result.graph`
 # - `result.deconfound()` — LUCID latent-confounder correction (section 5)
@@ -863,6 +864,10 @@ print(f"Edges discovered: {int(graph_b.sum())}")
 # One-liner plot from result object
 result_b.plot(var_names=names_b, node_layout="circular", node_size=0.2, show_colorbar=False, arrow_linewidth=3, link_label_fontsize=6);
 
+
+# %%
+# Interactive view of the same result: hover an edge for its p-value
+result_b.plot_interactive(title="CDNOTS on Dataset B")
 
 # %% [markdown]
 # ---
@@ -1482,6 +1487,17 @@ tp.plot_graph(
 axes[1].set_title("Discovered Graph (same positions)", fontsize=14)
 plt.tight_layout()
 plt.show()
+
+# %% [markdown]
+# <a id="plot_interactive"></a>
+# ## `plot_interactive`
+#
+# <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
+# causalts.plotting.<strong>plot_interactive</strong>(<em>graph_or_result, var_names=None, mode='summary', edge_stats=None, include_c=True, layout='auto', filename=None, js_source='cdn', height='600px', ...</em>)
+# </div>
+#
+# Interactive view of a graph or a result: hover tooltips with every per-edge statistic, drag and zoom, neighbourhood highlighting, search, lag and threshold filters, and PNG / HTML export. `mode='time_series'` shows the time-unrolled graph. `result.plot_interactive()` is the same call on a result (demo in [section 2](#convenience-methods-on-result)). It renders in Jupyter and on the documentation site; GitHub's notebook preview shows it blank. See the [interactive plotting notebook](plotting_interactive.ipynb) for the full set of options.
+#
 
 # %% [markdown]
 # <a id="plot_time_series_graph"></a>

@@ -22,7 +22,12 @@ from matplotlib.collections import PatchCollection
 from matplotlib.colors import Normalize, is_color_like, to_rgba
 from matplotlib.patches import Circle, Ellipse, FancyArrowPatch, Rectangle
 
-from ._core import _draw_link_label, _root_figure, compute_node_positions
+from ._core import (
+    _GRAPHVIZ_LAYOUTS,
+    _draw_link_label,
+    _root_figure,
+    compute_node_positions,
+)
 from ._highlight import Highlight, resolve_node
 from ._labels import (
     LabelRecord,
@@ -670,8 +675,8 @@ def compare_graphs(
     node_layout : str, optional
         Layout algorithm passed to ``compute_node_positions`` (``'neato'``,
         ``'circular'``, ``'spring'``, etc.). Default ``'neato'``; Graphviz
-        layouts fall back to ``'circular'`` with a warning when Graphviz is
-        unavailable. ``'auto'`` places nodes so the drawn edges cross less and
+        layouts fall back to ``'auto'`` (``'circular'`` above 500 nodes) with a
+        warning when Graphviz is unavailable. ``'auto'`` places nodes so the drawn edges cross less and
         keep clear of other nodes (well under a second for small graphs,
         about a second at 40 variables); it works without Graphviz.
     node_size : float, optional
@@ -979,14 +984,10 @@ def compare_graphs(
     # ------------------------------------------------------------------
     # Compute positions
     # ------------------------------------------------------------------
-    if node_pos is not None:
-        pos = {i: (node_pos["x"][i], node_pos["y"][i]) for i in range(N)}
-    elif isinstance(node_layout, str) and node_layout.lower().strip() == "auto":
-        from ._layout_search import auto_layout
-
-        # Score exactly the strokes drawn below, with the radii they get.
+    def _planned_arcs():
+        # The strokes drawn below, with the radii they get.
         planned = {}
-        arcs = [
+        return [
             (i, j, _next_radius(planned, i, j, curved_radius))
             for i, j in _stroke_plan(
                 edge_info,
@@ -995,7 +996,22 @@ def compare_graphs(
                 latent=list(latent_edges) + list(latent_adjacent),
             )
         ]
-        pos = auto_layout(G, seed=42, node_size=node_size, arcs=arcs)
+
+    lname = node_layout.lower().strip() if isinstance(node_layout, str) else None
+    if node_pos is not None:
+        pos = {i: (node_pos["x"][i], node_pos["y"][i]) for i in range(N)}
+    elif lname == "auto":
+        from ._layout_search import auto_layout
+
+        pos = auto_layout(G, seed=42, node_size=node_size, arcs=_planned_arcs())
+    elif lname in _GRAPHVIZ_LAYOUTS:
+        # Without Graphviz this falls back to 'auto'; score the same strokes.
+        pos = compute_node_positions(
+            G,
+            layout=node_layout,
+            seed=42,
+            layout_kwargs={"auto": {"node_size": node_size, "arcs": _planned_arcs()}},
+        )
     else:
         pos = compute_node_positions(G, layout=node_layout, seed=42)
 

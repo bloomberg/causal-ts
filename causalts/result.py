@@ -115,6 +115,26 @@ class CausalResult:
             **kwargs,
         )
 
+    def plot_interactive(self, **kwargs):
+        """Interactive view of the discovered graph (HTML / notebook widget).
+
+        Passes :meth:`to_marks`, the variable names, the C nodes, the lag list
+        and every per-edge statistic the result holds (``val_matrix``,
+        ``pvalue_matrix``, ``gate_values``, ...) to
+        :func:`~causalts.plotting.interactive.plot_interactive`; ``kwargs``
+        (``mode``, ``edge_stats``, ``include_c``, ``filename``, ...) go there
+        too. Add bootstrap persistence with
+        ``edge_stats={"persistence": boot["persistence"]}``.
+
+        Returns
+        -------
+        InteractiveGraph
+            Renders inline in Jupyter; ``.save(path)`` writes one HTML file.
+        """
+        from .plotting.interactive import plot_interactive
+
+        return plot_interactive(self, **kwargs)
+
     # ------------------------------------------------------------------
     # CPDAG rendering (overridden where a CPDAG is available)
     # ------------------------------------------------------------------
@@ -261,6 +281,23 @@ class CausalResult:
         from .effects.wrap import wrap_graph
 
         return wrap_graph(self.cg_tig, self._df, self.var_names)
+
+    def _c_names_of(self, g):
+        """Names of the C nodes in ``g``'s trailing dimensions, or ``None``.
+
+        ``c_node_names`` when discovery recorded them, else ``C`` (or ``C1``,
+        ``C2``, ...) when it ran with ``include_C=True``. Used by
+        :meth:`plot_interactive` to label the C nodes.
+        """
+        n_extra = np.shape(g)[0] - len(self.var_names)
+        if n_extra <= 0:
+            return None
+        names = getattr(self, "c_node_names", None)
+        if names is not None and len(names) == n_extra:
+            return list(names)
+        if getattr(self, "include_C", False):
+            return ["C"] if n_extra == 1 else [f"C{i + 1}" for i in range(n_extra)]
+        return None
 
     def estimate_effect(self, treatment, outcome, treatment_lag=1, **kwargs):
         """Estimate the causal effect of treatment(t - lag) on outcome(t).
