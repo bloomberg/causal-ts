@@ -1557,6 +1557,40 @@ def _auto_shells(G: nx.Graph, max_shells: int = 3) -> List[List[Any]]:
     return shells if shells else [list(G.nodes())]
 
 
+_GRAPHVIZ_LAYOUTS = ("graphviz", "neato", "dot", "fdp", "sfdp", "twopi", "circo")
+# Above this many nodes the Graphviz fallback stays circular: the 'auto'
+# search takes about 1 s at 500 nodes and 10 s at 1000.
+_AUTO_FALLBACK_MAX_NODES = 500
+
+
+def _graphviz_fallback(H, name, layout_kwargs, seed):
+    """Positions when Graphviz layout *name* is unavailable."""
+    install = "Install pygraphviz or pydot with Graphviz installed and on PATH."
+    if H.number_of_nodes() > _AUTO_FALLBACK_MAX_NODES:
+        warnings.warn(
+            f"Graphviz layout {name!r} unavailable; falling back to circular "
+            f"layout (more than {_AUTO_FALLBACK_MAX_NODES} nodes). {install}",
+            UserWarning,
+            stacklevel=3,
+        )
+        return nx.circular_layout(H)
+    from ._layout_search import auto_layout
+
+    warnings.warn(
+        f"Graphviz layout {name!r} unavailable; falling back to the 'auto' "
+        f"layout. {install}",
+        UserWarning,
+        stacklevel=3,
+    )
+    # The plotting functions put the drawn geometry (arcs, node size and
+    # aspect) under layout_kwargs["auto"].
+    auto_kw = {}
+    if isinstance(layout_kwargs, dict) and isinstance(layout_kwargs.get("auto"), dict):
+        auto_kw = dict(layout_kwargs["auto"])
+    auto_kw.setdefault("seed", 0 if seed is None else seed)
+    return auto_layout(H, **auto_kw)
+
+
 def _default_kwargs_for_layout(
     G: nx.Graph, layout: str, seed: Optional[int]
 ) -> Dict[str, Any]:
@@ -1585,7 +1619,7 @@ def _default_kwargs_for_layout(
             "spring_k": None,
             "seed": seed,
         }
-    if name in ("graphviz", "neato", "dot", "fdp", "sfdp", "twopi", "circo"):
+    if name in _GRAPHVIZ_LAYOUTS:
         return {
             "prog": "neato" if name == "graphviz" else name,
             "args": "-Goverlap=false -Gsplines=true",
@@ -1694,7 +1728,7 @@ def compute_node_positions(
                 per_layout.setdefault("resolution", 0.35)
                 per_layout.setdefault("equidistant", False)
                 pos = nx.spiral_layout(H, **per_layout)
-            elif name in ("graphviz", "neato", "dot", "fdp", "sfdp", "twopi", "circo"):
+            elif name in _GRAPHVIZ_LAYOUTS:
                 prog_to_use = per_layout.pop(
                     "prog", prog if name == "graphviz" else name
                 )
@@ -1715,14 +1749,7 @@ def compute_node_positions(
                         # parameter supported by its pygraphviz counterpart.
                         pos = pydot_layout(H, prog=prog_to_use)
                     except Exception:
-                        warnings.warn(
-                            "Graphviz layout unavailable; falling back to "
-                            "circular layout. Install pygraphviz or pydot "
-                            "with Graphviz installed and on PATH.",
-                            UserWarning,
-                            stacklevel=2,
-                        )
-                        pos = nx.circular_layout(H)
+                        pos = _graphviz_fallback(H, name, layout_kwargs, seed)
             else:
                 pos = nx.circular_layout(H)
 
@@ -1735,15 +1762,7 @@ def compute_node_positions(
     is_graphviz_family = False
     if not callable(layout):
         lname = str(layout).lower().strip()
-        is_graphviz_family = lname in (
-            "graphviz",
-            "neato",
-            "dot",
-            "fdp",
-            "sfdp",
-            "twopi",
-            "circo",
-        )
+        is_graphviz_family = lname in _GRAPHVIZ_LAYOUTS
 
     must_normalize = {
         True: True,
@@ -2174,8 +2193,8 @@ def plot_graph(
     node_layout : str or callable, optional (default: 'neato')
         Layout passed to ``compute_node_positions`` when node_pos is None
         (e.g. ``'neato'``, ``'circular'``, ``'spring'``, ``'kamada_kawai'``).
-        Graphviz layouts fall back to ``'circular'`` with a warning when
-        Graphviz is unavailable. ``'auto'`` places nodes so the drawn edges
+        Graphviz layouts fall back to ``'auto'`` (``'circular'`` above 500
+        nodes) with a warning when Graphviz is unavailable. ``'auto'`` places nodes so the drawn edges
         cross less and keep clear of other nodes; it works without Graphviz.
     node_layout_kwargs : dict, optional (default: None)
         Extra keyword arguments for the layout function, either flat or keyed
@@ -2746,17 +2765,26 @@ def plot_graph(
 
     if node_pos is None:
         layout_kwargs = node_layout_kwargs
-        if isinstance(node_layout, str) and node_layout.lower().strip() == "auto":
+        lname = node_layout.lower().strip() if isinstance(node_layout, str) else None
+        if lname == "auto" or lname in _GRAPHVIZ_LAYOUTS:
             # Score the strokes and nodes as _draw_network_with_curved_edges
-            # draws them.
-            layout_kwargs = _with_auto_geometry(
-                node_layout_kwargs,
-                {
-                    "arcs": _drawn_arcs(G, curved_radius),
-                    "node_size": node_size,
-                    "node_aspect": 1.0 if node_aspect is None else node_aspect,
-                },
-            )
+            # draws them. Graphviz layouts fall back to 'auto' without
+            # Graphviz, so they carry the same geometry under "auto".
+            geometry = {
+                "arcs": _drawn_arcs(G, curved_radius),
+                "node_size": node_size,
+                "node_aspect": 1.0 if node_aspect is None else node_aspect,
+            }
+            if lname == "auto":
+                layout_kwargs = _with_auto_geometry(node_layout_kwargs, geometry)
+            else:
+                user = dict(node_layout_kwargs or {})
+                user_auto = user.get("auto")
+                user["auto"] = {
+                    **geometry,
+                    **(user_auto if isinstance(user_auto, dict) else {}),
+                }
+                layout_kwargs = user
         pos = compute_node_positions(
             G, layout=node_layout, layout_kwargs=layout_kwargs, seed=42
         )

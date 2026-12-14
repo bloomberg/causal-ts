@@ -43,7 +43,7 @@ import warnings
 import numpy as np
 
 from ._hac import MIN_RESID_DF, hac_pvalue, t_test_pvalue
-from .cit_test import CIT_Base, _test_columns
+from .cit_test import DEFAULT_MIN_SAMPLES, CIT_Base, _test_columns
 from .parcorr import _check_condition_set, _data_fingerprint, _is_index
 
 __all__ = ["ParCorrHAC"]
@@ -151,8 +151,8 @@ class ParCorrHAC(CIT_Base):
         self.meat = meat
         self.bandwidth = None if bandwidth is None else int(bandwidth)
         self.min_resid_df = int(min_resid_df)
-        # CIT_Base sets it again after the setter (same value)
-        self._min_samples = kwargs.get("min_samples", 30)
+        # same default as CIT_Base, which sets it again after the setter
+        self._min_samples = kwargs.get("min_samples", DEFAULT_MIN_SAMPLES)
         self._warned_small = False
         self._used_ttest = False
         self._data = None

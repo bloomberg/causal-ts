@@ -14,7 +14,7 @@ import numpy as np
 from ._backend import backend_of, no_grad
 from ._device import maybe_probe, resolve_backend, resolve_device
 from ._numba import Kernel, float_kind
-from .cit_test import CIT_Base
+from .cit_test import DEFAULT_MIN_SAMPLES, CIT_Base
 
 
 def _standardize_columns(z):
@@ -623,7 +623,7 @@ class DFCIT(CIT_Base):
         self._seed = seed
         self._sig_blocklength_arg = sig_blocklength  # "auto", int or None
         self._warned_short_blocks = False
-        self._hash_min_samples = kwargs.get("min_samples", 30)
+        self._hash_min_samples = kwargs.get("min_samples", DEFAULT_MIN_SAMPLES)
         self._set_sig_blocklength(data.shape[0])
         super().__init__(data, method="dfcit", seed=seed, **kwargs)
         self.n_actual_tests = 0

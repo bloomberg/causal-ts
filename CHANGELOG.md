@@ -11,6 +11,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+* `generate_scp`, a benchmark generator for structural causal processes: one
+  call sets the mechanism (linear, nonlinear, MLP, threshold, spline,
+  interaction), the topology, the noise regime, latent confounding, an optional
+  interaction add-on, interventional blocks and three coefficient knobs
+  (`auto_range`, `no_self_frac`, `coupling_scale`). All options are off by
+  default. Also `generate_noise_scp`, `subsample_scp`, `select_common_seeds`
+  and `make_confounding_plan`.
+* `causalts.plotting.plot_interactive` and `CausalResult.plot_interactive()`:
+  an interactive graph viewer (Cytoscape.js from a pinned CDN build with an
+  SRI hash, or a local copy via `js_source=` for offline pages). Summary mode
+  merges the lags of one link into one labelled edge; time-series mode shows
+  `X(t-k)` columns. Hover tooltips list each lag's mark and statistics; search,
+  lag and threshold filters, neighbourhood highlighting and a C-node toggle; a
+  settings panel (theme, sizes, label position, edge colour by statistic,
+  layout); PNG and HTML export, and exported positions reusable through
+  `load_positions`. Renders inline in Jupyter and saves to one HTML file. No new
+  dependency. New example `plotting_interactive.ipynb`; the tutorial and the API
+  reference notebook demo it.
 * A NumPy backend for the array CI tests (`ParCorr`, `GCMI`, `KCI`, `SplitKCI`,
   `RCoT`, `DFCIT`, `LinSig`, `CMIknn`, `CMIknnMixed`): `backend="auto"` (the
   default), `"numpy"` or `"torch"` on the classes and `create_ci_test`, and
@@ -154,6 +172,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+* `apply_confounding`: `ground_truth_ancestral` closes every path whose interior
+  is latent (chains of any length, not one hidden node); paths whose summed lag
+  exceeds `max_lag` are left out and listed in `ancestral_truncated_pairs`.
+  Each latent keeps two observed children, `confound_fraction` is a share of
+  what can be hidden (nested across fractions), and `confounder_plan=` (from
+  `make_confounding_plan`) fixes the latents across bundles.
+* Without Graphviz, the Graphviz layouts (`neato`, the default, and `fdp`,
+  `sfdp`, `dot`, ...) of `plot_graph` and `compare_graphs` fall back to the
+  `auto` layout instead of a circle, still with a warning (above 500 nodes they
+  stay circular). Plots on machines with Graphviz do not change.
+* Docs: the examples gallery has a Visualization section, and `plotting.ipynb`
+  is split into graph plotting, `plotting_evaluation.ipynb`,
+  `plotting_lags.ipynb` and `plotting_data.ipynb`. The CEDAR and GRACE deep
+  dives are grouped under Algorithm Deep Dives at the end of the page.
 * PyTorch and PyTorch Lightning are now optional. `pip install causalts` no longer
   installs them: CDNOTS, CDNOTS+, Cedar, REAP, the PCMCI wrappers and every CI test
   (on its NumPy backend) run without them. `pip install "causalts[torch]"` adds the
