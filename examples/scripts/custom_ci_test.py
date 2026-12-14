@@ -36,7 +36,7 @@ from scipy import stats
 
 from causalts.ci_tests import register_ci_test, create_ci_test, list_ci_tests
 from causalts.ci_tests.cit_test import CIT_Base
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts import run_cdnots
 from causalts.utils import evaluate_graph
 import causalts.plotting as tp
@@ -172,14 +172,14 @@ print("Same graph via discover_df:", np.array_equal(res_by_name.cg_tig, res_spea
 # %% [markdown]
 # ## Step 5 — Compare against a built-in test
 #
-# Same data, same algorithm, only the CI test differs. `ParCorrGPU` (Pearson partial
+# Same data, same algorithm, only the CI test differs. `ParCorr` (Pearson partial
 # correlation) treats the exponential `X0 -> X1` relationship as noisier than it is,
 # since Pearson correlation only sees the linear component of a monotone-but-curved
 # relationship — this can cost precision even though the true edge is still detected.
 
 # %%
 res_parcorr = run_cdnots(
-    df=df, indep_test=ParCorrGPU(df.values.astype(np.float32), device="cpu"),
+    df=df, indep_test=ParCorr(df.values.astype(np.float32), device="cpu"),
     num_lags=1, include_C=False, alpha=0.05,
 )
 m_parcorr = evaluate_graph(res_parcorr.cg_tig, gt)

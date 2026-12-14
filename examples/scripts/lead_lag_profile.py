@@ -66,7 +66,7 @@ import pandas as pd
 from IPython.display import display
 
 from causalts.cedar import run_cedar
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 from causalts.experimental.leadlag import (
     GENERATORS,
     lag_instability,
@@ -98,7 +98,7 @@ for t in range(6, T):
     x[t, 3] += 0.7 * x[t - true_lag_cd[t], 2]
 df = pd.DataFrame(x, columns=["a", "b", "c", "d"])
 
-res = run_cedar(df, PartialCorr(np.ascontiguousarray(df.values)), max_lag=6)
+res = run_cedar(df, ParCorr(np.ascontiguousarray(df.values)), max_lag=6)
 g = np.asarray(res.cg_tig)
 print("discovered (cause, effect, graph lag):",
       [(df.columns[i], df.columns[j], int(k)) for i, j, k in zip(*np.nonzero(g))

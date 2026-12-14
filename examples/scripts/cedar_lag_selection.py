@@ -46,7 +46,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 from causalts.synthetic_data.synthetic_datasets import load_dataset
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 from causalts.cedar import run_cedar
 from causalts.utils import evaluate_graph
 
@@ -70,7 +70,7 @@ print(f"Variables: {list(df.columns)}")
 #
 # Timings are wall-clock for a single run. The first dcor-based method in the loop
 # (`dcor_biased`) also pays a one-off setup cost, so its time is inflated; run warm,
-# `dcor_biased` is still slower than `dcor` (about 0.18 s vs 0.09 s on this data).
+# `dcor_biased` is still slower than `dcor` (about 0.11 s vs 0.07 s on this data).
 
 # %%
 lag_methods = ["pearson", "dcor_biased", "dcor", "partial_dcor"]
@@ -78,7 +78,7 @@ records = []
 results_by_method = {}
 
 for lag_method in lag_methods:
-    ci = PartialCorr(np.ascontiguousarray(df.values))
+    ci = ParCorr(np.ascontiguousarray(df.values))
     t0 = time.time()
     res = run_cedar(
         df=df, ci_test=ci, max_lag=3,
@@ -160,7 +160,7 @@ records_pv = []
 edge_split = {}   # method -> (cross-variable edges, AR self-loops)
 
 for pv_method in pvalue_methods:
-    ci = PartialCorr(np.ascontiguousarray(df.values))
+    ci = ParCorr(np.ascontiguousarray(df.values))
     t0 = time.time()
     res = run_cedar(
         df=df, ci_test=ci, max_lag=3,

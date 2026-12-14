@@ -53,7 +53,7 @@ np.random.seed(0)
 
 # %%
 from causalts import run_cdnots
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 
 # Generate data
 result = ex3(seed=42, T=500)
@@ -63,7 +63,7 @@ print(f'Variables: {var_names}')
 print(f'Shape: T={len(df)}, d={df.shape[1]}')
 
 # Discover graph
-ci = PartialCorr(data=np.zeros((2, 2)))
+ci = ParCorr(data=np.zeros((2, 2)))
 _res = run_cdnots(
     df, ci, num_lags=3, include_C=False, alpha=0.05, stable=True
 )

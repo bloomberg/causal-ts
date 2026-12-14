@@ -211,7 +211,7 @@ plt.show()
 
 # %%
 from causalts.cedar import run_cedar
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
 def evaluate(est, gt):
     est = est.copy()
@@ -227,7 +227,7 @@ def evaluate(est, gt):
 print("Baseline CEDAR (fixed max_lag, full data):")
 print(f"{'max_lag':>8} {'TP':>4} {'FP':>4} {'FN':>4} {'Prec':>6} {'Rec':>6} {'F1':>6}")
 for ml in [1, 2, 3, 4, 5]:
-    ci = ParCorrGPU(np.ascontiguousarray(df.values))
+    ci = ParCorr(np.ascontiguousarray(df.values))
     result = run_cedar(df=df, ci_test=ci, max_lag=ml,
                        alpha_cond1=0.01, alpha_cond2=0.01,
                        lag_method='dcor', prune=True, verbose=False)
@@ -269,7 +269,7 @@ from causalts.regime import run_regime_discovery, RegimeConfig, RegimeParams
 
 def cedar_fn(sub_df, max_lag=3, alpha=0.01, **kw):
     dat = np.ascontiguousarray(sub_df.values)
-    ci = ParCorrGPU(dat)
+    ci = ParCorr(dat)
     return run_cedar(df=sub_df, ci_test=ci, max_lag=max_lag,
                      alpha_cond1=alpha, alpha_cond2=alpha,
                      lag_method='dcor', prune=True, verbose=False)
@@ -310,7 +310,7 @@ from causalts.cdnots.phase3_utils import run_cdnots_plus
 
 def cdnots_plus_fn(sub_df, max_lag=3, alpha=0.01, **kw):
     dat = np.ascontiguousarray(sub_df.values)
-    ci = ParCorrGPU(dat)
+    ci = ParCorr(dat)
     return run_cdnots_plus(df=sub_df, indep_test=ci, num_lags=max_lag,
                            alpha=alpha, include_C=False, verbose=False)
 
@@ -379,7 +379,7 @@ print(f"{'Method':<25} {'TP':>3} {'FP':>3} {'FN':>3} {'Prec':>6} {'Rec':>6} {'F1
 print("-" * 60)
 
 # Best baseline
-ci = ParCorrGPU(np.ascontiguousarray(df.values))
+ci = ParCorr(np.ascontiguousarray(df.values))
 res_bl = run_cedar(df=df, ci_test=ci, max_lag=4,
                    alpha_cond1=0.01, alpha_cond2=0.01,
                    lag_method='dcor', prune=True, verbose=False)
@@ -438,7 +438,7 @@ regime_colors_2 = {0: '#2196F3', 1: '#F44336', 2: '#4CAF50', 3: '#FF9800'}
 def cedar_fn(sub_df, max_lag=3, alpha=0.01, **kw):
     """Discovery callback used for every regime-conditional run below."""
     dat = np.ascontiguousarray(sub_df.values)
-    ci = ParCorrGPU(dat)
+    ci = ParCorr(dat)
     return run_cedar(df=sub_df, ci_test=ci, max_lag=max_lag,
                      alpha_cond1=alpha, alpha_cond2=alpha,
                      lag_method='dcor', prune=True, verbose=False)
@@ -467,7 +467,7 @@ def compare_detectors_multiseed(generate_fn, detector_factory, config, seeds,
         df_s, gt_s = generate_fn(seed)
         d_s = gt_s.shape[0]
 
-        ci = ParCorrGPU(np.ascontiguousarray(df_s.values))
+        ci = ParCorr(np.ascontiguousarray(df_s.values))
         res_bl = run_cedar(df=df_s, ci_test=ci, max_lag=baseline_max_lag,
                            alpha_cond1=0.01, alpha_cond2=0.01,
                            lag_method='dcor', prune=True, verbose=False)
@@ -815,8 +815,8 @@ print_multiseed_table(f1_d, N_SEEDS, title="Gradual-drift data — F1 over seeds
 # | **Mean shift** | `PeltRegimeDetector` | Optimal L2 segmentation on the level signal (§1–5 example; not part of the multi-seed comparison) |
 # | **Variance/volatility shift** | `EnsembleRegimeDetector` (1.000); `LeveneRegimeDetector`, `KSRegimeDetector`, `HMMRegimeDetector` (0.986) | Every detector except the baseline is near ceiling; PELT with the default `signal="mean"` still reaches 0.967 |
 # | **Distribution shape change** | `PeltRegimeDetector`, `CusumRegimeDetector(target="mean")`, `HMMRegimeDetector` (0.986) | KS (0.907) and Ensemble (0.927) trail |
-# | **Gradual drift** | `PeltRegimeDetector` (0.854) | Highest mean; next are `HMMRegimeDetector(n_regimes="auto")` (0.790, but ±0.29) and KS (0.776) |
-# | **Unknown / mixed** | `PeltRegimeDetector`, then `KSRegimeDetector` | Best worst case across the three tables (PELT ≥ 0.854, KS ≥ 0.776); HMM drops to 0.724 on drift, and `n_regimes="auto"` is unstable (std ≈ 0.3 on shape shift and drift) |
+# | **Gradual drift** | `PeltRegimeDetector` (0.839) | Highest mean; next are `HMMRegimeDetector(n_regimes="auto")` (0.790, but ±0.29) and KS (0.776) |
+# | **Unknown / mixed** | `PeltRegimeDetector`, then `KSRegimeDetector` | Best worst case across the three tables (PELT ≥ 0.839, KS ≥ 0.776); HMM drops to 0.724 on drift, and `n_regimes="auto"` is unstable (std ≈ 0.3 on shape shift and drift) |
 #
 # | Method | Approach | Strengths | Limitations |
 # |--------|----------|-----------|-------------|
@@ -889,7 +889,7 @@ if DATA_DIR.exists():
 
     def cedar_elbe(sub_df, max_lag=5, alpha=0.01, **kw):
         dat = np.ascontiguousarray(sub_df.values)
-        ci = ParCorrGPU(dat)
+        ci = ParCorr(dat)
         return run_cedar(df=sub_df, ci_test=ci, max_lag=max_lag,
                          alpha_cond1=alpha, alpha_cond2=alpha,
                          lag_method='dcor', prune=True,
@@ -898,7 +898,7 @@ if DATA_DIR.exists():
 
     def cdnots_plus_elbe(sub_df, max_lag=5, alpha=0.01, **kw):
         dat = np.ascontiguousarray(sub_df.values)
-        ci = ParCorrGPU(dat)
+        ci = ParCorr(dat)
         return run_cdnots_plus(df=sub_df, indep_test=ci, num_lags=max_lag,
                                alpha=alpha, include_C=False, verbose=False)
 
@@ -942,7 +942,7 @@ if DATA_DIR.exists():
     plt.show()
 
     # Baseline CEDAR (single run on full interpolated data)
-    ci_bl = ParCorrGPU(np.ascontiguousarray(df_elbe_clean.values))
+    ci_bl = ParCorr(np.ascontiguousarray(df_elbe_clean.values))
     res_bl = run_cedar(df=df_elbe_clean, ci_test=ci_bl, max_lag=5,
                        alpha_cond1=0.01, alpha_cond2=0.01,
                        lag_method='dcor', prune=True, verbose=False)

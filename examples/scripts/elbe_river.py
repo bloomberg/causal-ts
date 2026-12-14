@@ -30,6 +30,8 @@
 # The next cell downloads the CausalRivers data (`product.zip`, about 130 MB, from the project's GitHub release) into `CAUSALRIVERS_DIR` (default `/tmp/causalrivers`) if it is not already there.
 #
 # **Caution:** the river graph ships as a Python pickle, and `pickle.load` can execute arbitrary code. Only load the file from the official CausalRivers release, and do not point `CAUSALRIVERS_DIR` at a copy from an untrusted source.
+#
+# Needs the `grace` extra (PyTorch and Lightning): `pip install "causalts[grace]"`.
 
 # %%
 import os

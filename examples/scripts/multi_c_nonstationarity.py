@@ -47,7 +47,7 @@ import matplotlib.pyplot as plt
 
 from causalts import run_cdnots, make_c_array
 from causalts.cedar import run_cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.utils import evaluate_graph
 from causalts.synthetic_data.synthetic_datasets import confounded_trends, ex1_nonstationary
 
@@ -111,7 +111,7 @@ results = {}   # (metrics, graph[:d,:d,:]) keyed by preset
 result_objs = {}  # full CdnotsResult keyed by preset
 
 # Baseline: no C
-cit = ParCorrGPU(np.zeros((2, 2)))
+cit = ParCorr(np.zeros((2, 2)))
 res_nc = run_cdnots(df, cit, num_lags=max_lag, include_C=False, alpha=0.05, show_progress=False)
 g_nc = res_nc.cg_tig
 m_nc = evaluate_graph(g_nc, gt)
@@ -121,7 +121,7 @@ print(f"{'no C':<18} F1={m_nc['F1']:.3f}  Prec={m_nc['Precision']:.3f}  Rec={m_n
 
 # Each preset
 for preset in presets:
-    cit = ParCorrGPU(np.zeros((2, 2)))
+    cit = ParCorr(np.zeros((2, 2)))
     res = run_cdnots(df, cit, num_lags=max_lag, include_C=True,
                      c_preset=preset, alpha=0.05, show_progress=False)
     result_objs[preset] = res
@@ -290,7 +290,7 @@ def offdiag(g):
 
 
 # Baseline: no C
-cit = ParCorrGPU(np.zeros((2, 2)))
+cit = ParCorr(np.zeros((2, 2)))
 # lag_method='dcor': forced here to demonstrate C-node benefit.
 # With the default 'partial_dcor', CEDAR residualises Y on Y(t-1) before
 # scoring lags, removing the trend signal — F1=1.0 even without C.
@@ -306,7 +306,7 @@ print(f"{'no C':<18} F1={m_nc_s['F1']:.3f}  Prec={m_nc_s['Precision']:.3f}  "
       f"Rec={m_nc_s['TPR']:.3f}  SHD={m_nc_s['SHD']}  spurious={spur_s}")
 
 for preset in presets:
-    cit = ParCorrGPU(np.zeros((2, 2)))
+    cit = ParCorr(np.zeros((2, 2)))
     res_s = run_cedar(df, cit, max_lag=max_lag, include_C=True, c_preset=preset, lag_method='dcor')
     n_c_s = len(res_s.c_node_names)
     g_s = res_s.cg_tig[:d, :d, :]
@@ -357,7 +357,7 @@ plt.show()
 
 
 # %% [markdown]
-# With raw `dcor` lag selection, CEDAR adds 5–6 spurious cross-variable edges without C
+# With raw `dcor` lag selection, CEDAR adds 6–7 spurious cross-variable edges without C
 # or with a basis that cannot represent the quadratic trend (`linear`, `step`,
 # `step+linear`, `linear+sin`). With `linear+exp` or `linear+quad` it recovers the
 # single cross-variable edge Temp(t-2) → Energy with no false positives. CDNOTS with
@@ -425,7 +425,7 @@ results2 = {}
 result_objs2 = {}
 
 # Baseline: no C
-cit = ParCorrGPU(np.zeros((2, 2)))
+cit = ParCorr(np.zeros((2, 2)))
 res2_nc = run_cdnots(df2, cit, num_lags=max_lag2, include_C=False, alpha=0.05, show_progress=False)
 g_nc2 = res2_nc.cg_tig[:d2, :d2, :]
 m_nc2 = evaluate_graph(g_nc2, gt2_x)
@@ -434,7 +434,7 @@ spur = int(g_nc2.sum()) - m_nc2['TP']
 print(f"{'no C':<18} F1={m_nc2['F1']:.3f}  Prec={m_nc2['Precision']:.3f}  Rec={m_nc2['TPR']:.3f}  SHD={m_nc2['SHD']}  spurious={spur}")
 
 for preset in presets2:
-    cit = ParCorrGPU(np.zeros((2, 2)))
+    cit = ParCorr(np.zeros((2, 2)))
     res2 = run_cdnots(df2, cit, num_lags=max_lag2, include_C=True,
                       c_preset=preset, alpha=0.05, show_progress=False)
     result_objs2[preset] = res2
@@ -447,7 +447,7 @@ for preset in presets2:
 # Custom c_array: combine quad + sin to handle both drift types
 t = np.arange(T2, dtype=float)
 c_custom = np.column_stack([t, t ** 2 / T2, np.sin(t / 20)])
-cit = ParCorrGPU(np.zeros((2, 2)))
+cit = ParCorr(np.zeros((2, 2)))
 res2_cust = run_cdnots(df2, cit, num_lags=max_lag2, include_C=True,
                        c_array=c_custom, alpha=0.05, show_progress=False)
 result_objs2['custom (quad+sin)'] = res2_cust
@@ -506,7 +506,7 @@ for _lag in range(gt2_cross.shape[2]):
 cedar_results2 = {}
 
 # Baseline: no C
-cit = ParCorrGPU(np.zeros((2, 2)))
+cit = ParCorr(np.zeros((2, 2)))
 cedar2_nc = run_cedar(df2, cit, max_lag=max_lag2, include_C=False)
 g_nc2_s = cedar2_nc.cg_tig[:d2, :d2, :]
 m_nc2_s = evaluate_graph(g_nc2_s, gt2_cross, exclude_self_loops=True)
@@ -516,7 +516,7 @@ print(f"{'no C':<22} F1={m_nc2_s['F1']:.3f}  Prec={m_nc2_s['Precision']:.3f}  "
       f"Rec={m_nc2_s['TPR']:.3f}  SHD={m_nc2_s['SHD']}  spurious={spur}")
 
 for preset in presets2:
-    cit = ParCorrGPU(np.zeros((2, 2)))
+    cit = ParCorr(np.zeros((2, 2)))
     res2_s = run_cedar(df2, cit, max_lag=max_lag2, include_C=True, c_preset=preset)
     n_c_s = len(res2_s.c_node_names)
     g2_s = res2_s.cg_tig[:d2, :d2, :]
@@ -535,7 +535,7 @@ for preset in presets2:
 # Custom c_array — same as CDNOTS section
 # t2 = np.arange(T2, dtype=float)
 # c_custom2 = np.column_stack([t2 ** 2 / T2, np.sin(t2 / 20)])
-cit = ParCorrGPU(np.zeros((2, 2)))
+cit = ParCorr(np.zeros((2, 2)))
 res2_cust_s = run_cedar(df2, cit, max_lag=max_lag2, include_C=True, c_array=c_custom)
 n_c_s = len(res2_cust_s.c_node_names)
 g2_cust_s = res2_cust_s.cg_tig[:d2, :d2, :]
@@ -555,8 +555,8 @@ print(f"{'custom (lin+quad+sin)':<22} F1={m2_cust_s['F1']:.3f}  Prec={m2_cust_s[
 # without C: its default `partial_dcor` lag selection residualises each target on its
 # own lag 1, which removes most of the slow drift before lags are scored. The C basis
 # only changes which C → X edges are reported. Any basis with a linear column gives
-# C → X0 and C → X1; C → X2 appears only with the custom basis that includes
-# sin(t/20) (the `linear+sin` preset uses sin(2πt/T), a different period).
+# C → X0; C → X1 is not found (as with CDNOTS above), and C → X2 appears only with
+# the custom basis that includes sin(t/20) (the `linear+sin` preset uses sin(2πt/T), a different period).
 
 # %%
 # Side-by-side: CDNOTS vs CEDAR on ex1_nonstationary (cross-variable)

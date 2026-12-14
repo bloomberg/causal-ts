@@ -97,7 +97,7 @@ print(json.dumps(report['recommendation'], indent=2, default=str))
 # Reading the recommendation:
 #
 # - **Discovery** is always **CDNOTS**, at any number of variables; its cost in `d` is set by the CI test rather than by the algorithm.
-# - **CI test.** The series look approximately **linear** and no variance-only parents were found, so partial correlation (**parcorr-gpu**) is the fast, well-calibrated choice. Discrete or mixed columns would switch this to `cmiknn-mixed-gpu`, variance-only parents to `rcot`, and nonlinear series to `raft`.
+# - **CI test.** The series look approximately **linear** and no variance-only parents were found, so partial correlation (**parcorr**) is the fast, well-calibrated choice. Discrete or mixed columns would switch this to `cmiknn-mixed`, variance-only parents to `rcot`, and nonlinear series to `raft`.
 # - **Refinement** (`refine`) is an optional second step that prunes and re-grows the CDNOTS graph. It is **REAP** (regression-based, no training) here; it would be **GRACE** if variance-only parents had been detected, because GRACE's gated model keeps them.
 # - No clear nonstationarity was detected, so no time-index **C node** is added.
 # - `latent_factor.detected` is `false`: there is no broad factor structure in the residuals. This does not rule out a hidden cause that touches only two or three variables.

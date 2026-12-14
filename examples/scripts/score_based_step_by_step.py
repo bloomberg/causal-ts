@@ -923,9 +923,9 @@ print("truth:         ", sorted(TRUE_ARROWS))
 # [companion notebook](pc_step_by_step.ipynb) — and put the answers side by side.
 
 # %%
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
-cit = ParCorrGPU(X, device="cpu")
+cit = ParCorr(X, device="cpu")
 n_ci_tests = 0
 
 

@@ -43,7 +43,7 @@ import pandas as pd
 warnings.filterwarnings("ignore")
 
 from causalts.cdnots.phase3_utils import run_cdnots
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.confounders import run_lucid, tetrad_filter
 from causalts.plotting import plot_graph
 from causalts.utils.helpers import evaluate_graph
@@ -90,7 +90,7 @@ print(f"corr(IceCream(t-1), Attacks(t)) = "
 
 # %%
 def discover(frame, k, max_lag=2):
-    r = run_cdnots(frame, ParCorrGPU(frame.values.copy()), num_lags=max_lag,
+    r = run_cdnots(frame, ParCorr(frame.values.copy()), num_lags=max_lag,
                    include_C=True, c_preset="linear", alpha=0.05, verbose=False)
     return np.asarray(r.cg_tig)[:k, :k, : max_lag + 1], r
 
@@ -241,7 +241,7 @@ town_local = beach_town(2)      # heat reaches 2 of 8 series  (Part 1, scaled up
 town_wide = beach_town(8)       # heat reaches all 8
 
 for name, town in [("heat reaches 2 of 8", town_local), ("heat reaches all 8", town_wide)]:
-    r = run_cdnots(town, ParCorrGPU(town.values.copy()), num_lags=2, include_C=True,
+    r = run_cdnots(town, ParCorr(town.values.copy()), num_lags=2, include_C=True,
                    c_preset="linear", alpha=0.05, verbose=False)
     g = np.asarray(r.cg_tig)[:8, :8, :3]
     found = int(sum(g[i, j, lag] for lag in range(3)
@@ -414,7 +414,7 @@ plot_graph(gt_full, val_matrix=None, var_names=names_full,
 # group.
 
 # %%
-ci = ParCorrGPU(df.values.copy())
+ci = ParCorr(df.values.copy())
 base = run_cdnots(df, ci, num_lags=max_lag, include_C=True, c_preset="linear",
                   alpha=0.05, verbose=False)
 g_base = np.asarray(base.cg_tig)[:d, :d, : max_lag + 1]
@@ -529,7 +529,7 @@ res.plot(title=f"LUCID - F1={m_lucid['F1']:.2f}", node_layout="sfdp", node_layou
 seed_rows, regimes = [], []
 for s in range(42, 72):
     df_s, gt_s, *_ = make_garch_factor_data(seed=s)
-    base_s = run_cdnots(df_s, ParCorrGPU(df_s.values.copy()), num_lags=max_lag,
+    base_s = run_cdnots(df_s, ParCorr(df_s.values.copy()), num_lags=max_lag,
                         include_C=True, c_preset="linear", alpha=0.05, verbose=False)
     g_b = np.asarray(base_s.cg_tig)[:d, :d, : max_lag + 1]
     res_s = base_s.deconfound()
@@ -608,7 +608,7 @@ towns = [("quiet town\n(truly sparse)", town_local), ("busy town\n(truly pervasi
 
 def no_action(town):
     """Plain discovery: the graph you get if you ignore confounding entirely."""
-    r = run_cdnots(town, ParCorrGPU(town.values.copy()), num_lags=2, include_C=True,
+    r = run_cdnots(town, ParCorr(town.values.copy()), num_lags=2, include_C=True,
                    c_preset="linear", alpha=0.05, verbose=False)
     return np.asarray(r.cg_tig)[:8, :8, :3]
 

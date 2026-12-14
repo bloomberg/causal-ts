@@ -47,7 +47,7 @@ warnings.filterwarnings("ignore", message="reusing a discovery result.*")
 warnings.filterwarnings("ignore", message="The given NumPy array is not writable.*")
 
 from causalts import run_cdnots, run_lucid
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.plotting import compare_graphs, plot_graph
 from causalts.tigramite_discovery import run_pcmciplus, tigramite_graph_to_binary
 from causalts.utils.helpers import evaluate_graph
@@ -106,7 +106,7 @@ print("true effect of IceCream(t-1) on Attacks(t): 0.0")
 
 # %%
 def discover(frame):
-    ci = ParCorrGPU(frame.values.copy(), device=CI_DEVICE)
+    ci = ParCorr(frame.values.copy(), device=CI_DEVICE)
     return run_cdnots(
         frame,
         ci,
@@ -402,7 +402,7 @@ for seed in SEEDS:
 
     cdnots_result = run_cdnots(
         df_s,
-        ParCorrGPU(df_s.values.copy(), device=CI_DEVICE),
+        ParCorr(df_s.values.copy(), device=CI_DEVICE),
         num_lags=max_lag,
         include_C=False,
         alpha=ALPHA,
@@ -412,7 +412,7 @@ for seed in SEEDS:
     _, pcmci_info = run_pcmciplus(
         df_s,
         tau_max=max_lag,
-        ci_test=ParCorrGPU(df_s.values.copy(), device=CI_DEVICE),
+        ci_test=ParCorr(df_s.values.copy(), device=CI_DEVICE),
         pc_alpha=ALPHA,
     )
     # Keep PCMCI+'s unoriented ("o-o") and conflicting ("x-x") contemporaneous

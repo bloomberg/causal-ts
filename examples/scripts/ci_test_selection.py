@@ -22,7 +22,7 @@
 #
 # | | |
 # |---|---|
-# | Tests | `parcorr-gpu`, `gcm`, `wgcm`, `pcm`, `rcot`, `kci`, `splitkci`, `dfcit` |
+# | Tests | `parcorr`, `gcm`, `wgcm`, `pcm`, `rcot`, `kci`, `splitkci`, `dfcit` |
 # | Search | CDNOTS (`run_cdnots`), a PC-style constraint-based search with temporal constraints, maximum lag 3 |
 # | Runs | 276,480 discovery runs. A *cell* is one combination of mechanism, $d$, $T$, density and noise; each cell has 40 *seeds*, each a new graph, coefficients and trajectory |
 # | Grid | $d \in \{5,10,15,20,30\}$; $T \in \{50,100,150,200,300,400,600,800\}$; linear / MLP / spline mechanisms; sparse and dense graphs ($d=30$ sparse only) |
@@ -81,8 +81,8 @@
 # | Decision | Starting point | Check |
 # |---|---|---|
 # | **Can the data support discovery?** | Compare against a graph with only each variable's own lag (self-loops only). | At $T=50$ no test firmly beats it on F1 or SHD, in any cell. At $T=100$ nonlinear SHD is still weak. Treat any graph there as a hypothesis. |
-# | **Short series, edge recovery** | F1/recall: `parcorr-gpu`. SHD: `parcorr-gpu` at $\alpha=0.01$. | `wgcm` at $\alpha=0.05$ is the alternative, especially for heavy-tailed nonlinear data and when nonlinear CI decisions must be calibrated (Section 4). Pooled over mechanisms, the three choices are within one SHD edge of each other; on linear data `parcorr-gpu` at $\alpha=0.01$ beats `wgcm` at $\alpha=0.05$ by about 3 edges at $T=100$ ($d \ge 10$). At $T=50$ none firmly beats the self-loops-only graph, and at $T=100$ the SHD winner does so in only 2 of 12 cells. Report F1 and SHD together. |
-# | **Longer series ($T \ge 150$)** | Linear: `parcorr-gpu` at $\alpha=0.01$, whose SHD is no worse than `wgcm` at $\alpha=0.05$ at any $T$ ($d \ge 10$; the margin shrinks as $T$ grows and is a tie at $d=30$, $T=800$, where the calibrated `wgcm` costs nothing in SHD). MLP-like: `rcot` up to $T=300$, then `kci` (small $d$) or `wgcm` (large $d$). Spline-like: `kci`. | `rcot` over-rejects true nulls on nonlinear data with three conditioning variables (Section 4); separate graph-level accuracy from test-level validity. |
+# | **Short series, edge recovery** | F1/recall: `parcorr`. SHD: `parcorr` at $\alpha=0.01$. | `wgcm` at $\alpha=0.05$ is the alternative, especially for heavy-tailed nonlinear data and when nonlinear CI decisions must be calibrated (Section 4). Pooled over mechanisms, the three choices are within one SHD edge of each other; on linear data `parcorr` at $\alpha=0.01$ beats `wgcm` at $\alpha=0.05$ by about 3 edges at $T=100$ ($d \ge 10$). At $T=50$ none firmly beats the self-loops-only graph, and at $T=100$ the SHD winner does so in only 2 of 12 cells. Report F1 and SHD together. |
+# | **Longer series ($T \ge 150$)** | Linear: `parcorr` at $\alpha=0.01$, whose SHD is no worse than `wgcm` at $\alpha=0.05$ at any $T$ ($d \ge 10$; the margin shrinks as $T$ grows and is a tie at $d=30$, $T=800$, where the calibrated `wgcm` costs nothing in SHD). MLP-like: `rcot` up to $T=300$, then `kci` (small $d$) or `wgcm` (large $d$). Spline-like: `kci`. | `rcot` over-rejects true nulls on nonlinear data with three conditioning variables (Section 4); separate graph-level accuracy from test-level validity. |
 # | **Graph used for effect estimation** | Spline-like: `kci`. Include `rcot` for MLP-like data. | On linear data the effect metrics do not justify a more complex test. |
 # | **Noise** | Heavy tails and static heteroscedasticity usually keep the Gaussian choice (Section 2). | Under volatility clustering, compare `wgcm`, `rcot` and `kci` directly. |
 # | **Threshold and budget** | Tune $\alpha$ for the chosen test and target loss, then apply a runtime budget. | A looser $\alpha$ helps adjustment and large-sample effects but worsens SHD and short-sample effect estimates. |
@@ -91,7 +91,7 @@
 # tests to compare rather than a single test. Plotting each variable against its lagged
 # candidate parents, or a RESET-type test on linear residuals, indicates how strong the
 # nonlinearity is; `causalts.utils.linearity.check_linearity` runs a RESET test per pair, and
-# `inspect_df` reports it with other data-health checks. At $T \ge 150$ with an uncertain mechanism, run `parcorr-gpu` at
+# `inspect_df` reports it with other data-health checks. At $T \ge 150$ with an uncertain mechanism, run `parcorr` at
 # $\alpha=0.01$ alongside `rcot` or `kci` and check whether the graphs agree.
 #
 # **`raft`** is not in the table: its authors developed it during the benchmark, so it was
@@ -139,12 +139,12 @@ warnings.filterwarnings("ignore")
 #   short-series "winner" is the least harmful test, not evidence of recovered structure.
 #   Among the $d \ge 10$ cells, the $T=100$ winner clears that reference in 6 of 12 F1 cells
 #   but only 2 of 12 SHD cells; from $T=200$ it does so in 60 of 60 F1 and 59 of 60 SHD cells.
-# * **Short series:** `parcorr-gpu` (PC) leads F1. `wgcm` (wG) leads SHD at $\alpha=0.05$, and
-#   its advantage grows with $d$. Much of that gap is the operating point: `parcorr-gpu` at
+# * **Short series:** `parcorr` (PC) leads F1. `wgcm` (wG) leads SHD at $\alpha=0.05$, and
+#   its advantage grows with $d$. Much of that gap is the operating point: `parcorr` at
 #   $\alpha=0.01$ matches it (Section 5).
 # * **Longer series:** the winner depends on the mechanism. `wgcm` holds the linear cells and the
 #   large-$d$ MLP cells, `rcot` (RC) the MLP transition region, and `kci` (KC) the spline
-#   cells. The map compares tests at $\alpha=0.05$; on linear data ($d \ge 10$) `parcorr-gpu`
+#   cells. The map compares tests at $\alpha=0.05$; on linear data ($d \ge 10$) `parcorr`
 #   at $\alpha=0.01$ matches or beats `wgcm` on SHD (Section 5).
 # * Many cells are toss-ups, so treat the map as a short list, not a single answer.
 #
@@ -192,7 +192,7 @@ warnings.filterwarnings("ignore")
 # * At $T=50$ every test is on the wrong side of the dashed self-loops-only line for both
 #   F1 and SHD. Most tests cross it around $T=100$–$150$ on linear and MLP data and
 #   $T=150$–$200$ on spline data, with SHD crossing later than F1.
-# * `parcorr-gpu` is best at the shortest series but plateaus on nonlinear data. On spline
+# * `parcorr` is best at the shortest series but plateaus on nonlinear data. On spline
 #   data its mean SHD never drops below the self-loops-only reference.
 # * `kci` and `rcot` pull ahead on spline data as $T$ grows, for edges and effects alike.
 # * `splitkci` has the lowest F1 in every mechanism up to $T=300$, and `dfcit` plateaus early
@@ -209,7 +209,7 @@ warnings.filterwarnings("ignore")
 # %% [markdown]
 # `raft` (black) tracks `rcot` on linear and MLP data and edges ahead of it on spline data,
 # at a median **6.6 s** per discovery run against **54.8 s** for `rcot` and **61.3 s** for `kci`
-# ($d \ge 10$, sparse). Like the other flexible tests it trails `parcorr-gpu` at $T=50$.
+# ($d \ge 10$, sparse). Like the other flexible tests it trails `parcorr` at $T=50$.
 
 # %% [markdown]
 # ## 4. Calibration: nominal $\alpha$ is not a Type-I rate
@@ -224,7 +224,7 @@ warnings.filterwarnings("ignore")
 #
 # **Type-I error at nominal $\alpha=0.05$, $\phi \le 0.3$**
 #
-# | Mechanism | $\lvert Z\rvert$ | parcorr-gpu | gcm | wgcm | pcm | rcot | kci | splitkci | dfcit |
+# | Mechanism | $\lvert Z\rvert$ | parcorr | gcm | wgcm | pcm | rcot | kci | splitkci | dfcit |
 # |---|---|---|---|---|---|---|---|---|---|
 # | Linear | 1 | 0.09 | 0.07 | 0.06 | 0.07 | 0.06 | 0.06 | 0.04 | 0.11 |
 # | Linear | 3 | 0.09 | 0.07 | 0.05 | 0.08 | 0.15 | 0.08 | 0.19 | 0.90 |
@@ -235,7 +235,7 @@ warnings.filterwarnings("ignore")
 #
 # **Power at nominal $\alpha=0.05$, $\phi \le 0.3$**
 #
-# | Mechanism | $\lvert Z\rvert$ | parcorr-gpu | gcm | wgcm | pcm | rcot | kci | splitkci | dfcit |
+# | Mechanism | $\lvert Z\rvert$ | parcorr | gcm | wgcm | pcm | rcot | kci | splitkci | dfcit |
 # |---|---|---|---|---|---|---|---|---|---|
 # | Linear | 1 | 0.94 | 0.90 | 0.85 | 0.90 | 0.87 | 0.81 | 0.55 | 0.96 |
 # | Linear | 3 | 0.79 | 0.74 | 0.60 | 0.75 | 0.75 | 0.52 | 0.61 | 0.99 |
@@ -246,7 +246,7 @@ warnings.filterwarnings("ignore")
 #
 # **Type-I error at nominal $\alpha=0.05$ by persistence (linear triples, pooled over $\lvert Z\rvert$)**
 #
-# | $\phi$ | parcorr-gpu | gcm | wgcm | pcm | rcot | kci | splitkci | dfcit |
+# | $\phi$ | parcorr | gcm | wgcm | pcm | rcot | kci | splitkci | dfcit |
 # |---|---|---|---|---|---|---|---|---|
 # | 0 | 0.08 | 0.06 | 0.05 | 0.07 | 0.10 | 0.06 | 0.12 | 0.50 |
 # | 0.3 | 0.10 | 0.07 | 0.06 | 0.08 | 0.12 | 0.07 | 0.12 | 0.51 |
@@ -257,7 +257,7 @@ warnings.filterwarnings("ignore")
 # mechanisms, at most 0.082 in any cell) and 0.212 at $\phi = 0.9$.
 
 # %% [markdown]
-# * **Benchmark-like slice ($\phi \le 0.3$).** `parcorr-gpu` is about 0.09 on linear triples
+# * **Benchmark-like slice ($\phi \le 0.3$).** `parcorr` is about 0.09 on linear triples
 #   but rejects 0.34–0.52 of true nulls on nonlinear triples, because a linear regression
 #   leaves nonlinear dependence in the residuals. `rcot` and `kci` are close to nominal with
 #   one conditioning variable; with three, `rcot` rejects up to 0.38 and `kci` up to 0.13.
@@ -273,7 +273,7 @@ warnings.filterwarnings("ignore")
 #   variables.
 #
 # Graph rankings do **not** simply follow calibration: at short $T$ the liberal
-# `parcorr-gpu` still leads F1, consistent with extra rejections adding recall that F1
+# `parcorr` still leads F1, consistent with extra rejections adding recall that F1
 # rewards. So pick the test for the loss you care about, and pick a calibrated test when
 # individual CI decisions must be trusted.
 
@@ -282,10 +282,10 @@ warnings.filterwarnings("ignore")
 #
 # The test and its threshold are one choice. Two findings from the benchmark:
 #
-# * **`parcorr-gpu` at $\alpha=0.01$ versus `wgcm` at $\alpha=0.05$**, paired on the same
+# * **`parcorr` at $\alpha=0.01$ versus `wgcm` at $\alpha=0.05$**, paired on the same
 #   datasets (pooled over $d \ge 10$, all noise regimes and densities): F1 **+0.036**, SHD
 #   **1.02 edges lower**, median runtime **0.34 s vs 8.5 s**
-#   (about 25x faster). On nonlinear null triples, `parcorr-gpu` at $\alpha=0.01$
+#   (about 25x faster). On nonlinear null triples, `parcorr` at $\alpha=0.01$
 #   still rejects 0.23–0.40 of true nulls while `wgcm` stays at or below 0.07, so the cheap
 #   configuration is a graph-level choice, not a calibrated one. The SHD advantage depends on
 #   $T$: it holds from $T=100$ to 400, is absent at $T=50$, falls below one edge at $T=600$ and
@@ -326,13 +326,13 @@ warnings.filterwarnings("ignore")
 # * `ex3`: 11-variable linear signalling cascade, 28 edges, several with coefficients of 0.25.
 #
 # Each test runs inside CDNOTS at $T=300$, with the true maximum lag and $\alpha=0.05$, plus
-# `parcorr-gpu` at the recommended $\alpha=0.01$. Beside
+# `parcorr` at the recommended $\alpha=0.01$. Beside
 # F1 and SHD we report **cross-variable F1**, which ignores self-loops, and a trivial
 # reference graph that puts a lag-1 self-loop on every variable and nothing else.
 #
-# With 5 seeds per dataset the cell takes about 9 minutes on a laptop CPU, almost all of it
+# With 5 seeds per dataset the cell takes about 6 minutes on a laptop CPU, almost all of it
 # `kci` and `rcot`; set `SLOW_TESTS = False` to skip them, or lower `N_SEEDS` (each seed
-# costs about 1.5 minutes).
+# costs a little over a minute).
 
 # %%
 from causalts import run_cdnots
@@ -342,8 +342,8 @@ from causalts.utils.helpers import evaluate_graph
 
 T, N_SEEDS, SLOW_TESTS = 300, 5, True
 TESTS = {  # label: (registered test, constructor kwargs, alpha)
-    "parcorr-gpu": ("parcorr-gpu", {"device": "cpu"}, 0.05),
-    "parcorr-gpu a=0.01": ("parcorr-gpu", {"device": "cpu"}, 0.01),
+    "parcorr": ("parcorr", {"device": "cpu"}, 0.05),
+    "parcorr a=0.01": ("parcorr", {"device": "cpu"}, 0.01),
     "wgcm": ("wgcm", {}, 0.05),
     "raft": ("raft", {}, 0.05),
     "rcot": (
@@ -422,16 +422,16 @@ summary
 # What to look for (means over 5 seeds per dataset):
 #
 # * **`ex1` (quadratic edges):** linear correlation is zero for an even function of a
-#   symmetric variable, so `parcorr-gpu` cannot see the $X_0^2$ edges: it ties the
+#   symmetric variable, so `parcorr` cannot see the $X_0^2$ edges: it ties the
 #   self-loops-only graph on F1 and is worse on SHD. `wgcm` also misses them and is worse on
 #   both. `raft` recovers most of the graph; `rcot` and `kci` land in
 #   between.
 # * **`ex2` (linear VAR):** the tests essentially tie (only `kci` is a little worse), so the cheapest
 #   one wins on cost.
-# * **`ex3` (weak linear edges):** `parcorr-gpu` has the lowest SHD (3.4) and `raft` is
-#   close (4.6); `rcot` (8.0) and `kci` (9.6) have higher SHD on this
+# * **`ex3` (weak linear edges):** `parcorr` has the lowest SHD (3.4) and `raft` is
+#   close (4.6); `rcot` (5.8) and `kci` (9.8) have higher SHD on this
 #   weak-edge linear system at $T=300$.
-# * **`parcorr-gpu` at $\alpha=0.01$** matches $\alpha=0.05$ on `ex2` but has higher SHD on
+# * **`parcorr` at $\alpha=0.01$** matches $\alpha=0.05$ on `ex2` but has higher SHD on
 #   `ex3` (5.4 against 3.4) and lower cross-variable F1 (0.85 against 0.92), consistent with
 #   the stricter threshold dropping weak edges. The benchmark's
 #   $\alpha=0.01$ gain is an average over $d \ge 10$ graphs; a system with many weak edges is

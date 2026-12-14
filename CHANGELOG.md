@@ -15,7 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `RCoT`, `DFCIT`, `LinSig`, `CMIknn`, `CMIknnMixed`): `backend="auto"` (the
   default), `"numpy"` or `"torch"` on the classes and `create_ci_test`, and
   `causal-ts discover --ci-backend`. `"auto"` runs NumPy on the CPU and torch
-  on a GPU.
+  on a GPU. New example `ci_backends.ipynb`: choosing, pinning and recording the
+  backend, and how close and how fast the two are on the CPU.
 * `device="auto"` for the array CI tests: the first call times a few CI tests on
   CPU and CUDA and keeps the faster device. `probe_device` and `device_record`
   report the choice. With `device=None` (the default) on a CUDA machine, `kci`,
