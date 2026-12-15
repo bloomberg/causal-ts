@@ -335,6 +335,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `plot_interactive` now renders in Google Colab. Colab rebuilds each output
+  `<script>` without its attributes, so the viewer found neither its graph
+  data nor the Cytoscape.js URL and showed "could not be loaded". Notebook
+  output now has no script that depends on its attributes: the data and the
+  library (URL or inlined code) sit in the scripts' own code. The saved
+  viewer outputs in the tutorial, API reference and interactive plotting
+  notebooks are rebuilt.
 * `plot_graph`'s automatic node size (`node_size=None`) no longer lets nodes
   cover each other: the height grows past 0.2 only up to half the distance
   between the two closest nodes (divided by `node_aspect` above 1), a node

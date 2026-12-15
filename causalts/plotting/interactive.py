@@ -939,51 +939,68 @@ def _is_url(src):
     return bool(re.match(r"^(https?:)?//", os.fspath(src)))
 
 
-def _script_tag(js_source, uid, inline=False):
-    """The element that holds Cytoscape.js (``id="lib-<uid>"``).
-
-    In a page (``inline=False``) it is a ``<script>`` that loads or runs the
-    library. Inline in a notebook it is an inert ``type="text/plain"``
-    element (the source URL in ``data-src``, or the code itself) that
-    :data:`_LOADER` loads once per notebook page. "Download HTML" reads it
-    to build a page with the CDN link or the embedded library.
-    """
+def _library(js_source):
+    """``(src, sri, code)`` for ``js_source``: a URL to load, or the code."""
     if js_source == "cdn":
-        src, sri, code = CYTOSCAPE_CDN, CYTOSCAPE_SRI, None
-    else:
-        src, sri, code = os.fspath(js_source), None, None
-        if not _is_url(src):
-            if not os.path.isfile(src):
-                raise FileNotFoundError(
-                    f"js_source must be 'cdn', a URL or an existing file, got {src!r}"
-                )
-            with open(src, encoding="utf-8") as fh:
-                code = fh.read()
-            # Inlined: a literal "</script" would end the element early.
-            code = re.sub(r"</(script)", r"<\\/\1", code, flags=re.IGNORECASE)
-    if code is not None:
-        kind = ' type="text/plain"' if inline else ""
-        return f'<script id="lib-{uid}"{kind}>\n{code}\n</script>'
-    src = html.escape(src, quote=True)
-    if inline:
-        extra = f' data-integrity="{sri}"' if sri else ""
-        return (
-            f'<script id="lib-{uid}" type="text/plain" data-src="{src}"{extra}>'
-            "</script>"
+        return CYTOSCAPE_CDN, CYTOSCAPE_SRI, None
+    src = os.fspath(js_source)
+    if _is_url(src):
+        return src, None, None
+    if not os.path.isfile(src):
+        raise FileNotFoundError(
+            f"js_source must be 'cdn', a URL or an existing file, got {src!r}"
         )
+    with open(src, encoding="utf-8") as fh:
+        code = fh.read()
+    # Inlined: a literal "</script" would end the element early.
+    return None, None, re.sub(r"</(script)", r"<\\/\1", code, flags=re.IGNORECASE)
+
+
+def _script_tag(js_source, uid):
+    """The page's ``<script id="lib-<uid>">`` that loads or runs Cytoscape.js.
+
+    "Download HTML" reads it to build a page with the same library.
+    """
+    src, sri, code = _library(js_source)
+    if code is not None:
+        return f'<script id="lib-{uid}">\n{code}\n</script>'
+    src = html.escape(src, quote=True)
     extra = f' integrity="{sri}" crossorigin="anonymous"' if sri else ""
     return f'<script id="lib-{uid}" src="{src}"{extra}></script>'
+
+
+def _loader(js_source, uid):
+    """Inline in a notebook: the :data:`_LOADER` script for ``js_source``.
+
+    Everything it needs is in its own code, not in other elements' attributes:
+    Colab rebuilds each output ``<script>`` from its type and text only, so
+    ids and ``data-*`` attributes on scripts do not survive there.
+    """
+    src, sri, code = _library(js_source)
+    values = {
+        "UID": uid,
+        "SRC": _json_for_html(src),
+        "SRI": _json_for_html(sri),
+        "CODE": (
+            "null"
+            if code is None
+            else "function (define, module, exports) {\n" + code + "\n}"
+        ),
+    }
+    return re.sub(r"__(UID|SRC|SRI|CODE)__", lambda m: values[m.group(1)], _LOADER)
 
 
 # Inline in a notebook: load Cytoscape.js once per notebook page and share it
 # as a promise. A page with RequireJS (classic Notebook) would register the
 # library as an AMD module instead of the global, so `define` is hidden while
-# it loads.
+# it loads, and inlined code runs with `define`, `module` and `exports`
+# undefined. Each viewer records its own library in `__causaltsLibs` for
+# "Download HTML", even when another viewer already loaded one.
 _LOADER = """<script>(function () {
+  var SRC = __SRC__, SRI = __SRI__, CODE = __CODE__;
+  (window.__causaltsLibs = window.__causaltsLibs || {})["__UID__"] = { src: SRC, code: CODE };
   if (typeof window.cytoscape === "function" || window.__causaltsCytoscape) { return; }
-  var lib = document.getElementById("lib-__UID__");
   var p = new Promise(function (resolve, reject) {
-    var s = document.createElement("script"), src = lib.getAttribute("data-src");
     var amd = typeof window.define === "function" && window.define.amd ? window.define : null;
     function settle() {
       if (amd) { window.define = amd; }
@@ -991,17 +1008,14 @@ _LOADER = """<script>(function () {
       else { reject(new Error("not loaded")); }
     }
     if (amd) { window.define = undefined; }
-    if (src) {
-      s.src = src;
-      if (lib.getAttribute("data-integrity")) {
-        s.integrity = lib.getAttribute("data-integrity"); s.crossOrigin = "anonymous";
-      }
+    if (SRC) {
+      var s = document.createElement("script");
+      s.src = SRC;
+      if (SRI) { s.integrity = SRI; s.crossOrigin = "anonymous"; }
       s.onload = settle; s.onerror = settle;
       document.head.appendChild(s);
     } else {
-      s.textContent = "(function (define, module, exports) {\\n" + lib.textContent +
-        "\\n})();";
-      document.head.appendChild(s);
+      try { CODE.call(window); } catch (e) { if (window.console) { console.error(e); } }
       settle();
     }
   });
@@ -1088,7 +1102,10 @@ class InteractiveGraph:
             "HEIGHT": self.height,
             "WIDTH": self.width,
             "UID": uid,
-            "DATA": _json_for_html(self.data),
+            # A JS string literal that the viewer passes to JSON.parse.
+            "DATA": _json_for_html(
+                json.dumps(self.data, ensure_ascii=True, allow_nan=False)
+            ),
         }
         # One pass: substituted text is never scanned again for placeholders.
         return _PLACEHOLDER.sub(lambda m: values[m.group(1)], _ROOT)
@@ -1128,11 +1145,7 @@ class InteractiveGraph:
         # notebook. Everything is scoped by a per-viewer id, and Cytoscape.js
         # is loaded once per notebook page.
         uid = uuid.uuid4().hex[:8]
-        return (
-            _script_tag(self.js_source, uid, inline=True)
-            + _LOADER.replace("__UID__", uid)
-            + self._root(uid)
-        )
+        return _loader(self.js_source, uid) + self._root(uid)
 
     def __repr__(self):
         return (
@@ -1656,7 +1669,6 @@ _ROOT = r"""<div class="causalts-viewer" id="root-__UID__" data-width="__WIDTH__
     <span id="scale-lo-__UID__"></span><span id="scale-bar-__UID__"></span>
     <span id="scale-hi-__UID__"></span></span>
 </div>
-<script type="application/json" id="data-__UID__">__DATA__</script>
 <script>
 (function () {
   "use strict";
@@ -1666,7 +1678,9 @@ _ROOT = r"""<div class="causalts-viewer" id="root-__UID__" data-width="__WIDTH__
   // The viewer as served, before any script changes it: the base that
   // "Download HTML" fills with the current positions and settings.
   var PRISTINE = root.outerHTML;
-  var DATA = JSON.parse(el("data").textContent);
+  // The data is in this script, not an element of its own: Colab drops
+  // the ids of output scripts. "Download HTML" swaps it between the markers.
+  var DATA = JSON.parse(/*data-__UID__*/__DATA__/*end-data-__UID__*/);
   function failed() { el("err").style.display = "block"; }
   // In a page the library loaded before this script; inline in a notebook
   // the loader shares one promise for it across viewers.
@@ -2375,8 +2389,7 @@ _ROOT = r"""<div class="causalts-viewer" id="root-__UID__" data-width="__WIDTH__
     download("causal_graph_settings.json",
              JSON.stringify(currentSettings(), null, 2), "application/json");
   });
-  var DATA_RE = new RegExp('(<script type="application/json" id="data-' + U +
-                           '">)[\\s\\S]*?(<\\/script>)');
+  var D0 = "/*data-" + U + "*/", D1 = "/*end-data-" + U + "*/";
   function pageWith(libTag) {
     var d = JSON.parse(JSON.stringify(DATA));
     d.nodes.forEach(function (n) {
@@ -2387,9 +2400,10 @@ _ROOT = r"""<div class="causalts-viewer" id="root-__UID__" data-width="__WIDTH__
     d.layout = "preset";
     d.settings = currentSettings();
     d.settings.layout = "keep";
-    var json = JSON.stringify(d).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")
+    var json = JSON.stringify(JSON.stringify(d)).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")
                                 .replace(/&/g, "\\u0026");
-    var body = PRISTINE.replace(DATA_RE, function (m, a, b) { return a + json + b; });
+    var body = PRISTINE.slice(0, PRISTINE.indexOf(D0) + D0.length) + json +
+      PRISTINE.slice(PRISTINE.lastIndexOf(D1));
     // The same page as InteractiveGraph.to_html(), wherever this viewer runs.
     return '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>' +
       esc(DATA.title || "Causal graph") + "</title>\n" + libTag +
@@ -2400,13 +2414,22 @@ _ROOT = r"""<div class="causalts-viewer" id="root-__UID__" data-width="__WIDTH__
     return String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
                     .replace(/"/g, "&quot;");
   }
-  // Inline in a notebook the library sits in an inert element (data-src, or
-  // the code itself); in a page it is a normal script.
+  // Inline in a notebook the loader records this viewer's library (a URL,
+  // or the code as a function); in a page it is the script lib-<uid>.
+  var LIB = (window.__causaltsLibs || {})[U];
+  if (LIB) { delete window.__causaltsLibs[U]; }  // kept in this viewer's closure only
   var lib = document.getElementById("lib-" + U), msg = el("dl-msg");
   function libSrc() {
-    return lib ? (lib.getAttribute("src") || lib.getAttribute("data-src")) : null;
+    if (LIB) { return LIB.src; }
+    return lib ? lib.getAttribute("src") : null;
   }
-  function libCode() { return lib && !libSrc() ? lib.textContent : ""; }
+  function libCode() {
+    if (LIB) {
+      var t = LIB.code ? String(LIB.code) : "";
+      return t ? t.slice(t.indexOf("{\n") + 2, t.lastIndexOf("\n}")) : "";
+    }
+    return lib && !libSrc() ? lib.textContent : "";
+  }
   el("dl-online").addEventListener("click", function () {
     var src = libSrc() || DATA.cdn.src;
     var sri = src === DATA.cdn.src
