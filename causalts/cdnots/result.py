@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..result import CausalResult, _resolve_var_names
+from ..result import CausalResult, _fill_c_nodes, _resolve_var_names
 
 
 class CdnotsResult(CausalResult):
@@ -352,7 +352,9 @@ class CdnotsResult(CausalResult):
         var_names : list[str] | None
             Override variable names shown on the plot.
         exclude_C : bool
-            Strip the C node(s) from the plot.
+            Strip the C node(s) from the plot. Otherwise they are filled with
+            the theme's ``c_node`` colour, unless ``special_nodes`` or
+            ``val_matrix`` is given.
         undirected : {"keep", "bidirected", "drop"} | None
             How to render unoriented contemporaneous (``o-o``) edges. Left
             unset the plot shows ``cg_tig`` exactly as the engine produced it
@@ -382,6 +384,8 @@ class CdnotsResult(CausalResult):
                     names = names + ["C"]
                 else:
                     names = names + [f"C{i + 1}" for i in range(self.num_c_cols)]
+            if not exclude_C:
+                _fill_c_nodes(kwargs, graph.shape[0], self.num_c_cols, names)
 
         if self.lag_list is not None and "lag_array" not in kwargs:
             kwargs["lag_array"] = np.array([0] + list(self.lag_list))

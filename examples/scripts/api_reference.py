@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/api_reference.ipynb)
+
+# %% [markdown]
 # # Causal-TS API Reference
 #
 # A comprehensive API reference for the `causal-ts` framework.
@@ -33,6 +36,12 @@
 # | 12 | [Feature Selection and Regimes](#12-feature-selection-and-regimes) | `select_features`, `run_regime_discovery` |
 #
 # This notebook covers the main entry points and their most-used parameters. Each function's docstring lists every parameter; the [API reference](../api/index.md) in the documentation is generated from those docstrings.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[grace,tigramite] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings
@@ -1843,10 +1852,10 @@ plt.show()
 # ## `check_linearity`
 #
 # <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# causalts.utils.linearity.<strong>check_linearity</strong>(<em>data, alpha=0.05, max_lag=1, pairs=None</em>)
+# causalts.utils.linearity.<strong>check_linearity</strong>(<em>data, alpha=0.05, max_lag=1, pairs=None, global_alpha=0.01, control_lag=5</em>)
 # </div>
 #
-# Ramsey RESET test of each directed pair `X_i(t-lag) → X_j(t)` (conditioning on `X_j(t-1)`) to detect nonlinearity; `pairs` restricts the tested pairs. Returns a dict with `results` (per-pair dicts with `x`, `y`, `lag`, `reset_pvalue`, `is_nonlinear`), `fraction_nonlinear`, and a human-readable `summary`. `inspect_df` (section 11) uses this check to choose between a linear and a nonlinear CI test.
+# Tests each directed pair `X_i(t-lag) → X_j(t)`, `lag` in `0..max_lag`, for nonlinearity: a polynomial test given the whole linear past (combined across pairs by Simes into `global_pvalue`; `is_nonlinear` when it is below `global_alpha`) and a Ramsey RESET test conditioning on `X_j(t-1)`; `pairs` restricts the tested pairs. Returns a dict with `results` (per-pair dicts with `x`, `y`, `lag`, `reset_pvalue`, `is_nonlinear`, `poly_pvalue`), `fraction_nonlinear` (of RESET tests), `global_pvalue`, `any_nonlinear`, `is_nonlinear`, `strongest`, and a human-readable `summary`. `inspect_df` (section 11) uses this check to choose between a linear and a nonlinear CI test.
 #
 # ```python
 # from causalts.utils.linearity import check_linearity

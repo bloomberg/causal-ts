@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/feature_selection.ipynb)
+
+# %% [markdown]
 # # Causal Feature Selection — a mini-tutorial
 #
 # Suppose you want to **predict one variable** in a multivariate time series — a
@@ -65,6 +68,12 @@
 # The single most important convention is a fixed **role → colour** map — every
 # feature the tool returns has a *role* (parent, child, spouse, self, …) and that
 # role keeps the same colour in every graph and bar chart below.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import time

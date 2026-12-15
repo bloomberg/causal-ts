@@ -6,6 +6,26 @@ from __future__ import annotations
 import numpy as np
 
 
+def _fill_c_nodes(kwargs, n_nodes, n_c, names=None):
+    """Give the last *n_c* of *n_nodes* graph nodes (the C nodes, which the
+    algorithm adds) the theme's ``c_node`` fill, unless the caller set
+    ``special_nodes`` or ``val_matrix``: plot_graph stops colouring nodes by
+    value once ``special_nodes`` is set. Keys are the plotted *names* when
+    they cover every node (plot_graph resolves keys as names first, so an
+    index key could hit an integer-named variable), else indices."""
+    if n_c <= 0 or kwargs.get("special_nodes") is not None:
+        return
+    if kwargs.get("val_matrix") is not None:
+        return
+    from .plotting._theme import theme_color
+
+    fill = theme_color(None, "c_node")
+    use_names = names is not None and len(names) == n_nodes
+    kwargs["special_nodes"] = {
+        (names[i] if use_names else i, 0): fill for i in range(n_nodes - n_c, n_nodes)
+    }
+
+
 def _resolve_var_names(var_names, fallback):
     """Return ``var_names`` as a list, falling back without truthiness checks.
 
@@ -99,6 +119,11 @@ class CausalResult:
             :meth:`~causalts.cdnots.result.CdnotsResult.to_marks`;
             ``"bidirected"`` and ``"drop"`` re-render the binary graph. Only
             available on results that carry a CPDAG (CDNOTS / CDNOTS+).
+        **kwargs
+            Passed to :func:`~causalts.plotting.plot_graph`. C nodes, which
+            the algorithm adds, are filled with the theme's ``c_node`` colour
+            unless ``special_nodes`` or ``val_matrix`` is given (plot_graph
+            stops colouring nodes by value once ``special_nodes`` is set).
         """
         from .plotting._core import plot_graph
 
@@ -108,6 +133,9 @@ class CausalResult:
             graph = self.to_marks()
         else:
             graph = self.to_binary(undirected=undirected)
+        n_obs = len(_resolve_var_names(None, getattr(self, "var_names", None)) or [])
+        if n_obs:
+            _fill_c_nodes(kwargs, graph.shape[0], graph.shape[0] - n_obs)
 
         return plot_graph(
             graph=graph,

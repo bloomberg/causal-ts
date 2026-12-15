@@ -2,6 +2,13 @@
 
 Hands-on notebooks covering algorithms, CI tests, and the full discovery-to-estimation pipeline.
 
+To run a notebook without installing anything, click the **Open in Colab**
+badge at its top. Its first code cell installs causal-ts from the GitHub
+`main` branch, with any extras the notebook needs, when it runs in Google Colab
+(about a minute), and does nothing elsewhere. To run the notebooks locally,
+install causal-ts from a clone of the repository (`pip install -e .`, plus any
+extras a notebook names) and open them in Jupyter.
+
 ## Tutorials
 
 <div class="ct-gallery">
@@ -26,7 +33,7 @@ Hands-on notebooks covering algorithms, CI tests, and the full discovery-to-esti
   <span class="ct-gallery-title">Agentic Discovery</span>
 </a>
 
-<a href="../tutorial.html" class="ct-gallery-item" data-tooltip="Full walkthrough of CDNOTS, CEDAR and GRACE (with CDNOTS+ as GRACE's candidate graph) — data generation, CI tests, discovery, evaluation, and visualization.">
+<a href="../tutorial.html" class="ct-gallery-item" data-tooltip="Start here: one system with a known graph, from inspect_df and discover_df to reading and scoring the graph, choosing a CI test and an algorithm (CDNOTS+ then REAP), background knowledge and one effect estimate.">
   <img src="../_static/img/thumbnails/tutorial_thumb.png" alt="Tutorial" />
   <span class="ct-gallery-title">Tutorial</span>
 </a>

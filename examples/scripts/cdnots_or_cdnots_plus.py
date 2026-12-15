@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/cdnots_or_cdnots_plus.ipynb)
+
+# %% [markdown]
 # # CDNOTS or CDNOTS+?
 #
 # Both discover causal structure in nonstationary time series, and both use the
@@ -39,6 +42,12 @@
 #
 # CDNOTS+ is the safer default. The rest of this notebook shows why, and where
 # the difference comes from.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings; warnings.filterwarnings('ignore')

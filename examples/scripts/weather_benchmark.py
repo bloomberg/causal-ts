@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/weather_benchmark.ipynb)
+
+# %% [markdown]
 # # ERCOT Synthetic Weather Benchmark
 #
 # A real-world-inspired benchmark dataset for causal discovery on nonstationary multivariate time series.
@@ -29,6 +32,12 @@
 # - Cloud self-AR at lag 1
 # - 6 spatial wind→wind edges at lag 1 (south-to-north: KCRP→KIAH→KDFW→KSPS, KAMA→KSPS, KELP→KMAF, KMAF→KABI)
 # - Same-station wind→cloud at lag 0 (contemporaneous)
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import sys

@@ -39,10 +39,10 @@ The report has six blocks:
 |-----|----------|
 | `schema_version` | Integer, bumped on breaking changes to this contract |
 | `data` | `n_rows`, `n_vars`, `var_names`, `missing_by_col`, `constant_cols`, `discrete_cols` |
-| `facts` | Linearity fraction, per-column ADF+KPSS (non)stationarity and its `form`, PACF-suggested max lag, `latent_factor` (`detected`, `spectral_ratio`, `tau`), `variance_dependence` (`detected`, `n_pairs`, `pairs`: lagged variables that change another's noise scale only; `reason` when `detected` is null: `not_applicable`, `too_large` or `unavailable`) |
+| `facts` | `linearity` (`is_nonlinear`: one lagged pair significant after correcting for all lagged pairs, by a polynomial test given the full past; when that test cannot run, the RESET share above 0.2 instead, and `global_pvalue` is null: `max_lag` is 0, too few complete rows for the full-past design (wide or short data, or heavy missingness), or every lagged pair's polynomial p-value is NaN (all causes binary or constant); `global_pvalue`, `strongest` pair, `fraction_nonlinear` of RESET tests, `max_lag` tested, `control_lag` used: past lags controlled for, fewer on short or wide data, and lags above it are not tested), per-column ADF+KPSS (non)stationarity and its `form`, PACF-suggested max lag, `latent_factor` (`detected`, `spectral_ratio`, `tau`), `variance_dependence` (`detected`, `n_pairs`, `pairs`: lagged variables that change another's noise scale only; `reason` when `detected` is null: `not_applicable`, `too_large` or `unavailable`) |
 | `recommendation` | `algorithm`, `ci_test`, `refine`, `refine_params`, `include_C`, `c_preset`, `max_lag`, `params`, `rationale` |
 | `cost_class` | `cheap`, `moderate`, or `expensive` — how heavy the recommended run is |
-| `warnings` | Data-health flags (heavy missingness, constant columns, too few rows, more variables than time steps), and a note when the variance-dependence or latent-factor check ran with a few missing values interpolated |
+| `warnings` | Data-health flags (heavy missingness, constant columns, too few rows, more variables than time steps), and a note when the linearity, variance-dependence or latent-factor check ran with a few missing values interpolated |
 
 The recommendation is always `algorithm: cdnots`, with a CI test chosen from the
 facts (`cmiknn-mixed` for discrete/mixed columns, `rcot` when variance-only
@@ -371,7 +371,7 @@ causal-ts generate [OPTIONS]
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--dataset` | — | Built-in dataset: `ex1` (5-Node Nonlinear System), `ex2` (6-Node Linear VAR), `ex3` (Cascade Network 11-Node), `henon` (Hénon Chain), `lorenz96` (Lorenz-96), `ex1_nonstationary` (5-Node Nonstationary System), `confounded_trends` (Confounded Trends 7-Node), `mixed_a` / `mixed_b` / `mixed_c` (mixed discrete-continuous), `ercot_weather` (ERCOT Wind & Cloud), and topology presets `scale_free` / `scale_free_dense` / `erdos_renyi` / `erdos_renyi_dense` / `small_world` / `small_world_dense` |
+| `--dataset` | — | Built-in dataset: `ex1` (5-Node Nonlinear System), `ex2` (6-Node Linear VAR), `ex3` (Cascade Network 11-Node), `henon` (Hénon Chain), `lorenz96` (Lorenz-96), `ex1_nonstationary` (5-Node Nonstationary System), `confounded_trends` (Confounded Trends 7-Node), `tutorial` (Tutorial System 6-Node), `mixed_a` / `mixed_b` / `mixed_c` (mixed discrete-continuous), `ercot_weather` (ERCOT Wind & Cloud), and topology presets `scale_free` / `scale_free_dense` / `erdos_renyi` / `erdos_renyi_dense` / `small_world` / `small_world_dense` |
 | `-n, --n-vars INT` | `5` | Number of variables (random generation) |
 | `--n-links INT` | auto | Number of cross-variable links |
 | `--max-lag INT` | `3` | Maximum lag |

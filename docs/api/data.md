@@ -39,6 +39,8 @@ of the cross edges). All are off by default and leave the output unchanged.
 
 .. autofunction:: causalts.synthetic_data.synthetic_datasets.confounded_trends
 
+.. autofunction:: causalts.synthetic_data.synthetic_datasets.tutorial_system
+
 .. autofunction:: causalts.synthetic_data.synthetic_datasets.lorenz96
 ```
 

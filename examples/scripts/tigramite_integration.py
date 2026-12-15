@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/tigramite_integration.ipynb)
+
+# %% [markdown]
 # # Tigramite Integration
 #
 # Run tigramite's discovery algorithms (PCMCI+, PCMCI, LPCMCI, PC-stable, etc.) from within causal-ts and feed results directly into the full effects/forecasting/query pipeline.
@@ -24,6 +27,12 @@
 # 4. Generic dispatcher (`run_tigramite`) for other algorithms
 # 5. Head-to-head comparison: CDNOTS and CDNOTS+ vs PCMCI+ and PCMCI on ex3, plus a nonlinear example
 # 6. Downstream integration: effects, queries, forecasting on tigramite outputs
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[dowhy,tigramite] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings

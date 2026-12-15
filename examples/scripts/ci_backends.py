@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/ci_backends.ipynb)
+
+# %% [markdown]
 # # NumPy vs torch backends
 #
 # causal-ts picks the array library a conditional-independence (CI) test runs on when you
@@ -27,6 +30,12 @@
 #
 # PyTorch is optional. Everything runs after `pip install causalts`; the cells that compare
 # against torch are skipped unless `pip install "causalts[torch]"` is installed.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 # %matplotlib inline

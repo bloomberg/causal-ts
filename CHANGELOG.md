@@ -11,6 +11,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+* `load_dataset("tutorial")` (`tutorial_system`): the six-variable system
+  behind the rebuilt tutorial, with one lag-0 link, one nonlinear link, a time
+  trend in one variable and a planted lagged effect whose true value is
+  returned. `tutorial.ipynb` is rebuilt around it: inspect, discover, read
+  and score the graph, a CI-test overview, CDNOTS+ with REAP, background
+  knowledge and one native effect estimate; it runs in seconds on a CPU.
+* "Open in Colab" badges on the example notebooks. A first code cell installs
+  causal-ts from the GitHub `main` branch, with the extras the notebook needs,
+  only when it runs in Google Colab.
 * `generate_scp`, a benchmark generator for structural causal processes: one
   call sets the mechanism (linear, nonlinear, MLP, threshold, spline,
   interaction), the topology, the noise regime, latent confounding, an optional
@@ -172,6 +181,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+* `result.plot()` fills C nodes with a colour of their own (theme key
+  `c_node`, the interactive viewer's C-node yellow), since the algorithm adds
+  them. Passing `special_nodes` or `val_matrix` keeps the previous look, as
+  does Cedar's plot, which colours nodes by its `val_matrix` by default.
+* `dfcit` and `linsig` are now marked slow per call (`CITestSpec.expensive`),
+  like `kci` and the `cmiknn` tests; at T=2000 they cost as much per call as
+  `kci`. `inspect_df` reports `cost_class="expensive"` for them.
+* `inspect_df` / `causal-ts inspect` now call data nonlinear when one lagged
+  pair is significant after correcting for all lagged pairs, instead of when
+  RESET rejects in more than 20% of pairs. A single strong nonlinear link
+  (such as `1.2*cos(X2(t-2))` in an otherwise linear system) now gets
+  `raft`; before it got `parcorr`. `check_linearity` adds a polynomial test
+  given every variable's past and a quadratic trend (each pair must pass both
+  an F-test and an HC3 robust Wald test), combined across pairs by Simes at
+  `global_alpha=0.01`; inspect tests lags 0 to min(suggested max lag, 3),
+  not 0 to 1, and controls for 5 past lags (`control_lag`). Over 83
+  simulated linear settings (50 seeds each, including trends, random walks,
+  heavy tails, GARCH noise and VAR orders up to 5) it flags at most 6% of
+  runs in any setting (the old rule flagged 36% on average), and it catches
+  85% of runs across 25 nonlinear settings (was 20%). Lag-0 pairs are left
+  out of the new test, since with non-Gaussian noise a linear contemporaneous
+  link reads as curved; links acting only at lag 0, and any link at T=200, are
+  caught less often. With `max_lag=0`, too few complete rows or only binary
+  or constant causes, it falls back to the 20% rule and warns. New keys:
+  `global_pvalue`, `any_nonlinear`, `is_nonlinear`, `strongest`, per-pair
+  `poly_pvalue`, the `control_lag` parameter, and `global_pvalue`, `strongest`, `max_lag` in
+  `facts["linearity"]`; `fraction_nonlinear` now spans the tested lags.
 * `apply_confounding`: `ground_truth_ancestral` closes every path whose interior
   is latent (chains of any length, not one hidden node); paths whose summed lag
   exceeds `max_lag` are left out and listed in `ancestral_truncated_pairs`.

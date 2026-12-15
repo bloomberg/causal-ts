@@ -13,11 +13,20 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/plotting.ipynb)
+
+# %% [markdown]
 # # Graph Plotting
 #
 # Static causal-graph plots: themes, `plot_graph` layouts and position reuse, `plot_time_series_graph`, custom edge colours, target node highlighting, subgraph extraction, and a customization reference.
 #
 # Other visualization notebooks: [graph plotting](plotting.ipynb) · [interactive graphs](plotting_interactive.ipynb) · [evaluation & diagnostics](plotting_evaluation.ipynb) · [lags & lead-lag](plotting_lags.ipynb) · [exploratory data plots](plotting_data.ipynb).
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings

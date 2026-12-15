@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/score_based_step_by_step.ipynb)
+
+# %% [markdown]
 # # How Score-Based Causal Discovery Works — Step by Step
 #
 # **Score-based causal discovery** treats graph learning as model selection. Instead of
@@ -82,6 +85,12 @@
 # > **Score equivalence.** A well-behaved score such as Gaussian BIC gives the *same* score
 # > to every DAG in a Markov equivalence class. That is a feature: observational data
 # > contain no basis for preferring one member over another.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings

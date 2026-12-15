@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/pc_step_by_step.ipynb)
+
+# %% [markdown]
 # # How the PC Algorithm Works — Step by Step
 #
 # The **PC algorithm** is the classic method for *causal discovery*: given nothing but a
@@ -42,6 +45,12 @@
 # > That keeps the orientation problem visible — in a time series, temporal order already
 # > orients *lagged* edges, though not contemporaneous ones. Section 10 puts the time axis
 # > back. Long plotting cells are collapsed; expand them if you want the details.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings

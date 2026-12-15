@@ -138,6 +138,10 @@ def test_spec_properties():
     assert resolve_ci_test("cmiknn-mixed-gpu").auto_discrete_cols
     assert not resolve_ci_test("cmiknn").auto_discrete_cols
     assert resolve_ci_test("cmiknn-gpu").expensive and resolve_ci_test("kci").expensive
+    # Measured at T=2000: dfcit and linsig cost as much per call as kci.
+    assert resolve_ci_test("dfcit").expensive and resolve_ci_test("linsig").expensive
+    assert not resolve_ci_test("rcot").expensive
+    assert not resolve_ci_test("raft").expensive
 
 
 @pytest.mark.parametrize("name", ["parcorr", "parcorr-gpu", "kci", "cmiknn-gpu"])

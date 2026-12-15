@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/agentic_discovery.ipynb)
+
+# %% [markdown]
 # # Agentic Causal Discovery
 #
 # **From a DataFrame to a causal graph in six steps: load, inspect, discover (with an optional refinement), visualize, score, and check stability.**
@@ -38,6 +41,12 @@
 # causal-ts inspect data.csv          # data health + a recommended config
 # causal-ts discover data.csv --json  # run discovery, print the edge list
 # ```
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings

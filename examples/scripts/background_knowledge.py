@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/background_knowledge.ipynb)
+
+# %% [markdown]
 # # Background knowledge for causal discovery
 #
 # `CausalKnowledge` stores constraints that a supported discovery algorithm enforces
@@ -38,6 +41,12 @@
 # 8. When lag-0 knowledge removes an adjacency (Example 12)
 #
 # The GRACE comparison needs the `grace` extra (PyTorch and Lightning): `pip install "causalts[grace]"`; everything else runs on a plain install.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[grace,tigramite] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import importlib.util

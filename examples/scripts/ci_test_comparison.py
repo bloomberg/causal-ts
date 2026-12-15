@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/ci_test_comparison.ipynb)
+
+# %% [markdown]
 # # CI Test Comparison
 #
 # Benchmark of the built-in continuous-data CI tests across four datasets and two sample
@@ -33,6 +36,12 @@
 #
 # > **See also:** `tutorial.ipynb` for a narrative walkthrough of CDNOTS/CEDAR/GRACE with a subset of these tests.
 # > For mixed discrete-continuous data see `mixed_data.ipynb`. `LinSig` (covered below) is designed for SDE/stochastic-process data.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import time

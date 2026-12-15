@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/missing_values.ipynb)
+
+# %% [markdown]
 # # Missing data in causal discovery
 #
 # ### Overview
@@ -88,6 +91,12 @@
 #
 # The same two synthetic systems are reused throughout: a six-variable linear VAR and a nonlinear Hénon chain. Long helper cells are tagged `hide-input` so documentation builds can collapse simulation plumbing without sacrificing reproducibility.
 #
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings

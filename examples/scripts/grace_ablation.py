@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/grace_ablation.ipynb)
+
+# %% [markdown]
 # # GRACE Ablations: Lag Misspecification and Non-Additive Data
 #
 # Two focused ablation experiments, both with GRACE at its defaults, starting from the CDNOTS graph:
@@ -24,6 +27,12 @@
 # Lorenz-96 dynamics (indices cyclic): $\dfrac{dx_i}{dt} = (x_{i+1} - x_{i-2})\, x_{i-1} - x_i + F$
 #
 # Needs the `grace` extra (PyTorch and Lightning): `pip install "causalts[grace]"`.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[grace] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import time

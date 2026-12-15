@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/dowhy_latent_confounders.ipynb)
+
+# %% [markdown]
 # # Latent Confounding and DoWhy
 #
 # In a discovery-to-estimation workflow, effect identification depends on the causal assumptions encoded in the learned graph. When that graph is estimated from data, those assumptions include both the returned edges and the conditions under which the discovery procedure is valid.
@@ -30,6 +33,12 @@
 #
 # > **Scope.** LUCID is a structural post-processing method with its own regime assumptions. It can improve the observed-variable graph; it does not turn an unobserved confounder into an observed adjustment variable.
 #
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[dowhy,tigramite] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings

@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/multi_c_nonstationarity.ipynb)
+
+# %% [markdown]
 # # Multi-Dimensional C Node: Nonstationarity Basis Functions
 #
 # CDNOTS uses a **C node** (nonstationarity indicator) to detect and orient
@@ -36,6 +39,12 @@
 # Or supply any `(T, k)` array via `c_array=...` for full control.
 #
 # Sections 5 and 8 add **CEDAR** results alongside CDNOTS for both datasets, with side-by-side comparison bar charts.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings
