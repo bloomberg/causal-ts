@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/beginners_guide.ipynb)
+
+# %% [markdown]
 # # Beginner's Guide to Causal Discovery
 #
 # This guide is for anyone who wants to understand what causal discovery is, why it matters, and how to use the `causal-ts` library — without needing a background in statistics or machine learning.
@@ -28,6 +31,12 @@
 # ---
 #
 # > **Prerequisites:** Basic Python, NumPy, and Pandas. No statistics background needed.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings

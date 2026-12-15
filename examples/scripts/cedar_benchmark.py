@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/cedar_benchmark.ipynb)
+
+# %% [markdown]
 # # CEDAR Benchmark: Scaling vs CDNOTS+
 #
 # How do the two discovery algorithms compare as dimensionality grows?
@@ -23,6 +26,12 @@
 # | **CEDAR** | Pairwise minimum-lag | O(d²) — two tests per pair | Fast, precise, scales well |
 #
 # Benchmark: sparse mixed linear/nonlinear SCP, T=300, max_lag=2, 4 seeds, CPU only.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings; warnings.filterwarnings('ignore')

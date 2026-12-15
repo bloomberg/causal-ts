@@ -90,16 +90,16 @@ def _nonlinear_var(T=400, seed=0):
 def test_missing_values_keep_nonlinearity_detection():
     """One NaN per column made every RESET p-value NaN, read as linear."""
     df = _nonlinear_var()
-    full = inspect_df(df)["facts"]["linearity"]["fraction_nonlinear"]
-    assert full > 0.2
+    full = inspect_df(df)["facts"]["linearity"]
+    assert full["is_nonlinear"] and full["global_pvalue"] < 1e-4
     rng = np.random.default_rng(1)
     for c in df.columns:
         df.loc[rng.choice(len(df), 4, replace=False), c] = np.nan
-    report = inspect_df(df)
-    assert report["facts"]["linearity"]["fraction_nonlinear"] == pytest.approx(
-        full, abs=0.1
+    lin = inspect_df(df)["facts"]["linearity"]
+    assert lin["fraction_nonlinear"] == pytest.approx(
+        full["fraction_nonlinear"], abs=0.1
     )
-    assert report["facts"]["linearity"]["is_nonlinear"]
+    assert lin["is_nonlinear"] and lin["global_pvalue"] < 1e-4
 
 
 def test_max_lag_override():

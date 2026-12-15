@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/cedar_lag_selection.ipynb)
+
+# %% [markdown]
 # # CEDAR : Choosing a Lag Selection Method
 #
 # CEDAR Phase 0 selects the most predictive lag per variable pair before running any CI test.
@@ -35,6 +38,12 @@
 # |---|---|---|
 # | `t_test` | Asymptotic t-test, no permutation | **Default** — far faster than permutation (ratio printed in section 2), n ≥ 20 |
 # | `circular_shift` | Circular-shift permutation | Strict FPR control on short AR series |
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings
@@ -227,17 +236,17 @@ print(f"circular_shift / t_test runtime: {t_ratio:.0f}x")
 # | `circular_shift` | Short, strongly autocorrelated series at small d, where the BH cutoff α/m is not far below 1/(n_permutations+1); otherwise raise `n_permutations` above m/α |
 #
 # The linearity check below uses the same rule as `inspect_df`: data count as
-# nonlinear when more than 20% of the Ramsey RESET tests reject linearity.
+# nonlinear when one pair is significant after correcting for all pairs tested.
 
 # %%
 from causalts.utils.linearity import check_linearity
 
-# RESET test conditions on Y_j(t-1) to absorb VAR autocorrelation,
-# avoiding the inflated false positive rate of simple bivariate regressions.
-lin_report = check_linearity(df)
-frac = lin_report["fraction_nonlinear"]
-print(f"Ramsey RESET (AR-controlled): {frac:.1%} of tests reject linearity")
-if frac > 0.2:
+# Same check and rule as inspect_df: a polynomial test per pair given the whole
+# linear past, combined across pairs (Simes); one significant pair is enough.
+lin_report = check_linearity(df, max_lag=3)
+print(f"Global polynomial test: p = {lin_report['global_pvalue']:.3f}")
+print(f"Ramsey RESET (AR-controlled): {lin_report['fraction_nonlinear']:.1%} of tests reject")
+if lin_report["is_nonlinear"]:
     print("→ nonlinear: keep the default 'partial_dcor' (or 'dcor')")
 else:
     print("→ appears linear: 'pearson' is a faster option; 'partial_dcor' remains valid")

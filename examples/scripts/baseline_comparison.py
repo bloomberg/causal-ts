@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/baseline_comparison.ipynb)
+
+# %% [markdown]
 # # Baseline Comparison: Constraint-Based vs. Standard Methods
 #
 # This notebook compares causal-ts discovery algorithms (CDNOTS, CDNOTS+, CEDAR) against
@@ -73,6 +76,12 @@
 # > to determine edges. LASSO-VAR and Granger both fit a cross-validated LASSO (`LassoCV`)
 # > VAR and count non-zero coefficients as edges, so they are expected to return identical
 # > graphs. GES/LGES/TGES and constraint-based methods produce edges directly.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings

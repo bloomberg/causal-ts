@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/ci_test_selection.ipynb)
+
+# %% [markdown]
 # # Choosing a CI Test for Time-Series Causal Discovery
 #
 # Constraint-based discovery calls a conditional-independence (CI) test thousands of times,
@@ -90,7 +93,7 @@
 # **Which mechanism do you have?** The mechanism is rarely known, so the table names a set of
 # tests to compare rather than a single test. Plotting each variable against its lagged
 # candidate parents, or a RESET-type test on linear residuals, indicates how strong the
-# nonlinearity is; `causalts.utils.linearity.check_linearity` runs a RESET test per pair, and
+# nonlinearity is; `causalts.utils.linearity.check_linearity` runs a RESET and a polynomial test per pair, and
 # `inspect_df` reports it with other data-health checks. At $T \ge 150$ with an uncertain mechanism, run `parcorr` at
 # $\alpha=0.01$ alongside `rcot` or `kci` and check whether the graphs agree.
 #
@@ -104,6 +107,12 @@
 #
 # All of this is specific to a CDNOTS-style search: a pilot with PCMCI+ ranked the tests
 # differently (Section 7).
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import time

@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/cedar_deep_dive.ipynb)
+
+# %% [markdown]
 # # CEDAR Deep Dive
 #
 # ## What is CEDAR?
@@ -69,6 +72,12 @@
 # 9. Effect estimation (DoWhy)
 # 10. Missing values
 # 11. **Nonstationary time series (C node)** — include_C=True absorbs shared trends; confounded_trends demo
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[dowhy] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings

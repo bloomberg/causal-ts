@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/regime_discovery.ipynb)
+
+# %% [markdown]
 # # Regime-Conditional Causal Discovery
 #
 # Many real-world systems exhibit **variable-lag causal relationships** — the propagation delay between variables changes depending on the system's operating regime. Examples:
@@ -28,6 +31,12 @@
 # 3. **Aggregating** per-regime graphs into a summary
 #
 # This notebook demonstrates the approach on synthetic data with known regime-dependent lags. A mean-shift example walks through the workflow with PELT; then six changepoint detectors (eight configurations, counting two CUSUM targets and HMM with a fixed or automatic number of regimes) are compared on three further types of regime change (variance shift, shape shift, gradual drift). §10 applies the approach to the Elbe river benchmark.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[tigramite] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip" hmmlearn
 
 # %%
 import logging

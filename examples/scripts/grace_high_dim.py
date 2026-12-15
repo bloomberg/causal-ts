@@ -13,11 +13,20 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/grace_high_dim.ipynb)
+
+# %% [markdown]
 # # GRACE for High-Dimensional Time Series (d=30)
 #
 # This notebook runs GRACE (Gated Refinement for Accurate Causal Edge discovery) on a 30-variable causal system, where constraint-based methods such as CDNOTS keep many false edges, and compares it with CDNOTS on the same data.
 #
 # Needs the `grace` extra (PyTorch and Lightning): `pip install "causalts[grace]"`.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[grace] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import time

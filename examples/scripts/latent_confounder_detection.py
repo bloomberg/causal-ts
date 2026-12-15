@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/latent_confounder_detection.ipynb)
+
+# %% [markdown]
 # # Unobserved Confounders: Diagnosis and Repair
 #
 # Ice cream sales and shark attacks rise and fall together. Ban ice cream and nobody is
@@ -32,6 +35,12 @@
 # 2. See why there is no one-line patch.
 # 3. Diagnose *which kind* of confounding a dataset has.
 # 4. Repair it with **LUCID**, the deconfounding layer in this library.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings

@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/custom_ci_test.ipynb)
+
+# %% [markdown]
 # # Plugging a Custom CI Test into causal-ts
 #
 # causal-ts is designed so that any conditional-independence test can be registered in three steps:
@@ -27,6 +30,12 @@
 # This notebook walks through a complete worked example: a **Spearman partial-correlation**
 # test — partial correlation computed on rank-transformed data, which catches monotone
 # nonlinear relationships that plain (Pearson) partial correlation misses.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings; warnings.filterwarnings('ignore')

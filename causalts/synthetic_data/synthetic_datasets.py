@@ -481,6 +481,98 @@ def ex3(seed=42, T=300):
     }
 
 
+def tutorial_system(seed=7, T=500, trend=3.0):
+    """Six-variable system used by the tutorial notebook.
+
+    Sparse, stable and fully observed (no hidden common causes, no missing
+    values, all continuous), with one of each feature the tutorial explains:
+    autoregressive self-links, lagged cross-links, one contemporaneous link,
+    one nonlinear link, one variable with a time trend (so the C node helps),
+    and one linear lagged effect whose true size is known.
+
+    Parameters
+    ----------
+    seed : int
+        Random seed.
+    T : int
+        Number of time steps.
+    trend : float
+        Size of the linear trend in ``X4`` over the whole sample (0 removes it).
+
+    Notes
+    -----
+    Equations, with independent standard-normal noise ``e`` per variable and
+    ``s = t / T``::
+
+        X0 = 0.5*X0_{t-1} + e
+        X1 = 0.4*X1_{t-1} + 0.6*X0_{t-1} + e                 (planted effect)
+        X2 = 0.5*X2_{t-1} + 0.5*X1_t + e                     (contemporaneous)
+        X3 = 0.4*X3_{t-1} + 1.2*cos(X2_{t-2}) + e             (nonlinear)
+        X4 = 0.5*X4_{t-1} + 0.4*X3_{t-1} + trend*s + e        (time trend)
+        X5 = 0.4*X5_{t-1} + 0.5*X4_{t-1} - 0.4*X0_{t-2} + e
+
+    Returns
+    -------
+    dict
+        ``"df"`` (T rows, columns ``X0``-``X5``), ``"max_lag"`` (2),
+        ``"ground_truth"`` (``(6, 6, 3)``, ``[cause, effect, lag]``, links among
+        the six variables only), ``"weights"`` (same shape; linear coefficients,
+        NaN for the nonlinear link), ``"c_targets"`` (the variables the time
+        trend enters directly), ``"effect"`` (the planted effect:
+        ``treatment``, ``outcome``, ``lag`` and its true ``value``, which is
+        also the total effect of ``X0(t-1)`` on ``X1(t)``), ``"var_names"`` and
+        ``"name"``.
+    """
+    max_lag = 2
+    d = 6
+    rng = np.random.default_rng(seed)
+    burn = 100
+    n = T + burn
+    e = rng.standard_normal((n, d))
+    x = np.zeros((n, d))
+    for t in range(max_lag, n):
+        s = max(t - burn, 0) / T
+        x[t, 0] = 0.5 * x[t - 1, 0] + e[t, 0]
+        x[t, 1] = 0.4 * x[t - 1, 1] + 0.6 * x[t - 1, 0] + e[t, 1]
+        x[t, 2] = 0.5 * x[t - 1, 2] + 0.5 * x[t, 1] + e[t, 2]
+        x[t, 3] = 0.4 * x[t - 1, 3] + 1.2 * np.cos(x[t - 2, 2]) + e[t, 3]
+        x[t, 4] = 0.5 * x[t - 1, 4] + 0.4 * x[t - 1, 3] + trend * s + e[t, 4]
+        x[t, 5] = 0.4 * x[t - 1, 5] + 0.5 * x[t - 1, 4] - 0.4 * x[t - 2, 0] + e[t, 5]
+    var_names = [f"X{i}" for i in range(d)]
+    df = pd.DataFrame(x[burn:], columns=var_names)
+
+    G = np.zeros((d, d, max_lag + 1), dtype=np.int8)
+    W = np.zeros((d, d, max_lag + 1), dtype=float)
+    links = [
+        (0, 0, 1, 0.5),
+        (1, 1, 1, 0.4),
+        (0, 1, 1, 0.6),
+        (2, 2, 1, 0.5),
+        (1, 2, 0, 0.5),
+        (3, 3, 1, 0.4),
+        (2, 3, 2, np.nan),  # 1.2 * cos(X2_{t-2})
+        (4, 4, 1, 0.5),
+        (3, 4, 1, 0.4),
+        (5, 5, 1, 0.4),
+        (4, 5, 1, 0.5),
+        (0, 5, 2, -0.4),
+    ]
+    for i, j, lag, w in links:
+        G[i, j, lag] = 1
+        W[i, j, lag] = w
+
+    return {
+        "df": df,
+        "max_lag": max_lag,
+        "ground_truth": G,
+        "weights": W,
+        "c_targets": ["X4"] if trend else [],
+        "effect": {"treatment": "X0", "outcome": "X1", "lag": 1, "value": 0.6},
+        "var_names": var_names,
+        "name": "Tutorial System (6-Node)",
+    }
+
+
 def henon_chain(seed=42, T=200, Q=0.5, M=5, bounded_start=False):
     """Coupled (Henon-style) chain with nearest-neighbor nonlinear coupling.
 
@@ -599,6 +691,7 @@ DATASET_FUNCS = {
     "ex3": ex3,
     "ex1": ex1_nl,
     "ex1_nonstationary": ex1_nonstationary,
+    "tutorial": tutorial_system,
     "confounded_trends": confounded_trends,
     "henon": henon_chain,
     "ercot_weather": ercot_weather,
@@ -617,7 +710,8 @@ def load_dataset(name, **kwargs):
         One of ``"ex1"`` (:func:`ex1_nl`), ``"ex2"`` (:func:`ex2`), ``"ex3"``
         (:func:`ex3`), ``"henon"`` (:func:`henon_chain`), ``"lorenz96"``
         (:func:`lorenz96`), ``"ex1_nonstationary"`` (:func:`ex1_nonstationary`),
-        ``"confounded_trends"`` (:func:`confounded_trends`), ``"ercot_weather"``
+        ``"confounded_trends"`` (:func:`confounded_trends`), ``"tutorial"``
+        (:func:`tutorial_system`), ``"ercot_weather"``
         (:func:`~causalts.synthetic_data.weather_datasets.ercot_weather`),
         ``"mixed_a"``, ``"mixed_b"``, ``"mixed_c"``
         (:mod:`~causalts.synthetic_data.mixed_datasets`), or

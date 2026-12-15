@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/probabilistic_queries.ipynb)
+
+# %% [markdown]
 # # Probabilistic Queries on Causal Graphs
 #
 # After discovering a causal graph, we often want to answer probabilistic "what-if" questions:
@@ -29,6 +32,12 @@
 # 4. Comparing interventional vs observational answers
 # 5. Kernel bandwidth for soft conditioning
 # 6. The standalone query functions
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[dowhy] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings

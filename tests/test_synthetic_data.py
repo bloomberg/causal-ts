@@ -247,6 +247,7 @@ _EXPECTED_REGISTERED_DATASETS = [
     "scale_free_dense",
     "small_world",
     "small_world_dense",
+    "tutorial",
 ]
 
 

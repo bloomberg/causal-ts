@@ -42,6 +42,12 @@ SCHEMA_VERSION = 1
 _MODERATE_CI_TESTS = {"splitkci", "dfcit", "rcot", "rift"}
 _EXPENSIVE_ALGORITHMS = {"grace", "grace-ss"}
 _HIGH_DIM = 15
+# Most lags the linearity check tests (lags 0..min(suggested max lag, this)).
+_LINEARITY_MAX_LAG = 3
+# Past lags its polynomial test controls for (fewer when rows are short). The
+# null needs the controls to cover the process order, and the PACF-based
+# suggestion, which reads own lags only, can miss a longer cross lag.
+_LINEARITY_CONTROL_LAG = 5
 # Most lags at which the variance-dependence check tests scale effects (its mean
 # model uses the suggested max lag). Longer blocks cost power and, on strongly
 # persistent drivers, calibration.
@@ -53,7 +59,8 @@ _VARIANCE_CHECK_BUDGET = 2.5e7
 # Largest missing share (of all values, and of any one column) the
 # variance-dependence and latent-factor checks run on after interpolating the
 # gaps; above it they are reported as not checked rather than run on mostly
-# made-up data.
+# made-up data. The linearity check then runs on the raw data, dropping
+# incomplete rows.
 _GAP_FILL_MAX_MISSING = 0.2
 _GAP_FILL_MAX_COL_MISSING = 0.5
 # Smallest share of rows the two checks may run on once the rows before a
@@ -456,14 +463,21 @@ def _gap_fill_warning(facts, gap_filled, n_used, n_rows):
     ran = [
         label
         for key, label in (
+            ("linearity", "linearity"),
             ("variance_dependence", "variance-dependence"),
             ("latent_factor", "latent-factor"),
         )
-        if facts[key]["detected"] is not None
+        if (
+            facts[key]["n_tested"] > 0
+            if key == "linearity"
+            else facts[key]["detected"] is not None
+        )
     ]
     if not ran:
         return []
-    checks = " and ".join(ran) + (" checks" if len(ran) > 1 else " check")
+    checks = (", ".join(ran[:-1]) + " and " + ran[-1] if len(ran) > 1 else ran[0]) + (
+        " checks" if len(ran) > 1 else " check"
+    )
     parts = []
     if gap_filled in ("interpolated", "both"):
         parts.append("the missing values linearly interpolated")
@@ -476,6 +490,35 @@ def _gap_fill_warning(facts, gap_filled, n_used, n_rows):
         f"The {checks} ran with {' and '.join(parts)}, so treat the result as "
         "approximate."
     ]
+
+
+def _linearity_block(lin, var_names, max_lag):
+    """``facts["linearity"]`` from a :func:`check_linearity` result.
+
+    ``is_nonlinear`` is the global polynomial test (Simes over every pair and
+    lag ``1..max_lag``, given the full linear past) when it ran, otherwise the
+    share of pairs RESET rejects at lags ``0..max_lag`` (``> 0.2``).
+    ``global_pvalue`` is ``None`` when the polynomial test did not run
+    (``max_lag`` 0, too few complete rows, or only binary or constant causes);
+    ``strongest`` names its most
+    significant pair, as ``"X (t-lag) -> Y"``, when that test rejects (else
+    ``None``).
+    """
+    g = lin["global_pvalue"]
+    s = lin["strongest"]
+    return {
+        "fraction_nonlinear": float(lin["fraction_nonlinear"]),
+        "is_nonlinear": bool(lin["is_nonlinear"]),
+        "n_tested": int(lin["n_tested"]),
+        "global_pvalue": float(g) if np.isfinite(g) else None,
+        "strongest": (
+            f"{var_names[s['x']]} (t-{s['lag']}) -> {var_names[s['y']]}"
+            if s is not None
+            else None
+        ),
+        "max_lag": int(max_lag),
+        "control_lag": int(lin["control_lag"]),
+    }
 
 
 def _variance_dependence_block(arr, var_names, max_lag):
@@ -548,6 +591,10 @@ def recommend_config(facts, data):
       variance-only parents were detected -> ``rcot`` (full conditional
       independence, sees dependence through the variance). Otherwise nonlinear ->
       ``raft`` (fast, conditional-mean only), linear -> ``parcorr``.
+      ``facts["linearity"]["is_nonlinear"]`` comes from
+      :func:`~causalts.utils.linearity.check_linearity` (see
+      :func:`_linearity_block`): one significant lagged pair after correcting
+      for all lagged pairs is enough.
     - **Refinement** (``refine``, optional second step on the CDNOTS graph, with
       keyword arguments ``refine_params``): ``"grace"`` when variance-only parents
       were detected (its gated model keeps them, via ``grow_variance``), else
@@ -604,7 +651,9 @@ def recommend_config(facts, data):
         )
     elif nonlinear:
         ci_test = "raft"
-        reasons.append("nonlinear → raft (fast; conditional-mean dependence)")
+        strongest = facts["linearity"].get("strongest")
+        where = f" (strongest: {strongest})" if strongest else ""
+        reasons.append(f"nonlinear{where} → raft (fast; conditional-mean dependence)")
     else:
         ci_test = "parcorr"
         if data.get("n_vars", 2) < 2:
@@ -747,20 +796,22 @@ def inspect_df(df, max_lag=None):
     numeric = df.select_dtypes(include=[np.number])
     arr = numeric.to_numpy(dtype=np.float64)
 
-    lin = check_linearity(numeric)
+    suggested = max_lag if max_lag is not None else _suggested_max_lag(arr)
+    # The linearity check's polynomial test and the two checks below fit lagged
+    # models on complete rows; give them a gap-filled copy so a few missing
+    # values do not switch them off.
+    check_arr, gap_filled = _gap_filled(arr)
+    lin_lag = min(int(suggested), _LINEARITY_MAX_LAG)
+    lin = check_linearity(
+        check_arr if gap_filled else numeric,
+        max_lag=lin_lag,
+        control_lag=max(_LINEARITY_CONTROL_LAG, int(suggested)),
+    )
     stat = check_stationarity_observed(numeric)
     form = detect_trend_form(numeric)
-    suggested = max_lag if max_lag is not None else _suggested_max_lag(arr)
-    # The two checks below fit lagged models that need finite input; give them
-    # a gap-filled copy so a few missing values do not switch them off.
-    check_arr, gap_filled = _gap_filled(arr)
 
     facts = {
-        "linearity": {
-            "fraction_nonlinear": float(lin["fraction_nonlinear"]),
-            "is_nonlinear": bool(lin["fraction_nonlinear"] > 0.2),
-            "n_tested": int(lin["n_tested"]),
-        },
+        "linearity": _linearity_block(lin, [str(c) for c in numeric.columns], lin_lag),
         "stationarity": {
             "fraction_nonstationary": float(stat["fraction_nonstationary"]),
             "nonstationary_cols": [str(c) for c in stat["nonstationary_cols"]],
@@ -797,6 +848,19 @@ def inspect_df(df, max_lag=None):
             # With fewer than two columns there is no pair to test (the
             # rationale says so); this warning is for tests that failed.
             if lin["n_tested"] == 0 and data["n_vars"] >= 2
+            else []
+        )
+        + (
+            [
+                "The polynomial nonlinearity test could not run (max_lag=0, too "
+                "few complete rows for its design, or only binary or constant "
+                "causes), so nonlinearity was judged by "
+                "the RESET share (more than 20% of pairs). That rule misses single "
+                "nonlinear links and over-flags trending or heavy-tailed data."
+            ]
+            if lin["n_tested"] > 0
+            and data["n_vars"] >= 2
+            and facts["linearity"]["global_pvalue"] is None
             else []
         ),
     }

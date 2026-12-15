@@ -47,6 +47,12 @@ warnings}`. Read it — do **not** re-derive these facts yourself.
   (impute/drop) before trusting results.
 - **`facts`** — linearity, per-column (non)stationarity + its `form`, suggested
   max lag, `latent_factor`, and `variance_dependence`.
+  - **`linearity`** — `is_nonlinear: true` means at least one lagged pair is
+    nonlinear after correcting for all lagged pairs tested; `strongest` names
+    it (e.g. `"X2 (t-2) -> X3"`), so mention it to the user. One strong link is
+    enough for `raft`. Lag-0 pairs are not in that test. `global_pvalue: null`
+    means it could not run (`max_lag` 0, too few rows, or only binary or constant causes) and the decision fell
+    back to `fraction_nonlinear > 0.2` (RESET).
   - **`variance_dependence`** — `{detected, n_pairs, pairs, reason}`. `detected: true`
     means some lagged variable changes another's *noise scale* without moving its
     mean (e.g. `"X0 -> X5"`). Mean-only tools (`raft`, `parcorr`, REAP) cannot
@@ -87,7 +93,7 @@ rather than guessing.
 
 - `cost_class == "cheap"` → proceed to discovery without asking.
 - `cost_class == "moderate"` → proceed, but tell the user what you're running.
-- `cost_class == "expensive"` (large d, `kci`/`cmiknn`/`cmiknn-mixed`) →
+- `cost_class == "expensive"` (large d, `kci`/`cmiknn`/`cmiknn-mixed`/`dfcit`/`linsig`) →
   **checkpoint first.** Tell the user the config and that it may be slow, then
   offer a concrete cheaper alternative — stay **inside causal-ts** (do NOT
   suggest external tools like PCMCI/tigramite; they are optional deps and may be

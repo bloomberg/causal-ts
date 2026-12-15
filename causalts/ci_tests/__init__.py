@@ -56,7 +56,7 @@ _ALIASES = {
 #: Properties of the built-in tests (see :class:`CITestSpec`).
 _LINEAR = frozenset({"parcorr", "parcorr-hac", "fisherz"})
 _AUTO_DISCRETE = frozenset({"cmiknn-mixed"})
-_EXPENSIVE = frozenset({"kci", "cmiknn", "cmiknn-mixed"})
+_EXPENSIVE = frozenset({"kci", "cmiknn", "cmiknn-mixed", "dfcit", "linsig"})
 
 # Classes loaded from _LAZY_REGISTRY, by registry name.
 _LOADED = {}
@@ -79,7 +79,8 @@ class CITestSpec(NamedTuple):
         Takes ``discrete_cols``, which :func:`create_ci_test` detects from the
         data when not given.
     expensive : bool
-        Slow per call (kernel or nearest-neighbour cost growing faster than T).
+        Slow per call: kernel, nearest-neighbour, resampling (dfcit) or
+        signature (linsig) cost growing faster than T.
     """
 
     name: str

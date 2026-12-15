@@ -144,7 +144,7 @@ Linear partial correlation with analytic p-value (`ParCorr`).
 
 **Limitations:**
 - Assumes linear relationships — misses nonlinear edges
-- `check_linearity(df)` (or `inspect_df`) checks the assumption; a non-significant RESET test is absence of evidence, not proof of linearity
+- `check_linearity(df)` (or `inspect_df`) checks the assumption; no significant pair is absence of evidence, not proof of linearity
 
 ### `parcorr-hac`
 Partial correlation with a HAC (autocorrelation-robust) variance: the residual product

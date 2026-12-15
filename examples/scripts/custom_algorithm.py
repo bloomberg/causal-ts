@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/custom_algorithm.ipynb)
+
+# %% [markdown]
 # # Plugging a Custom Algorithm into causal-ts
 #
 # causal-ts is designed so that any causal discovery algorithm can be registered in three steps:
@@ -26,6 +29,12 @@
 #
 # This notebook walks through a complete worked example: a **Granger causality** algorithm
 # wrapped using this interface.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[dowhy] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings; warnings.filterwarnings('ignore')

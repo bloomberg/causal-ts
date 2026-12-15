@@ -3418,3 +3418,60 @@ def test_plot_lag_metrics_scaled_numbers_are_plain_black(style, kwargs):
     assert all(t.get_fontweight() == "normal" for t in texts)
     assert not any(t.get_path_effects() for t in texts)
     plt.close("all")
+
+
+def _c_node_fills(**plot_kwargs):
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import same_color
+    from matplotlib.patches import Ellipse
+
+    from causalts import discover_df
+    from causalts.plotting._theme import theme_color
+    from causalts.synthetic_data.synthetic_datasets import load_dataset
+
+    df = load_dataset("tutorial", seed=7)["df"]
+    res = discover_df(
+        df,
+        algorithm="cdnots",
+        ci_test="parcorr",
+        max_lag=2,
+        include_C=True,
+        c_preset="linear",
+    )
+    fig, ax = res.plot(**plot_kwargs)
+    fill = theme_color(None, "c_node")
+    nodes = [p for p in ax.patches if isinstance(p, Ellipse)]
+    n_c = sum(same_color(p.get_facecolor(), fill) for p in nodes)
+    plt.close("all")
+    return n_c, len(nodes)
+
+
+def test_result_plot_fills_c_nodes():
+    n_c, n_nodes = _c_node_fills()
+    assert n_c == 1 and n_nodes == 7
+    assert _c_node_fills(exclude_C=True)[0] == 0
+    # A caller's special_nodes replaces the default.
+    assert _c_node_fills(special_nodes={("X0", 0): "red"})[0] == 0
+
+
+def test_result_plot_keys_c_fill_by_name_with_integer_columns(monkeypatch):
+    # plot_graph resolves special_nodes keys as names first; with integer
+    # column labels an index key could colour a variable instead of C.
+    import causalts.plotting._core as core
+    from causalts import discover_df
+    from causalts.synthetic_data.synthetic_datasets import load_dataset
+
+    df = load_dataset("tutorial", seed=7)["df"]
+    df.columns = range(1, df.shape[1] + 1)
+    res = discover_df(
+        df,
+        algorithm="cdnots",
+        ci_test="parcorr",
+        max_lag=2,
+        include_C=True,
+        c_preset="linear",
+    )
+    seen = {}
+    monkeypatch.setattr(core, "plot_graph", lambda **kw: seen.update(kw))
+    res.plot()
+    assert set(seen["special_nodes"]) == {(name, 0) for name in res.c_node_names}
