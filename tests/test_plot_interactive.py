@@ -8,6 +8,8 @@ import re
 import shutil
 import subprocess
 import warnings
+from html.parser import HTMLParser
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -28,9 +30,30 @@ from causalts.plotting.interactive import (
 )
 from causalts.result import CausalResult
 
+# The viewer's data: a JS string literal holding JSON, between markers.
 DATA_RE = re.compile(
-    r'<script type="application/json" id="data-[0-9a-f]+">(.*?)</script>', re.S
+    r'JSON\.parse\(/\*data-[0-9a-f]+\*/("(?:[^"\\]|\\.)*")/\*end-data-[0-9a-f]+\*/\)'
 )
+
+
+def parsed(literal):
+    """The data from a DATA_RE match: the JS string literal, then its JSON."""
+    return json.loads(json.loads(literal))
+
+
+def script_attrs(markup):
+    """The attributes of each ``<script>`` element, as an HTML parser sees it."""
+    found = []
+
+    class Parser(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if tag == "script":
+                found.append(attrs)
+
+    Parser().feed(markup)
+    return found
+
+
 ROOT_RE = re.compile(r'<div class="causalts-viewer" id="root-([0-9a-f]+)"')
 
 
@@ -39,7 +62,7 @@ def embedded(view):
     page = view.to_html()
     found = DATA_RE.findall(page)
     assert len(found) == 1
-    return json.loads(found[0])
+    return parsed(found[0])
 
 
 def empty(d=3, lags=3):
@@ -275,14 +298,14 @@ def test_hostile_names_cannot_break_out_of_the_page():
     g[0, 1, 1] = g[1, 2, 1] = "-->"
     view = plot_interactive(g, var_names=EVIL, title="</title><b>x</b>")
     page = view.to_html()
-    # The only closing script tags are the page's own two (data + code).
-    assert page.count("</script>") == 3  # CDN tag, data, code
+    # The only closing script tags are the page's own two.
+    assert page.count("</script>") == 2  # CDN tag, code (holding the data)
     assert "<script>alert" not in page
     assert "<!--" not in page
     assert "</title><b>" not in page
     payload = DATA_RE.findall(page)[0]
     assert "<" not in payload and ">" not in payload and "&" not in payload
-    names = [n["name"] for n in json.loads(payload)["nodes"]]
+    names = [n["name"] for n in parsed(payload)["nodes"]]
     assert names == EVIL  # read back exactly
 
 
@@ -294,10 +317,16 @@ def test_notebook_repr_is_inline_and_scoped():
     out = view._repr_html_()
     assert "<iframe" not in out
     uid = ROOT_RE.search(out).group(1)
-    # The library element is inert; the loader shares one promise per page.
-    assert out.startswith(f'<script id="lib-{uid}" type="text/plain" data-src="')
+    # The loader holds the library URL; it shares one promise per page.
+    assert out.startswith(
+        f'<script>(function () {{\n  var SRC = "{CYTOSCAPE_CDN}", SRI = "{CYTOSCAPE_SRI}"'
+    )
     assert "window.__causaltsCytoscape" in out and "define.amd" in out
-    assert json.loads(DATA_RE.findall(out)[0])["nodes"][0]["name"] == EVIL[0]
+    assert parsed(DATA_RE.findall(out)[0])["nodes"][0]["name"] == EVIL[0]
+    # Colab rebuilds output scripts from type and text only, dropping ids and
+    # data-* attributes: no script may depend on its attributes.
+    assert script_attrs(out) == [[], []]  # the loader and the viewer
+    assert 'getElementById("data-' not in out
     assert "<script>alert(1)" not in out  # names stay escaped inside the JSON
     # Every CSS rule is scoped to this viewer: nothing restyles the notebook.
     css = re.search(r"<style>(.*?)</style>", out, re.S).group(1)
@@ -312,12 +341,35 @@ def test_notebook_repr_is_inline_and_scoped():
     assert "document.documentElement" not in out
 
 
-def test_notebook_repr_with_a_local_library_embeds_it_inert(tmp_path):
+def test_saved_viewer_outputs_are_colab_safe():
+    # Colab shows a notebook's saved outputs: a viewer saved with older
+    # markup (scripts found by id) would be blank there.
+    root = Path(__file__).resolve().parents[1]
+    paths = sorted(root.glob("*.ipynb")) + sorted((root / "examples").glob("*.ipynb"))
+    viewers = {}
+    for path in paths:
+        cells = json.loads(path.read_text(encoding="utf-8"))["cells"]
+        for cell in cells:
+            for o in cell.get("outputs", []):
+                text = "".join(o.get("data", {}).get("text/html", []))
+                if 'class="causalts-viewer"' in text:
+                    viewers.setdefault(path.name, []).append(text)
+    assert "tutorial.ipynb" in viewers
+    for name, outs in viewers.items():
+        for out in outs:
+            assert script_attrs(out) == [[], []], name
+
+
+def test_notebook_repr_with_a_local_library_embeds_it_in_the_loader(tmp_path):
     lib = tmp_path / "cy.js"
     lib.write_text("window.cytoscape = function () {}; // </script>")
     out = plot_interactive(empty(), js_source=lib)._repr_html_()
-    assert re.match(r'<script id="lib-[0-9a-f]+" type="text/plain">\n', out)
-    assert "<\\/script>" in out and CYTOSCAPE_CDN not in out.split("data-src")[0]
+    assert out.startswith(
+        "<script>(function () {\n  var SRC = null, SRI = null, "
+        "CODE = function (define, module, exports) {\n"
+        "window.cytoscape = function () {}; // <\\/script>\n}"
+    )
+    assert CYTOSCAPE_CDN not in out.split('<div class="causalts-viewer"')[0]
 
 
 def test_height_must_be_a_css_length():
@@ -950,7 +1002,7 @@ def test_loader_retries_after_an_inlined_library_fails(tmp_path):
     lib.write_text("var notCytoscape = 1;")
     out = plot_interactive(empty(), js_source=lib)._repr_html_()
     loader = re.search(
-        r"<script>(\(function \(\) \{\n  if \(typeof window.*?)</script>", out, re.S
+        r"<script>(\(function \(\) \{\n  var SRC = .*?)</script>", out, re.S
     )
     assert loader is not None
     node = shutil.which("node")
@@ -977,6 +1029,50 @@ def test_loader_retries_after_an_inlined_library_fails(tmp_path):
         ).stdout
     )
     assert res == {"wasSet": True, "cleared": True}
+
+
+LIBCODE_RE = re.compile(r"(function libCode\(\) \{.*?\n  \})\n", re.S)
+
+
+def test_loader_runs_an_inlined_library_and_keeps_it_for_download(tmp_path):
+    # Inline in a notebook (and in Colab, which drops script ids) the loader
+    # runs a local library itself, and "Download HTML > Offline" gets the
+    # same code back from what the loader recorded for this viewer.
+    code = "window.cytoscape = function () {};\nvar s = '</script>'; // {\n"
+    lib = tmp_path / "cy.js"
+    lib.write_text(code)
+    out = plot_interactive(empty(), js_source=lib)._repr_html_()
+    uid = ROOT_RE.search(out).group(1)
+    loader = re.search(r"<script>(.*?)</script>", out, re.S).group(1)
+    lib_code = LIBCODE_RE.search(out)
+    assert lib_code is not None
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not installed: loader checked statically only")
+    script = (
+        "var window = globalThis, document = {head: {appendChild: function () {}},\n"
+        "  createElement: function () { return {}; },\n"
+        "  getElementById: function () { return null; }};\n"
+        + loader
+        + f'\nvar LIB = window.__causaltsLibs["{uid}"], lib = null;\n'
+        "function libSrc() { return LIB.src; }\n"
+        + lib_code.group(1)
+        + "\nwindow.__causaltsCytoscape.then(function (cy) {\n"
+        "  console.log(JSON.stringify({loaded: typeof cy, src: LIB.src,\n"
+        "    code: libCode()}));\n"
+        "});\n"
+    )
+    res = json.loads(
+        subprocess.run(
+            [node, "-e", script], capture_output=True, text=True, check=True
+        ).stdout
+    )
+    # The code comes back as embedded: "</script" stays escaped.
+    assert res == {
+        "loaded": "function",
+        "src": None,
+        "code": code.replace("</script", "<\\/script"),
+    }
 
 
 TIPPOS_RE = re.compile(r"(function tipPos\(.*?\n  \})\n", re.S)
@@ -1151,7 +1247,7 @@ def _export_positions(view):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not installed: position export not run")
-    data = json.loads(DATA_RE.findall(page)[0])
+    data = parsed(DATA_RE.findall(page)[0])
     nodes = [[n["name"], n["pos"]["x"], n["pos"]["y"]] for n in data["nodes"]]
     script = (
         fn.group(1)
@@ -1638,7 +1734,7 @@ def test_custom_p_value_column_filters_on_a_log_scale():
     p = np.full(g.shape, np.nan)
     p[0, 1, 1], p[1, 2, 1] = 1e-9, 0.3
     page = plot_interactive(g, edge_stats={"p max": (p, "pvalue")}).to_html()
-    data = json.loads(DATA_RE.findall(page)[0])
+    data = parsed(DATA_RE.findall(page)[0])
     assert data["lowerIsStronger"] == ["p max"]
     assert "return lower[s] ? v <= t : Math.abs(v) >= t;" in page
     t = _run_threshold(True, [1e-9, 0.3, 1e-9], [0, 500, 1000])
