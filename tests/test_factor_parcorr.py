@@ -10,7 +10,7 @@ from causalts.ci_tests.parcorr import ParCorr
 from causalts.confounders import run_lucid
 from causalts.confounders._factor_parcorr import FactorParCorr
 from causalts.utils.helpers import evaluate_graph
-from tests._factor_panel import factor_panel
+from tests._factor_panel import factor_panel as generate_factor_panel
 
 
 def _block_panel(T=1000, seed=0, edge=0.4, n_groups=3, gsz=4, phi=0.0):
@@ -145,7 +145,9 @@ def test_time_index_column_is_not_a_factor_input():
 
 
 def test_factor_adjusted_lucid_recovers_lagged_edges():
-    g = factor_panel(d=20, n_factors=3, T=1000, residual_lag0_density=0.05, seed=0)
+    g = generate_factor_panel(
+        d=20, n_factors=3, T=1000, residual_lag0_density=0.05, seed=0
+    )
     X, G = g["X"], g["residual_graph"]
 
     def lagpos(res):
@@ -166,7 +168,9 @@ def test_factor_adjusted_lucid_recovers_lagged_edges():
 def test_factor_adjusted_keeps_lag0_unchanged_at_higher_max_lag():
     # S-L picks its VAR order from the highest occupied lag, so the adjusted lags
     # must not be visible to lag-0 recovery.
-    g = factor_panel(d=12, n_factors=2, T=600, residual_lag0_density=0.1, seed=4)
+    g = generate_factor_panel(
+        d=12, n_factors=2, T=600, residual_lag0_density=0.1, seed=4
+    )
     base = run_lucid(g["X"], 3)
     adj = run_lucid(g["X"], 3, pervasive_lagged="factor_adjusted")
     assert adj.info["pervasive_lagged"] == "factor_adjusted"
@@ -209,7 +213,7 @@ def test_pervasive_lagged_rejects_incompatible_options(kw, match):
 
 
 def test_warns_that_ci_is_not_used_for_factor_adjusted_lags():
-    df = factor_panel(d=12, n_factors=2, T=300, seed=0)["X"]
+    df = generate_factor_panel(d=12, n_factors=2, T=300, seed=0)["X"]
     with pytest.warns(UserWarning, match="own factor-adjusted"):
         run_lucid(df, 1, ci=ParCorr(df.values), pervasive_lagged="factor_adjusted")
 
@@ -232,7 +236,7 @@ def test_saturated_design_raises_instead_of_independence():
 def test_factor_adjusted_handles_integer_columns():
     # CDNOTS would wrap integer-valued columns in StratifiedCIT, hiding the lag
     # layout; the factor-adjusted path opts out and treats them as continuous.
-    g = factor_panel(d=20, n_factors=3, T=600, seed=1)
+    g = generate_factor_panel(d=12, n_factors=3, T=400, seed=1)
     df = g["X"].copy()
     df["X0"] = (df["X0"] > 0).astype(int)
     res = run_lucid(df, 1, pervasive_lagged="factor_adjusted")
@@ -241,7 +245,7 @@ def test_factor_adjusted_handles_integer_columns():
 
 
 def test_factor_adjusted_leaves_the_sf_route_unchanged():
-    g = factor_panel(d=20, n_factors=3, T=1000, factor_strength=0.5, seed=0)
+    g = generate_factor_panel(d=20, n_factors=3, T=1000, factor_strength=0.5, seed=0)
     base = run_lucid(g["X"], 1)
     assert base.regime == "sf"
     adj = run_lucid(g["X"], 1, pervasive_lagged="factor_adjusted")

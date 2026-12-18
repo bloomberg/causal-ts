@@ -7,7 +7,7 @@
 #       format_version: '1.3'
 #       jupytext_version: 1.19.6
 #   kernelspec:
-#     display_name: base
+#     display_name: py311
 #     language: python
 #     name: python3
 # ---
@@ -79,7 +79,6 @@ if not HAS_GRACE:
           'example (pip install "causalts[grace]").')
 
 # %matplotlib inline
-
 
 # %% [markdown]
 # <a id="setup-shared-datasets"></a>
@@ -168,7 +167,7 @@ print(f"Dataset B: {df_b.shape}, {len(names_b)} vars, max_lag={maxlag_b}")
 # | DFCIT | `DFCIT` | `dfcit` | Full conditional independence | Distribution-free, continuous data |
 # | CMI k-NN | `CMIknn` | `cmiknn` | Full conditional independence | Nonparametric CMI |
 # | CMI k-NN mixed | `CMIknnMixed` | `cmiknn-mixed` | Full conditional independence | Discrete or mixed data |
-# | Linear signature kernel | `LinSig` | `linsig` | Path increments | Path-structured (SDE-like) data |
+# | Linear signature kernel | `LinSig` | `linsig` | Path increments | Path-structured (SDE-like) data, increment coupling |
 # | causal-learn Fisher-Z / Chi-squared / G-squared | `CausalLearnFisherZ`, `CausalLearnChisq`, `CausalLearnGsq` | `fisherz`, `chisq`, `gsquared` | Gaussian / categorical | Comparison with causal-learn |
 #
 # "Conditional mean" tests detect a parent that shifts the mean of the child; they miss a parent that changes only its variance. "Residual moment" tests check a moment of the out-of-fold residuals and share that blind spot. Use a full conditional-independence test (`rcot`, `kci`) when variance-only parents are possible. The retired `SigKCIGPU` (`sigkci`) is replaced by `LinSig`. Earlier releases named most of these classes with a `GPU` suffix (`ParCorrGPU`, `KCIGPU`, `RCOTGPU`, ...); those names still import. `PartialCorr` and `CMIKNN` (copies of tigramite's tests) were removed and now raise `ImportError`: use `ParCorr` / `CMIknn`, or tigramite's own test via `ci_test='tigramite:parcorr'` / `'tigramite:cmiknn'`.
@@ -489,7 +488,7 @@ print(f"Dataset B: {df_b.shape}, {len(names_b)} vars, max_lag={maxlag_b}")
 # %%
 # Collider bias demo: X3 -> X5 <- X4
 np.random.seed(42)
-demo_data = np.random.randn(100, 5)
+demo_data = np.random.randn(300, 5)
 demo_data = np.hstack((demo_data, (demo_data[:, 2]**2 + demo_data[:, 3]).reshape(-1, 1)))
 
 kci = KCI(demo_data, device="cpu")
@@ -631,9 +630,9 @@ for name, test in tests.items():
 # <dt><strong>device</strong> : <em>str, default=None</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;"><code>'cuda'</code>, <code>'mps'</code>, <code>'cpu'</code>, or <code>None</code> (auto-detect).</dd>
 # <dt><strong>split_ratio</strong> : <em>float, default=0.5</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Fraction used as test set. 0.5 is optimal empirically — smaller reduces training quality; larger reduces test power.</dd>
+# <dd style="margin-left: 24px; margin-bottom: 8px;">Not used (a value other than 0.5 warns): the data are always split into two halves of <code>T // 2</code> rows.</dd>
 # <dt><strong>ridge_lambda</strong> : <em>float, default=1e-3</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Starting regularisation for KRR. LOO cross-validation selects the best value from a grid, so this is rarely critical.</dd>
+# <dd style="margin-left: 24px; margin-bottom: 8px;">Not used (a value other than 1e-3 warns): each KRR picks its ridge by leave-one-out cross-validation over a fixed grid (1e-4 to 1).</dd>
 # <dt><strong>pval_method</strong> : <em>str, default='gamma'</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;"><code>'gamma'</code> (Satterthwaite-Welch, fast) or <code>'wild_bootstrap'</code> (Rademacher, 2× slower, same accuracy).</dd>
 # <dt><strong>n_bootstrap</strong> : <em>int, default=500</em></dt>
@@ -699,7 +698,7 @@ for name, test in tests.items():
 #
 # Linear-signature-kernel CI test. Embeds each observation as a short path (a time-delay window), computes a signature kernel with a **linear** static kernel on the path increments (closed-form Goursat recursion), and applies the KCI conditioning framework with a moment-matched null. When CDNOTS supplies the lag structure, paths are built from consecutive rows of the same variable; without it the test falls back to an RBF kernel on the values. It is not the published SigKCI method of Manten et al. (2024).
 #
-# A conditioning variable that is affine in time (a linear trend, or CDNOTS's time-index node C) has constant increments and is invisible to the linear signature kernel, so LinSig does not detect C-adjacency. The former `SigKCIGPU` / `sigkci` alias of this class was removed.
+# A conditioning variable that is affine in time (a linear trend, or CDNOTS's time-index node C) has constant increments and is invisible to the linear signature kernel, so LinSig does not detect C-adjacency. It replaces the retired `SigKCIGPU` / `sigkci`.
 #
 # <div style="border-left: 3px solid #ddd; padding-left: 16px; margin: 12px 0;">
 #
@@ -726,6 +725,8 @@ for name, test in tests.items():
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Standardize the data before building paths.</dd>
 # </dl>
 # </div>
+#
+#
 
 # %% [markdown]
 # <a id="2-cdnots"></a>
@@ -830,7 +831,6 @@ print(f"Edges discovered: {int(graph_a.sum())}")
 print(f"P-value matrix available: {result_a.pvalue_matrix is not None}")  # needs return_pvals=True
 print(f"C node labels: {result_a.c_node_names}")
 
-
 # %%
 # CDNOTS without nonstationarity (Dataset B)
 parcorr_b = ParCorr(data=df_b.values)
@@ -849,7 +849,7 @@ print(f"Edges discovered: {int(graph_b.sum())}")
 #
 # The returned `result` object has bound methods for quick plotting and effect estimation:
 #
-# - `result.plot(var_names=None, undirected=None, **kwargs)` — wraps `tp.plot_graph` with C node labels auto-appended
+# - `result.plot(var_names=None, exclude_C=False, undirected=None, **kwargs)` — wraps `tp.plot_graph` with C node labels auto-appended
 # - `result.plot_interactive(**kwargs)` — the same graph in an interactive viewer (hover, drag, filter); see [`plot_interactive`](#plot_interactive)
 # - `result.plot_pvalues(graph_true, **kwargs)` — wraps `tp.plot_pvalue_distribution(result.pvalue_matrix, ...)`; needs `return_pvals=True`
 # - `result.to_binary(undirected=...)`, `result.to_marks()` — re-render the CPDAG kept on `result.graph`
@@ -916,7 +916,7 @@ result_b.plot_interactive(title="CDNOTS on Dataset B")
 # <dt><strong>alpha_cond2</strong> : <em>float, default=0.01</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Significance threshold for Condition 2 (independence): accept edge if p ≥ alpha_cond2.</dd>
 # <dt><strong>lag_method</strong> : <em>str, default='partial_dcor'</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Lag importance metric: <code>'partial_dcor'</code> (unbiased dcor on X_j(t) residualised on X_j(t-1) — best lag accuracy for hub graphs), <code>'dcor'</code> (unbiased U-centered distance correlation), or <code>'pearson'</code> (faster, linear only).</dd>
+# <dd style="margin-left: 24px; margin-bottom: 8px;">Lag importance metric: <code>'partial_dcor'</code> (unbiased dcor on X_j(t) residualised on X_j(t-1) — best lag accuracy for hub graphs), <code>'dcor'</code> (unbiased U-centered distance correlation), <code>'pearson'</code> (faster, linear only).</dd>
 # <dt><strong>lag_pvalue_method</strong> : <em>str, default='t_test'</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Lag significance test: <code>'t_test'</code> (~200× faster, analytic, best for most data), <code>'circular_shift'</code> (proper for AR data, uses permutations), <code>'permutation'</code> (legacy).</dd>
 # <dt><strong>lag_alpha</strong> : <em>float, default=0.05</em></dt>
@@ -1006,11 +1006,11 @@ result_b.plot_interactive(title="CDNOTS on Dataset B")
 # | Attribute | Shape | Description |
 # |-----------|-------|-------------|
 # | `cg_tig` | `(d, d, max_lag+1)` | Binary adjacency. `cg_tig[cause, effect, lag] == 1` means cause(t-lag) → effect(t) |
-# | `val_matrix` | `(d, d, max_lag+1)` | CI test statistic (strength) per edge |
-# | `pvalue_matrix` | `(d, d, max_lag+1)` | P-value from Cond1 for each candidate edge |
-# | `lag_importance` | `(d, d, max_lag+1)` | Distance correlation scores used for lag selection |
-# | `lag_pvalues` | `(d, d, max_lag+1)` | P-values for lag significance |
-# | `selected_lags` | `(d, d)` | Selected lag per pair (NaN if none) |
+# | `val_matrix` | `(d, d, max_lag+1)` | Cond1 CI test statistic (strength) per accepted edge; 0 for untested self-loops and required edges |
+# | `pvalue_matrix` | `(d, d, max_lag+1)` | Cond1 p-value per accepted edge; NaN for untested self-loops and required edges, 1.0 elsewhere |
+# | `lag_importance` | `(d, d, max_lag+1)` | `lag_method` scores used for lag selection (unbiased squared dcor on the AR(1) residual for the default `partial_dcor`) |
+# | `lag_pvalues` | `(d, d, max_lag+1)` | Raw p-values for lag significance (selection applies BH-FDR) |
+# | `selected_lags` | `(d, d)` | Most important significant lag per pair (NaN if none) |
 # | `var_names` | `list[str]` | Variable names |
 # | `n_tests` | `int` | Total CI tests performed |
 # | `pruned` | `bool` | Whether MCI pruning was applied |
@@ -1100,7 +1100,7 @@ print(f"VAR-EM imputed:    {cedar_varem.n_tests} tests, {int(cedar_varem.cg_tig.
 # <a id="4-grace-and-reap"></a>
 # # 4. GRACE and REAP
 #
-# Both refine a directed candidate graph: another method's graph passed as `candidate_graph`, or a high-recall CDNOTS graph built on the data. GRACE refines it with a neural gated model under an L0 penalty, after a grow round for the pairs it missed. REAP grows and prunes each target's candidate parents by regression (three grow rounds by default).
+# Both refine a directed candidate graph: another method's graph passed as `candidate_graph`, or a high-recall CDNOTS graph built on the data. GRACE refines it with a neural gated model under an L0 penalty, after a grow round for the pairs it missed. REAP prunes each target's candidate parents by regression, then grows and prunes again (up to three grow rounds by default).
 #
 # ```python
 # from causalts import run_grace, run_reap
@@ -1233,7 +1233,7 @@ if HAS_GRACE:
     fig, axes = plt.subplots(1, 2, figsize=(10, 8))
     _,_,pos = tp.compare_graphs(
         graph_true=result["ground_truth"], graph_discovered=res.candidate_graph,
-        var_names=result["var_names"], node_layout="fdp",
+        var_names=result["var_names"], node_layout="auto",
         node_size=0.15, arrow_linewidth=3, link_label_fontsize=6,
         title="Candidate set (after the grow round) vs True Graph",
         legend_loc="lower left",
@@ -1456,7 +1456,7 @@ for k in ["Precision", "TPR", "F1", "SHD"]:
 # The elided parameters (colorbar ranges and colormaps, font sizes, <code>special_nodes</code>, <code>save_name</code>, ...) are listed in the docstring.
 # </div>
 #
-# > **Note:** Graphviz layouts (`neato`, `fdp`, `sfdp`, `dot`, `twopi`, `circo`) require `graphviz` to be installed. If unavailable, they fall back to `circular`.
+# > **Note:** Graphviz layouts (`neato`, `fdp`, `sfdp`, `dot`, `twopi`, `circo`) require `graphviz` to be installed. If unavailable, they fall back to the `auto` layout (with a warning; `circular` above 500 nodes).
 #
 # **Returns:** `(fig, ax)` or `(fig, ax, pos)` when `return_pos=True`
 
@@ -1477,12 +1477,12 @@ plt.show()
 
 # %%
 # Shared positions: use return_pos to capture layout, then reuse with node_pos
-fig, axes = plt.subplots(1, 2, figsize=(8, 5))
+fig, axes = plt.subplots(1, 2, figsize=(16, 7))
 
 _, _, pos = tp.plot_graph(
     graph=true_b, var_names=names_b,
-    node_layout="neato", node_size=0.2, arrow_linewidth=3,
-    link_label_fontsize=6, show_colorbar=False,
+    node_layout="auto", node_size=0.2, arrow_linewidth=3,
+    link_label_fontsize=8, show_colorbar=False,
     fig_ax=(fig, axes[0]), return_pos=True,
 )
 axes[0].set_title("True Graph", fontsize=14)
@@ -1490,7 +1490,7 @@ axes[0].set_title("True Graph", fontsize=14)
 tp.plot_graph(
     graph=graph_b, var_names=names_b,
     node_pos=pos, node_size=0.2, arrow_linewidth=3,
-    link_label_fontsize=6, show_colorbar=False,
+    link_label_fontsize=8, show_colorbar=False,
     fig_ax=(fig, axes[1]),
 )
 axes[1].set_title("Discovered Graph (same positions)", fontsize=14)
@@ -1505,7 +1505,7 @@ plt.show()
 # causalts.plotting.<strong>plot_interactive</strong>(<em>graph_or_result, var_names=None, mode='summary', edge_stats=None, include_c=True, layout='auto', filename=None, js_source='cdn', height='600px', ...</em>)
 # </div>
 #
-# Interactive view of a graph or a result: hover tooltips with every per-edge statistic, drag and zoom, neighbourhood highlighting, search, lag and threshold filters, and PNG / HTML export. `mode='time_series'` shows the time-unrolled graph. `result.plot_interactive()` is the same call on a result (demo in [section 2](#convenience-methods-on-result)). It renders in Jupyter and on the documentation site; GitHub's notebook preview shows it blank. See the [interactive plotting notebook](plotting_interactive.ipynb) for the full set of options.
+# Interactive view of a graph or a result: hover tooltips with every per-edge statistic, drag and zoom, neighbourhood highlighting, search, lag and threshold filters, and PNG / HTML export. `mode='time_series'` shows the time-unrolled graph. `result.plot_interactive()` is the same call on a result (demo in [section 2](#convenience-methods-on-cdnotsresult)). It renders in Jupyter and on the documentation site; GitHub's notebook preview shows it blank. See the [interactive plotting notebook](plotting_interactive.ipynb) for the full set of options.
 #
 
 # %% [markdown]
@@ -1616,7 +1616,7 @@ plt.show()
 # %%
 fig, ax = tp.compare_graphs(
     graph_true=true_b, graph_discovered=graph_b,
-    var_names=names_b, node_layout="neato",
+    var_names=names_b, node_layout="auto",
     node_size=0.1, arrow_linewidth=4, link_label_fontsize=8,
     figsize=(8, 6), title="CDNOTS vs True Graph",
     legend_loc="upper left",
@@ -1765,7 +1765,7 @@ plt.show()
 # ## `build_pvalue_matrix`
 #
 # <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# causalts.cdnots.<strong>build_pvalue_matrix</strong>(<em>pvals, num_vars, max_lag, aggregation='min'</em>)
+# causalts.cdnots.<strong>build_pvalue_matrix</strong>(<em>pvals, num_vars, max_lag, aggregation='max', num_observed=None</em>)
 # </div>
 #
 # Convert raw p-value tuples from skeleton discovery into a `(N, N, tau+1)` matrix.
@@ -1781,12 +1781,14 @@ plt.show()
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Number of instantaneous variables.</dd>
 # <dt><strong>max_lag</strong> : <em>int</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Maximum lag.</dd>
-# <dt><strong>aggregation</strong> : <em>str, default='min'</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;"><code>'min'</code> (strongest dependence) or <code>'max'</code> (most conservative).</dd>
+# <dt><strong>aggregation</strong> : <em>str, default='max'</em></dt>
+# <dd style="margin-left: 24px; margin-bottom: 8px;"><code>'max'</code>: the largest p-value over the conditioning sets tested, the weakest evidence against independence (at most alpha for a link that passed every skeleton test). <code>'min'</code>: the smallest, the strongest evidence against independence among the sets tested.</dd>
+# <dt><strong>num_observed</strong> : <em>int, default=None</em></dt>
+# <dd style="margin-left: 24px; margin-bottom: 8px;">Number of observed variables (the rest are C-node columns). Lag-0 cells between observed variables combine the tests from both directions and are symmetric. <code>None</code> treats every variable as observed.</dd>
 # </dl>
 # </div>
 #
-# > **Note:** `cg_obj.pvalue_matrix` is automatically built with `aggregation='min'` when `return_pvals=True`.
+# > **Note:** `cg_obj.pvalue_matrix` is automatically built with `aggregation='max'` when `return_pvals=True`.
 # > Also available as `tp.build_pvalue_matrix(...)` for convenience.
 
 # %% [markdown]
@@ -1932,7 +1934,7 @@ print(f"Data shape: {result['df'].shape}")
 
 tp.plot_graph(
     result["ground_truth"], var_names=result["var_names"], arrow_linewidth=3,
-    node_size=0.2, show_colorbar=False, node_layout="neato",
+    node_size=0.2, show_colorbar=False, node_layout="auto",
 )
 plt.title("Random SCP Graph (10 vars)")
 plt.show()
@@ -2298,7 +2300,6 @@ for lag, info in sorted(result_pw['by_lag'].items()):
     routes = ' | '.join(p['route'] for p in info['paths'])
     share  = result_pw['shares'][lag]
     print(f"  lag {lag}: effect={info['effect']:+.4f}  share={share:.1%}  [{routes}]")
-
 
 # %% [markdown]
 # ---

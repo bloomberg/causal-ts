@@ -1,0 +1,167 @@
+---
+name: docs build
+
+# Strict Sphinx build, internal link and version checks, and the fast example
+# notebooks. Weekly (and on demand) the notebook job also runs the notebooks
+# marked "slow", with no 20-minute cap. Not a required check; see "Docs CI" in
+# CONTRIBUTING.md to run each step locally.
+on:
+  schedule:
+    - cron: "17 3 * * 1" # Mondays 03:17 UTC
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    paths:
+      - "docs/**"
+      - "examples/**"
+      - "causalts/**"
+      - "tutorial.ipynb"
+      - "README.md"
+      - ".readthedocs.yaml"
+      - "pyproject.toml"
+      - ".github/workflows/docs-build.yml"
+
+permissions: read-all
+
+concurrency:
+  # The event is part of the group so a long weekly run on main never holds up
+  # the run for a push to main.
+  group: docs-build-${{ github.event_name }}-${{ github.ref }}
+  # Superseded PR runs are cancelled. On main, an in-progress run finishes, but
+  # a queued run is replaced by a newer push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  sphinx:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # 3.13: the pinned Sphinx 9.2 needs it (dowhy still supports it).
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            docs/requirements.txt
+            docs/constraints.txt
+
+      - name: install dependencies
+        # Same set as .readthedocs.yaml; `grace` because autodoc imports GRACE's
+        # torch-based helpers.
+        run: |
+          python -m pip install --upgrade pip
+          # torch alone from the CPU index (the CUDA build is several GB);
+          # everything else from PyPI only, which keeps the installed CPU torch.
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          # docs/constraints.txt pins the Sphinx toolchain for the -W build.
+          python -m pip install -c docs/constraints.txt -r docs/requirements.txt \
+            -e ".[dowhy,grace]"
+
+      - name: check the docs version matches the package
+        run: python docs/scripts/check_version.py
+
+      - name: build HTML (warnings are errors)
+        run: sphinx-build -b html -W --keep-going docs docs/_build/html
+
+      - name: check the footer version
+        run: python docs/scripts/check_version.py --html docs/_build/html
+
+      - name: check internal links and anchors
+        run: python docs/scripts/check_internal_links.py docs/_build/html
+
+  notebooks:
+    runs-on: ubuntu-latest
+    # Pull requests and pushes run the fast set (target: under 20 minutes); the
+    # weekly and manual runs add the slow notebooks and may take up to the
+    # 6-hour maximum. The job limit sits above install (10) + notebooks (15 or
+    # 340) plus setup, so a step limit always fires first and the upload runs.
+    timeout-minutes: >-
+      ${{ (github.event_name == 'schedule'
+           || github.event_name == 'workflow_dispatch') && 360 || 30 }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      # A 240 s cell limit turns a hung cell into a failed notebook well before
+      # the 15-minute step timeout. The full run allows 30 minutes per cell.
+      NOTEBOOK_ARGS: >-
+        ${{ (github.event_name == 'schedule'
+             || github.event_name == 'workflow_dispatch')
+            && '--include-slow --timeout 1800' || '--timeout 240' }}
+    steps:
+      - name: harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: install dependencies
+        # A cold pip cache (CPU torch plus extras) takes several minutes.
+        timeout-minutes: 10
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install -e ".[dev,dowhy,grace,tigramite]"
+
+      - name: list executed and skipped notebooks
+        # NOTEBOOK_ARGS holds several flags, split on purpose.
+        run: |
+          # shellcheck disable=SC2086
+          python docs/scripts/run_notebooks.py --list $NOTEBOOK_ARGS
+
+      - name: execute notebooks and report stale outputs
+        # Stops the notebooks before the job limit, so the upload step below
+        # always runs and keeps the partial report.
+        timeout-minutes: >-
+          ${{ (github.event_name == 'schedule'
+               || github.event_name == 'workflow_dispatch') && 340 || 15 }}
+        # Fails if a notebook raises; the stale-output report is informational
+        # and goes to the job summary and the artifact below. The report is
+        # rewritten after each notebook, so a timed-out step still leaves one.
+        # Each of the 2 kernels gets CPUs // 2 numerical threads (see --threads).
+        run: |
+          # shellcheck disable=SC2086
+          python docs/scripts/run_notebooks.py --workers 2 $NOTEBOOK_ARGS \
+            --out notebook-report
+
+      - name: upload the executed notebooks and the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notebook-report
+          path: notebook-report/
+          retention-days: 14

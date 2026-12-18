@@ -213,7 +213,7 @@ def test_grace_ss_forwards_include_c_to_ci_skeleton(monkeypatch):
 
 
 @pytest.mark.grace
-def test_cli_no_c_reaches_grace(monkeypatch):
+def test_cli_no_c_reaches_grace(monkeypatch, tmp_path):
     """`--no-c` used to be silently ignored by GRACE."""
     calls = []
 
@@ -231,25 +231,25 @@ def test_cli_no_c_reaches_grace(monkeypatch):
 
     monkeypatch.setattr(grace_pkg, "run_cdnots_gated", _fake_grace)
     runner = CliRunner()
-    with runner.isolated_filesystem():
-        _df().to_csv("data.csv", index=False)
-        res = runner.invoke(
-            main,
-            [
-                "--quiet",
-                "-o",
-                "out",
-                "discover",
-                "data.csv",
-                "--algorithm",
-                "grace",
-                "--max-lag",
-                "2",
-                "--no-c",
-                "--no-plot",
-                "--json",
-            ],
-        )
+    monkeypatch.chdir(tmp_path)
+    _df().to_csv("data.csv", index=False)
+    res = runner.invoke(
+        main,
+        [
+            "--quiet",
+            "-o",
+            "out",
+            "discover",
+            "data.csv",
+            "--algorithm",
+            "grace",
+            "--max-lag",
+            "2",
+            "--no-c",
+            "--no-plot",
+            "--json",
+        ],
+    )
     assert res.exit_code == 0, res.output
     assert calls[0]["include_C"] is False
     summary = json.loads(res.output[res.output.index("{") :])
@@ -271,7 +271,7 @@ def test_run_ci_skeleton_honors_c_preset():
 def test_run_ci_skeleton_passes_c_layout_to_skeleton_cnst(
     monkeypatch, include_C, c_preset, n_c
 ):
-    """skeleton_cnst got its defaults (one C column) whatever include_C was."""
+    """``skeleton_cnst`` got its defaults (one C column) whatever include_C was."""
     import causalts.cdnots.skeleton_discovery as sd
 
     seen = {}
@@ -431,57 +431,57 @@ def test_discover_df_unknown_algorithm():
 # ---------------------------------------------------------------------------
 # CLI: --c-preset and --impute reach every call, including bootstrap windows
 # ---------------------------------------------------------------------------
-def test_cli_forwards_c_preset_to_cdnots(monkeypatch):
+def test_cli_forwards_c_preset_to_cdnots(monkeypatch, tmp_path):
     spy = _Spy(d=3, max_lag=2)
     monkeypatch.setattr(p3, "run_cdnots", spy)
     runner = CliRunner()
-    with runner.isolated_filesystem():
-        _df().to_csv("data.csv", index=False)
-        res = runner.invoke(
-            main,
-            [
-                "--quiet",
-                "-o",
-                "out",
-                "discover",
-                "data.csv",
-                "--algorithm",
-                "cdnots",
-                "--max-lag",
-                "2",
-                "--include-c",
-                "--c-preset",
-                "linear+sin",
-                "--no-plot",
-            ],
-        )
+    monkeypatch.chdir(tmp_path)
+    _df().to_csv("data.csv", index=False)
+    res = runner.invoke(
+        main,
+        [
+            "--quiet",
+            "-o",
+            "out",
+            "discover",
+            "data.csv",
+            "--algorithm",
+            "cdnots",
+            "--max-lag",
+            "2",
+            "--include-c",
+            "--c-preset",
+            "linear+sin",
+            "--no-plot",
+        ],
+    )
     assert res.exit_code == 0, res.output
     assert spy.calls[0]["c_preset"] == "linear+sin"
 
 
-def test_cli_cdnots_plus_actually_dispatches(monkeypatch):
+def test_cli_cdnots_plus_actually_dispatches(monkeypatch, tmp_path):
     """`-a cdnots+` used to be an accepted choice that ran nothing."""
     spy = _Spy(d=3, max_lag=2)
     monkeypatch.setattr(p3, "run_cdnots_plus", spy)
     runner = CliRunner()
-    with runner.isolated_filesystem():
-        _df().to_csv("data.csv", index=False)
-        res = runner.invoke(
-            main,
-            [
-                "--quiet",
-                "-o",
-                "out",
-                "discover",
-                "data.csv",
-                "--algorithm",
-                "cdnots+",
-                "--max-lag",
-                "2",
-                "--no-plot",
-                "--json",
-            ],
-        )
+    monkeypatch.chdir(tmp_path)
+    _df().to_csv("data.csv", index=False)
+    res = runner.invoke(
+        main,
+        [
+            "--quiet",
+            "-o",
+            "out",
+            "discover",
+            "data.csv",
+            "--algorithm",
+            "cdnots+",
+            "--max-lag",
+            "2",
+            "--no-plot",
+            "--json",
+        ],
+    )
     assert res.exit_code == 0, res.output
     assert len(spy.calls) == 1
     summary = json.loads(res.output[res.output.index("{") :])
@@ -490,34 +490,34 @@ def test_cli_cdnots_plus_actually_dispatches(monkeypatch):
     assert "stable" not in summary
 
 
-def test_cli_validate_windows_use_the_same_impute(monkeypatch):
+def test_cli_validate_windows_use_the_same_impute(monkeypatch, tmp_path):
     spy = _Spy(d=3, max_lag=2)
     monkeypatch.setattr(p3, "run_cdnots", spy)
     runner = CliRunner()
-    with runner.isolated_filesystem():
-        df = _df()
-        df.iloc[5, 1] = np.nan
-        df.to_csv("data.csv", index=False)
-        res = runner.invoke(
-            main,
-            [
-                "--quiet",
-                "-o",
-                "out",
-                "discover",
-                "data.csv",
-                "--algorithm",
-                "cdnots",
-                "--max-lag",
-                "2",
-                "--no-plot",
-                "--impute",
-                "var_em",
-                "--validate",
-                "--n-bootstrap",
-                "3",
-            ],
-        )
+    monkeypatch.chdir(tmp_path)
+    df = _df()
+    df.iloc[5, 1] = np.nan
+    df.to_csv("data.csv", index=False)
+    res = runner.invoke(
+        main,
+        [
+            "--quiet",
+            "-o",
+            "out",
+            "discover",
+            "data.csv",
+            "--algorithm",
+            "cdnots",
+            "--max-lag",
+            "2",
+            "--no-plot",
+            "--impute",
+            "var_em",
+            "--validate",
+            "--n-bootstrap",
+            "3",
+        ],
+    )
     assert res.exit_code == 0, res.output
     assert len(spy.calls) > 1, "expected the main run plus bootstrap windows"
     for call in spy.calls:

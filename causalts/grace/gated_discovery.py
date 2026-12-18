@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
 
+from .._warnings import external_stacklevel
+
 if TYPE_CHECKING:
     from ._neural import (  # bound at runtime by _require_neural()
         DataLoader,
@@ -605,7 +607,7 @@ def run_stability_selection(
     max_lag : int
         Maximum lag to include.
     lambda_grid : numpy.ndarray or None
-        Array of L0 penalties (default: logspace(-4, 0, 25)).
+        Array of L0 penalties (default: None, ``np.logspace(-3, 0, 20)``).
     n_subsamples : int
         Number of data subsamples per lambda.
     subsample_frac : float
@@ -651,10 +653,15 @@ def run_stability_selection(
         Print progress.
     ground_truth : numpy.ndarray or None
         Ground truth with shape [cause, effect, lag], binary. If
-        provided, print evaluation.
+        provided, print the evaluation when ``verbose``; the metrics are not
+        stored on the result (call
+        ``causalts.utils.helpers.evaluate_graph(result.cg_tig, ground_truth)``).
     impute : str or None
         Missing-value strategy applied before discovery.
         ``None`` — no imputation. ``'var_em'`` — iterative VAR-EM.
+        ``'causal_iterative'`` falls back to ``'var_em'`` with a warning;
+        ``'pairwise_complete'`` (like ``None``) needs complete data. Any
+        other value, ``'mi'`` included, raises ``ValueError``.
     impute_kwargs : dict or None
         Extra keyword arguments forwarded to the imputer.
     discrete_cols : list or None
@@ -664,7 +671,12 @@ def run_stability_selection(
         instance; not used (a warning says so). GRACE builds its CI test on its
         transformed data; choose the test with ``ci_test_class``.
     **model_kwargs : dict
-        Passed to GatedCausalDiscovery.
+        Passed to GatedCausalDiscovery. ``max_lags_per_pair`` defaults to 1
+        here: in the final graph each (cause, effect) pair keeps at most one
+        lag, the one with the highest stability score, so a cause acting at
+        several lags is reported at one of them only. Pass a larger integer
+        (``max_lags_per_pair=max_lag + 1`` keeps every lag that passes
+        ``stability_threshold``); ``None`` is not supported and raises.
 
     Returns
     -------
@@ -674,6 +686,7 @@ def run_stability_selection(
         inherited plotting / DoWhy bridge methods.
     """
     _warn_unused_ci_test(ci_test, "run_stability_selection")
+    _check_impute(impute, "run_stability_selection")
     _check_model_kwargs(
         model_kwargs,
         "run_stability_selection",
@@ -838,12 +851,14 @@ def run_stability_selection(
 
     from .result import GraceResult
 
-    return GraceResult(
+    result = GraceResult(
         graph=G_hat,
         df=df,
         var_names=list(df.columns),
         stability_scores=scores,
     )
+    result.algorithm = "grace-ss"
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -858,6 +873,133 @@ def _check_ar_hidden(ar_hidden) -> None:
         or ar_hidden < 1
     ):
         raise ValueError(f"ar_hidden must be a positive integer, got {ar_hidden!r}")
+
+
+_GRACE_IMPUTE = (None, "pairwise_complete", "var_em", "causal_iterative")
+
+
+def _check_impute(impute, caller: str) -> None:
+    """Refuse an ``impute`` value GRACE does not handle.
+
+    ``"causal_iterative"`` falls back to VAR-EM; ``"pairwise_complete"`` only
+    applies to complete data (the neural model needs every row). Anything else,
+    ``"mi"`` included, would be skipped and fail later on the NaNs.
+    """
+    if impute not in _GRACE_IMPUTE:
+        raise ValueError(
+            f"{caller}: unsupported impute={impute!r}; use one of "
+            "None, 'pairwise_complete', 'var_em' or 'causal_iterative' "
+            "(multiple imputation, 'mi', is not supported)."
+        )
+
+
+def _check_grace_inputs(
+    df,
+    max_lag,
+    alpha,
+    skeleton,
+    gate_threshold,
+    discrete_cols,
+    data_transform,
+    lag0_reads_discrete=False,
+) -> None:
+    """Clear errors for inputs that would fail later with a cryptic one, and
+    warnings for inputs that are accepted but have no effect."""
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError(
+            f"df must be a pandas DataFrame, got {type(df).__name__}; wrap an "
+            "array as pd.DataFrame(X)"
+        )
+    if isinstance(max_lag, bool) or not isinstance(max_lag, numbers.Integral):
+        raise TypeError(
+            f"max_lag must be an integer, got {type(max_lag).__name__} {max_lag!r}"
+        )
+    if skeleton is None and (
+        isinstance(alpha, bool)
+        or not (isinstance(alpha, numbers.Real) and 0 < alpha < 1)
+    ):
+        # Only the CDNOTS candidate graph uses alpha (a bare AssertionError there).
+        raise ValueError(f"alpha must be in (0, 1), got {alpha!r}")
+    if (
+        isinstance(gate_threshold, numbers.Real)
+        and not isinstance(gate_threshold, bool)
+        and not 0 <= gate_threshold <= 1
+    ):
+        warnings.warn(
+            f"gate_threshold={gate_threshold!r} is outside [0, 1], the range of "
+            "the gates: "
+            + (
+                "every candidate cross edge is kept"
+                if gate_threshold < 0
+                else "every gated cross edge is cut"
+            ),
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
+    if discrete_cols is not None:
+        d = df.shape[1]
+        unknown = [
+            c
+            for c in discrete_cols
+            if c not in df.columns
+            and not (
+                isinstance(c, (int, np.integer))
+                and not isinstance(c, bool)
+                and 0 <= c < d
+            )
+        ]
+        if unknown:
+            warnings.warn(
+                f"discrete_cols {unknown} are neither columns nor positions of df "
+                f"(columns: {[str(c) for c in df.columns]}); they are ignored",
+                UserWarning,
+                stacklevel=external_stacklevel(),
+            )
+        # The lag-0 search of contemporaneous=True can still read them.
+        if (
+            skeleton is not None
+            and data_transform is None
+            and not lag0_reads_discrete
+            and len(discrete_cols)
+        ):
+            warnings.warn(
+                "discrete_cols is not used with a supplied candidate graph and "
+                "data_transform=None (it only exempts columns from the rank "
+                "transform and tells the CDNOTS candidate search about them, and "
+                "the contemporaneous search when its contemporaneous_test does not "
+                "handle discrete columns itself, unlike the default 'spline')",
+                UserWarning,
+                stacklevel=external_stacklevel(),
+            )
+
+
+def _lag0_test_reads_discrete(ci_test) -> bool:
+    """Whether the ``contemporaneous=True`` lag-0 search uses ``discrete_cols``
+    with this ``contemporaneous_test``.
+
+    CDNOTS+ wraps a test that does not handle discrete columns in
+    ``StratifiedCIT``, which reads them, and ``CMIknnMixed`` reads them itself.
+    A test that declares ``handles_discrete`` without either (the default
+    ``"spline"``, which finds the discrete columns on its own) does not.
+    """
+    from ..ci_tests.cmiknn_mixed import CMIknnMixed
+    from ..ci_tests.stratified_cit import StratifiedCIT
+
+    if isinstance(ci_test, str):
+        if ci_test == "spline":
+            return False
+        from ..ci_tests import ci_test_class
+
+        try:
+            ci_test = ci_test_class(ci_test)
+        except Exception:  # an unknown name raises later, with its own message
+            return True
+    check = issubclass if isinstance(ci_test, type) else isinstance
+    if check(ci_test, (StratifiedCIT, CMIknnMixed)):
+        return True
+    if not isinstance(ci_test, type) and hasattr(ci_test, "discrete_cols"):
+        return True
+    return not getattr(ci_test, "handles_discrete", False)
 
 
 def _warn_unused_ci_test(ci_test, caller: str) -> None:
@@ -1135,7 +1277,9 @@ def run_cdnots_gated(
         it lacks; pass ``grow_rounds=0, ar_path=False`` to keep only edges inside
         the skeleton.
     skeleton_runtime : float
-        Wall-clock time of the pre-computed skeleton (for info dict).
+        Wall-clock time of the pre-computed skeleton. Not added to
+        ``result.runtime`` (this call only); the training time printed under
+        ``verbose`` is this call's time minus it, and can then be negative.
     gate_threshold : float, ``'auto'`` or ``'li'``, default ``'auto'``
         Cutoff on gate values for the final graph. A float keeps edges with
         gate ``>=`` the value (``0.5`` reproduces the old default). ``'li'``
@@ -1164,7 +1308,9 @@ def run_cdnots_gated(
     verbose : bool
         Print progress.
     ground_truth : numpy.ndarray or None
-        Optional ground truth for evaluation.
+        Optional ground truth; the evaluation is printed when ``verbose`` and
+        not stored on the result (call
+        ``causalts.utils.helpers.evaluate_graph(result.cg_tig, ground_truth)``).
     model_seed : int or None
         Seed for reproducibility.
     include_C : bool, default True
@@ -1207,6 +1353,9 @@ def run_cdnots_gated(
     impute : str or None
         Missing-value strategy applied before discovery.
         ``None`` — no imputation. ``'var_em'`` — iterative VAR-EM.
+        ``'causal_iterative'`` falls back to ``'var_em'`` with a warning;
+        ``'pairwise_complete'`` (like ``None``) needs complete data. Any
+        other value, ``'mi'`` included, raises ``ValueError``.
     impute_kwargs : dict or None
         Extra keyword arguments forwarded to the imputer.
     discrete_cols : list or None
@@ -1258,12 +1407,17 @@ def run_cdnots_gated(
         p-values are approximate (fixed-basis F-tests) and become liberal at large
         T when effects are strongly curved; see
         :func:`~causalts.grace.shrink.shrink_parents`.
-    shrink_basis : {"spline", "rff"}, default "spline"
+    shrink_basis : {"spline", "rff", "linear"}, default "spline"
         ``refine="shrink"``: feature block per lagged parent, used by both the
         shrink and the grow tests. ``"spline"`` (natural cubic spline, knots from
         the sample minimum to maximum), on rank-transformed data, gives extreme
-        rows much lower leverage than ``"rff"``. Variables with at most 8 distinct
-        values get level indicators, after levels seen in fewer than 5 rows are
+        rows much lower leverage than ``"rff"``. ``"linear"``: one column per
+        continuous parent, so the shrink and grow tests are linear partial
+        F-tests; it assumes linear lagged effects and misses effects with no
+        linear partial signal (``grow_nuisance_basis`` keeps its own default).
+        Under ``"spline"`` and ``"linear"`` with ``data_transform="rank"``, the
+        shrink and grow see every column rank-transformed. Variables with at most
+        8 distinct values get level indicators, after levels seen in fewer than 5 rows are
         merged into a neighbour; a variable whose levels all merge into one (e.g.
         a binary one whose rare level has fewer than 5 rows) gets none (with a
         warning), so it cannot be selected.
@@ -1285,11 +1439,14 @@ def run_cdnots_gated(
         likelihood can keep them, a mean-based test cannot see them. Needs
         ``refine="gates"`` and ``grow_rounds >= 1``. Its test always runs on
         rank-Gaussianized data, whatever ``grow_transform``.
-    grow_nuisance_basis : {"spline", "rff", None}, default "spline"
+    grow_nuisance_basis : {"spline", "rff", "linear", None}, default "spline"
         Basis of the conditioning (parent) terms in the grow tests and, with
         ``ar_path``, the self-loop test; the tested candidate keeps its own block.
         ``"spline"``: a natural cubic spline with boundary knots at the sample
-        minimum and maximum. ``None``: the tested block's basis (the RFF block
+        minimum and maximum. ``"linear"``: each parent itself (discrete parents
+        through level indicators); misspecified when a parent's effect is curved,
+        which makes the grow tests over-reject like any fixed basis that cannot
+        fit it. ``None``: the tested block's basis (the RFF block
         under ``refine="gates"``) and a linear C, as before this option (the
         conditioning on kept lag-0 parents and, with ``include_C_in_model``, on
         C for a supplied skeleton still applies). With a fixed
@@ -1440,6 +1597,19 @@ def run_cdnots_gated(
 
     from ..cdnots.phase3_utils import _C_PRESET_LABELS, make_c_array, run_cdnots
 
+    _check_impute(impute, "run_cdnots_gated")
+    _check_grace_inputs(
+        df,
+        max_lag,
+        alpha,
+        skeleton,
+        gate_threshold,
+        discrete_cols,
+        data_transform,
+        lag0_reads_discrete=contemporaneous
+        and _lag0_test_reads_discrete(contemporaneous_test),
+    )
+
     # Defaults that depend on the refinement: the gated configuration of the GRACE
     # paper (AR head, one grow round with scale candidates) under "gates"; the REAP
     # configuration (three grow rounds on rank-transformed data) under "shrink".
@@ -1485,10 +1655,9 @@ def run_cdnots_gated(
             raise ValueError("refine='shrink' handles lagged edges only (lag >= 1)")
         if max_lag < 1:
             raise ValueError("refine='shrink' needs max_lag >= 1 (lagged edges only)")
-        if shrink_basis not in ("spline", "rff"):
-            raise ValueError(
-                f"shrink_basis must be 'spline' or 'rff', got {shrink_basis!r}"
-            )
+        from .grow import _check_basis
+
+        _check_basis(shrink_basis, "shrink_basis")
         if not 0 < shrink_alpha < 1:
             raise ValueError(f"shrink_alpha must be in (0, 1), got {shrink_alpha!r}")
         if impute not in ("var_em", "causal_iterative") and df.isna().any().any():
@@ -1539,11 +1708,9 @@ def run_cdnots_gated(
             raise ValueError(
                 f"grow_transform must be None or 'rank', got {grow_transform!r}"
             )
-    if grow_nuisance_basis not in (None, "rff", "spline"):
-        raise ValueError(
-            "grow_nuisance_basis must be None, 'rff' or 'spline', got "
-            f"{grow_nuisance_basis!r}"
-        )
+    from .grow import _check_nuisance
+
+    _check_nuisance(grow_nuisance_basis, "grow_nuisance_basis")
     if self_loop_basis not in ("union", "rff"):
         raise ValueError(
             f"self_loop_basis must be 'union' or 'rff', got {self_loop_basis!r}"
@@ -1563,6 +1730,24 @@ def run_cdnots_gated(
         if max_lag < 1:
             raise ValueError("ar_path needs max_lag >= 1 (self-loops are lagged)")
         model_kwargs["ar_path"] = True
+    elif (
+        gates
+        and isinstance(gate_threshold, numbers.Real)
+        and not isinstance(gate_threshold, bool)
+        and gate_threshold <= 0
+    ):
+        from .._warnings import external_stacklevel
+
+        # Without ar_path the fixed cut is applied to every gate cell, and a
+        # masked (closed) gate is 0, so a cut <= 0 selects closed gates too.
+        warnings.warn(
+            f"gate_threshold={gate_threshold!r} with ar_path=False also selects "
+            "closed gates (gate value 0), including lag-0 cells and cells "
+            "outside the candidate skeleton; use a positive cutoff, 'auto' or "
+            "'li'",
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
     if data_transform not in (None, "rank"):
         raise ValueError(
             f"data_transform must be None or 'rank', got {data_transform!r}"
@@ -1624,6 +1809,10 @@ def run_cdnots_gated(
         else None
     )
     spline_refine = refine == "shrink" and shrink_basis == "spline"
+    # The linear basis is fed the same fully ranked data as the spline one under
+    # data_transform="rank" (bounded tails for every column, including discrete
+    # ones with more than 8 levels), but raw values need no warning for it.
+    rank_all_refine = refine == "shrink" and shrink_basis in ("spline", "linear")
     X_refine = None  # shrink and grow data; None means use df as is
     lag0_spline = contemporaneous and isinstance(contemporaneous_test, str)
     lag0_spline = lag0_spline and contemporaneous_test == "spline"
@@ -1685,10 +1874,11 @@ def run_cdnots_gated(
         disc = [j for j, col in enumerate(df.columns) if col in discrete_cols]
         Xr = X_all.copy()
         Xr[:, disc] = X[:, disc]
-        if spline_refine:
-            # The shrink's and grow's spline features need bounded tails (a rare
-            # extreme value of a raw integer column would get leverage near 1), so
-            # both see every column rank-transformed; only CDNOTS keeps the codes.
+        if rank_all_refine:
+            # The shrink's and grow's spline or linear features need bounded tails
+            # (a rare extreme value of a raw integer column would get leverage near
+            # 1), so both see every column rank-transformed; only CDNOTS keeps the
+            # codes.
             X_refine = X_all
         elif lag0_spline:
             X_lag0 = X_all  # the lag-0 spline test needs the same bounded tails
@@ -1808,9 +1998,8 @@ def run_cdnots_gated(
         G[:num_vars, :num_vars][kn_require] = 1
         return G
 
-    if (
-        refine == "gates"
-    ):  # neural training state; the regression-based shrink needs none
+    # neural training state; the regression-based shrink needs none
+    if refine == "gates":
         # Prepare data (before lambda selection — CV needs the dataset)
         dataset = prepare_data(df_model, max_lag, normalize=normalize)
         N = len(dataset)
@@ -2437,7 +2626,7 @@ def run_cdnots_gated(
 
     from .result import GraceResult
 
-    return GraceResult(
+    result = GraceResult(
         graph=G_hat,
         df=df_input,
         var_names=list(df.columns),
@@ -2462,6 +2651,11 @@ def run_cdnots_gated(
         untestable_mask=untestable_mask,
         searches_lag0=searches_lag0,
     )
+    # The producer, which GraceResult alone does not tell apart, and the level
+    # REAP's edge_pvalue was cut at.
+    result.algorithm = "reap" if refine == "shrink" else "grace"
+    result.shrink_alpha = shrink_alpha if refine == "shrink" else None
+    return result
 
 
 try:  # bind the neural names when torch and Lightning import (see _NEURAL_NAMES)

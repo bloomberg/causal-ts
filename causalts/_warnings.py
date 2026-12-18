@@ -22,6 +22,15 @@ def _skipped(filename):
     )
 
 
+class ExperimentalFeatureWarning(UserWarning):
+    """An experimental feature is in use (see :mod:`causalts.experimental`).
+
+    Emitted once per feature per process. Experimental features have no
+    stability promise: their names, arguments and outputs can change between
+    minor versions without a deprecation period.
+    """
+
+
 def external_stacklevel():
     """``stacklevel`` that points ``warnings.warn`` at the first caller outside causalts.
 

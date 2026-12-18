@@ -22,6 +22,7 @@ from .interventions import (  # noqa: F401  (re-exported)
 from .structural_causal_processes import (  # noqa: F401  (re-exported)
     _REGIME_IDX,
     NOISE_REGIMES,
+    check_link_budget,
     check_stationarity,
     generate_structural_causal_process,
     simulate_scp_with_noise,
@@ -33,13 +34,30 @@ from .structural_causal_processes import (  # noqa: F401  (re-exported)
 def ex1_nl(seed=42, T=300):
     """Nonlinear 5-variable dataset with linear AR and squared terms.
 
+    ``X0`` is an AR(2) process; ``X0`` drives ``X1`` (through ``X0**2`` at lag
+    2), ``X2`` (linearly at lag 3) and ``X3`` (through ``X0**2`` at lag 2);
+    ``X3`` and ``X4`` are AR(1) and drive each other linearly at lag 1. Noise
+    is standard normal and there are no lag-0 links.
+
     Reference: https://www.ncbi.nlm.nih.gov/pmc/articles/PMC4196918/ (2014).
 
-    Return shapes:
+    Parameters
+    ----------
+    seed : int, default 42
+        Seed of the noise.
+    T : int, default 300
+        Number of rows returned (the ``max_lag`` start-up rows are dropped).
 
-    - ``ground_truth``: [cause, effect, lag] with lag 0..max_lag
-    - ``weights_lin``: same shape, linear coefficients
-    - ``weights_sq``: same shape, coefficient for x^2 terms (power=2)
+    Returns
+    -------
+    dict
+        ``"df"`` (DataFrame ``X0``..``X4``, shape ``(T, 5)``), ``"max_lag"``
+        (3), ``"ground_truth"`` (int8 array ``[cause, effect, lag]``, lag
+        ``0..max_lag``, 1 for every link, linear or squared),
+        ``"weights_lin"`` (same shape: the coefficient of every link,
+        including the squared ones, so it is not a linear model of the data),
+        ``"weights_sq"`` (same shape: the coefficient of the ``x**2`` terms
+        only, 0 elsewhere) and ``"name"``.
     """
     max_lag = 3
     rng = np.random.default_rng(seed)
@@ -870,15 +888,57 @@ class SCPGraphGenerator:
     """
     Generate ONE structural causal process (SCP): data, links, and ground-truth adjacency.
 
-    Returns a dict:
+    Build the generator once, then call :meth:`sample` with a seed. ``sample``
+    returns a dict:
+
       - df            : DataFrame [T, n_vars]
       - max_lag       : int
       - links         : raw links dict (from generator)
       - noises        : noise spec (from generator)
       - ground_truth  : ndarray [cause, effect, lag], lag in [0..max_lag]
       - var_names     : list of 'X0'..'X{n_vars-1}'
-      - meta          : dict (n_links, funcs_count, attempt, seed_used)
+      - name          : str
+      - meta          : dict (n_links, funcs_count, attempt, seed_used,
+        deterministic, density)
       - weights       : None  (kept for interface compatibility; edges can be nonlinear)
+
+    Parameters
+    ----------
+    n_vars : int
+        Number of variables.
+    max_lag : int, default 5
+        Maximum lag of a link.
+    auto_range : tuple of float, default (0.30, 0.79)
+        Range of the self-loop (autoregressive) coefficients, sampled on a grid
+        of spacing ``step``, both ends included.
+    dep_pos_range, dep_neg_range : tuple of float, default (0.40, 0.89) and (-0.40, -0.89)
+        Ranges of the positive and negative cross-link coefficients.
+    step : float, default 0.01
+        Grid spacing of the coefficient pools.
+    dependency_funcs : tuple of str, default ("lin", "lin", "nl1", "nl2")
+        Mechanism names a cross link draws from (repeat a name to weight it);
+        each must be a key of ``func_map``.
+    func_map : dict, optional
+        Name -> callable used to simulate the mechanisms (default: the shipped
+        ``DEFAULT_FUNC_MAP``).
+    enforce_stationary : bool, default True
+        Reject (sparse) or rescale (dense) a draw whose linear spectral radius
+        is at least 1, and rescale every draw to at most
+        ``max_spectral_radius``.
+    max_spectral_radius : float, default 0.85
+        Target spectral radius of the linear part.
+    max_std_ratio : float, default 20.0
+        Reject a draw if the largest column standard deviation exceeds this
+        multiple of the smallest.
+    density : {"sparse", "dense"}, default "sparse"
+        ``"dense"`` draws about 2-3.5 links per variable (instead of about
+        one to two) with weaker coefficients and a lower spectral radius:
+        ``auto_range`` (0.15, 0.50), ``dep_pos_range`` (0.15, 0.45),
+        ``dep_neg_range`` (-0.45, -0.15) and ``max_spectral_radius`` 0.70.
+        Each of these four replaces the sparse default only when the argument
+        is left at that default: an argument passed explicitly but equal to
+        the sparse default (e.g. ``auto_range=(0.30, 0.79)``) is also replaced,
+        because the two cases cannot be told apart.
     """
 
     # Default coefficient ranges (used to detect caller overrides in dense mode)
@@ -951,6 +1011,36 @@ class SCPGraphGenerator:
         n_links: Optional[int] = None,
         max_tries: int = 200,
     ):
+        """Draw one SCP and simulate it.
+
+        Draws the links (graph, coefficients and mechanisms) from ``seed``,
+        then simulates ``T`` rows. A draw that fails the stationarity checks
+        (see the class parameters) is redrawn with the next attempt's seeds,
+        so the same ``seed`` always returns the same bundle.
+
+        Parameters
+        ----------
+        seed : int
+            Random seed for the links, the noise and the simulation.
+        T : int, default 3000
+            Number of rows to simulate.
+        n_links : int, optional
+            Number of cross links. By default it is drawn from ``seed``
+            within bounds that grow with ``n_vars`` (sparse or dense, per
+            ``density``).
+        max_tries : int, default 200
+            Number of draws to try before giving up.
+
+        Returns
+        -------
+        dict
+            The bundle described in the class docstring.
+
+        Raises
+        ------
+        RuntimeError
+            If no draw is accepted within ``max_tries`` attempts.
+        """
         rng = np.random.default_rng(seed)
 
         auto_coeffs = self._arange_inclusive(*self.auto_range, self.step).tolist()
@@ -1125,6 +1215,10 @@ class SCPGraphGenerator:
     @staticmethod
     def _default_links_bounds(n_vars: int) -> Tuple[int, int]:
         # Original heuristic, capped to keep large networks in sparse regime
+        if n_vars < 2:
+            # A single variable has no pair to link: draw zero cross links,
+            # not one, which the link-budget check rejects.
+            return 0, 0
         lb = int(n_vars - 1.9 - 0.009 * (n_vars**2))
         ub = int(np.round(2.25 * n_vars - 4))
         lb = max(lb, 1)
@@ -1143,7 +1237,7 @@ class SCPGraphGenerator:
         max_pairs = n_vars * (n_vars - 1) // 2
         ub = min(ub, max_pairs)
         lb = min(lb, ub)
-        lb = max(lb, 1)
+        lb = max(lb, min(1, ub))  # 0 when there is no pair (n_vars=1)
         return lb, ub
 
     # ---- robust parsing for your link shape: ((cause, -lag), coef, func) ----
@@ -1366,8 +1460,41 @@ def generate_mlp_scp(
     non-stationary drift is deliberately allowed and only blow-ups rejected.
     Bounded MLP outputs make acceptance the common case.
 
-    Returns the same bundle dict shape as SCPGraphGenerator.sample().
+    Parameters
+    ----------
+    n_vars : int
+        Number of variables.
+    T : int
+        Number of rows to simulate.
+    seed : int
+        Random seed for the graph, coefficients, MLPs, noise and simulation.
+    max_lag : int, default 5
+        Maximum lag of a link.
+    hidden : int, default 8
+        Hidden units of each cross-edge MLP (see :func:`make_mlp_func`).
+    contemp_fraction : float, default 0.0
+        Fraction of the links that are contemporaneous (lag 0).
+    n_links : int, optional
+        Number of cross links. By default it is drawn from ``seed`` within
+        :class:`SCPGraphGenerator`'s sparse bounds.
+    max_tries : int, default 50
+        Number of draws to try before raising ``RuntimeError``.
+    max_mean_ratio : float, default 30.0
+        Accept a draw only if every variable has
+        ``max(|x|) / mean(|x|) <= max_mean_ratio``.
+
+    Returns
+    -------
+    dict
+        The same bundle shape as :meth:`SCPGraphGenerator.sample`, with
+        ``noises=None`` and MLP details in ``meta``.
+        As in :func:`generate_scp`, ``meta["n_links"]`` is the requested
+        (or drawn) number of cross links, ``meta["n_links_requested"]``
+        the ``n_links`` argument (``None`` when drawn) and
+        ``meta["n_cross_edges_realised"]`` the realised number. No drawn
+        coefficient is zero, so all three agree when ``n_links`` is given.
     """
+    n_links_arg = None if n_links is None else int(n_links)
     rng = np.random.default_rng(seed)
     _g = SCPGraphGenerator(
         n_vars=n_vars, max_lag=max_lag
@@ -1449,7 +1576,15 @@ def generate_mlp_scp(
         "meta": {
             "mechanism": "mlp",
             "hidden": hidden,
+            # Same keys and meanings as generate_scp: the requested or drawn
+            # count, the caller's argument (None when drawn) and the realised
+            # count. The coefficient pools exclude 0, so no link is dropped
+            # and n_links equals the realised count.
             "n_links": int(n_links),
+            "n_links_requested": n_links_arg,
+            "n_cross_edges_realised": sum(
+                1 for j, pl in links.items() for (i, _l), _c, _f in pl if i != j
+            ),
             "contemp_fraction": contemp_fraction,
             "seed_used": int(seed),
             "attempt": attempt,
@@ -3187,6 +3322,12 @@ def generate_scp(
                 f"n_vars={n_vars} with topology={topology!r}, which places at "
                 f"most one edge per pair."
             )
+        if topology == "scp":
+            # The generator's own limit (N(N-1), or N(N-1)/2 at max_lag=0),
+            # checked up front in this function's parameter names.
+            check_link_budget(
+                n_vars, n_links, max_lag, "n_vars", "n_links", " (topology='scp')"
+            )
 
     def _real(value):
         # A real scalar as a float, or None: rejects bools, strings, arrays and
@@ -3850,6 +3991,14 @@ def subsample_scp(bundle, T, restandardize=False):
         beyond row ``T`` enters. Only meaningful for a standardised bundle;
         with ``standardize=False`` the rows are raw either way.
 
+    Returns
+    -------
+    dict
+        A shallow copy with ``df`` truncated. ``links``, ``ground_truth`` and
+        ``func_map`` are shared, unchanged.
+
+    Notes
+    -----
     Interventional blocks are not re-derived from the prefix. Their sizes
     (shift, clamp level, randomised-assignment mean and amplitude, off-target
     leak) and the records' ``obs_mean``,
@@ -3858,12 +4007,6 @@ def subsample_scp(bundle, T, restandardize=False):
     differ from ``generate_scp(T=T, interventions=...)``; ``restandardize``
     changes only their units. ``meta["interventions_calibrated_on_T"]`` records
     the sample length they were calibrated on.
-
-    Returns
-    -------
-    dict
-        A shallow copy with ``df`` truncated. ``links``, ``ground_truth`` and
-        ``func_map`` are shared, unchanged.
     """
     n = len(bundle["df"])
     if not 0 < T <= n:
@@ -4067,9 +4210,32 @@ def generate_noise_scp(
     regime on a comparable scale, so method differences reflect noise *shape*
     rather than raw magnitude.
 
-    Returns the same bundle shape as ``SCPGraphGenerator.sample`` (``df``,
-    ``max_lag``, ``links``, ``ground_truth``, ``var_names``, ``name``, ``meta``,
-    ``weights``) so runners can treat it interchangeably.
+    Parameters
+    ----------
+    n_vars : int
+        Number of variables.
+    T : int
+        Number of rows to simulate.
+    seed : int
+        Random seed. The graph depends on it only, not on ``noise_regime``.
+    noise_regime : str, default "gaussian"
+        One of ``NOISE_REGIMES``: ``"gaussian"``, ``"laplace"``,
+        ``"student_t"``, ``"uniform"``, ``"exponential"``,
+        ``"heteroscedastic"``, ``"history_dependent"`` (needs ``max_lag >= 1``)
+        or ``"pnl"``.
+    max_lag : int, default 5
+        Maximum lag of a link.
+    func_map : dict, optional
+        Mechanism name -> callable (default: the shipped ``DEFAULT_FUNC_MAP``).
+    standardize : bool, default True
+        z-score each variable (see above).
+
+    Returns
+    -------
+    dict
+        The same bundle shape as :meth:`SCPGraphGenerator.sample` (``df``,
+        ``max_lag``, ``links``, ``ground_truth``, ``var_names``, ``name``,
+        ``meta``, ``weights``) so runners can treat it interchangeably.
     """
     if noise_regime not in _REGIME_IDX:
         raise ValueError(f"noise_regime must be one of {NOISE_REGIMES}")
@@ -4219,6 +4385,121 @@ def lorenz96(seed=42, T=1000, N=10, F=10.0, dt=0.1, obs_noise=0.1, burn_in=1000)
     }
 
 
+# Yeast-glycolysis SDE parameters (Daniels & Nemenman 2015; Bellot et al. 2022),
+# matching the reference generator in microsoft/causica SCOTCH
+# (research_experiments/scotch/.../example_sdes/yeast_glycolysis.py).
+_GLYCO_PARAMS = dict(
+    k1=0.52,
+    K1=100.0,
+    K2=6.0,
+    K3=16.0,
+    K4=100.0,
+    K5=1.28,
+    K6=12.0,
+    K=1.8,
+    kappa=13.0,
+    phi=0.1,
+    q=4.0,
+    A=4.0,
+    N=1.0,
+    J0=2.5,
+)
+# Physiological initial-condition ranges for the 7 species (SCOTCH generator).
+_GLYCO_INIT_RANGES = np.array(
+    [
+        [0.15, 1.60],
+        [0.19, 2.16],
+        [0.04, 0.20],
+        [0.10, 0.35],
+        [0.08, 0.30],
+        [0.14, 2.67],
+        [0.05, 0.10],
+    ]
+)
+# Ground-truth directed graph in [cause, effect] convention: entry [i, j] = 1
+# iff species i appears in species j's drift equation (verified term-by-term
+# against the drift below). Diagonal = self-dependence (AR self-loops at lag 1).
+_GLYCO_GRAPH = np.array(
+    [
+        [1, 1, 0, 0, 0, 1, 0],
+        [0, 1, 1, 0, 1, 0, 0],
+        [0, 0, 1, 1, 0, 1, 0],
+        [0, 0, 0, 1, 1, 0, 1],
+        [0, 1, 1, 1, 1, 0, 0],
+        [1, 1, 1, 1, 0, 1, 0],
+        [0, 0, 0, 1, 0, 0, 1],
+    ],
+    dtype=np.int8,
+)
+
+
+def _glyco_drift(y, p):
+    """Yeast-glycolysis drift f(y) for a single 7-D state (ported from the
+    SCOTCH reference `YeastGlycolysisSDE.f`)."""
+    d = np.empty(7)
+    s = (p["K1"] * y[0] * y[5]) / (1.0 + (y[5] / p["k1"]) ** p["q"])
+    d[0] = p["J0"] - s
+    d[1] = 2.0 * s - p["K2"] * y[1] * (p["N"] - y[4]) - p["K6"] * y[1] * y[4]
+    d[2] = p["K2"] * y[1] * (p["N"] - y[4]) - p["K3"] * y[2] * (p["A"] - y[5])
+    d[3] = (
+        p["K3"] * y[2] * (p["A"] - y[5])
+        - p["K4"] * y[3] * y[4]
+        - p["kappa"] * (y[3] - y[6])
+    )
+    d[4] = (
+        p["K2"] * y[1] * (p["N"] - y[4]) - p["K4"] * y[3] * y[4] - p["K6"] * y[1] * y[4]
+    )
+    d[5] = -2.0 * s + 2.0 * p["K3"] * y[2] * (p["A"] - y[5]) - p["K5"] * y[5]
+    d[6] = p["phi"] * p["kappa"] * (y[3] - y[6]) - p["K"] * y[6]
+    return d
+
+
+def glycolysis(seed=42, T=1000, noise_scale=0.05, dt=0.01, subsample=5, burn_in=2000):
+    """Yeast glycolytic-oscillator SDE — a standard 7-variable SDE causal-
+    discovery benchmark (Daniels & Nemenman 2015; used by SCOTCH, Wang et al.
+    ICLR 2024, and Bellot et al. 2022).
+
+    Integrated as a single trajectory via Euler-Maruyama (matching the SCOTCH
+    generator's `method="euler"`, `dt=0.01`, diagonal constant diffusion
+    `g = noise_scale`), then subsampled and standardized. NB: SCOTCH generates
+    N=10 short series; we produce one long series suited to constraint-based
+    time-series discovery (the SDE and its ground-truth graph are identical, so
+    recovered-graph AUROC is comparable in spirit, not byte-identical protocol).
+
+    Returns the standard dataset dict (``df``, ``ground_truth`` as a
+    ``(7, 7, 2)`` [cause, effect, lag] array with the graph at lag 1,
+    ``max_lag=1``).
+    """
+    rng = np.random.default_rng(seed)
+    p = _GLYCO_PARAMS
+    lo, hi = _GLYCO_INIT_RANGES[:, 0], _GLYCO_INIT_RANGES[:, 1]
+    y = lo + (hi - lo) * rng.random(7)
+
+    n_steps = burn_in + T * subsample
+    sqrt_dt = np.sqrt(dt)
+    out = np.empty((T, 7))
+    k = 0
+    for i in range(n_steps):
+        y = y + _glyco_drift(y, p) * dt + noise_scale * sqrt_dt * rng.standard_normal(7)
+        if i >= burn_in and (i - burn_in) % subsample == 0 and k < T:
+            out[k] = y
+            k += 1
+
+    # Standardize per variable (SCOTCH normalizes; also stabilizes CI tests).
+    out = (out - out.mean(axis=0)) / (out.std(axis=0) + 1e-9)
+    df = pd.DataFrame(out, columns=[f"X{i}" for i in range(7)])
+
+    G = np.zeros((7, 7, 2), dtype=np.int8)
+    G[:, :, 1] = _GLYCO_GRAPH
+    return {
+        "df": df,
+        "max_lag": 1,
+        "ground_truth": G,
+        "weights": None,
+        "name": "Yeast-Glycolysis",
+    }
+
+
 def topology_scp(
     topology: str,
     seed: int,
@@ -4267,7 +4548,9 @@ def topology_scp(
     er_p : float
         ER edge probability (erdos_renyi density control).
     ws_k : int
-        WS nearest neighbours (small_world density control).
+        WS nearest neighbours (small_world density control). NetworkX joins
+        each node to ``ws_k // 2`` neighbours on each side of the ring, so an
+        odd ``ws_k`` builds the same graph as ``ws_k - 1``.
     ws_p : float
         WS rewiring probability.
     coef_pools : {'legacy', 'fixed'}, default 'legacy'
@@ -4425,34 +4708,85 @@ def topology_scp(
     }
 
 
+def _topology_preset(name, topology, knob, value, seed, n_vars, T, kw):
+    """Run ``topology_scp`` for a preset that fixes one density knob."""
+    if knob in kw:
+        # Without this check Python raises a bare "got multiple values for
+        # keyword argument" TypeError from inside topology_scp.
+        raise TypeError(
+            f"{name}() fixes {knob}={value}, so it cannot be passed; to choose "
+            f"{knob}, call topology_scp({topology!r}, seed=..., {knob}=...) instead"
+        )
+    return topology_scp(topology, seed=seed, n_vars=n_vars, T=T, **{knob: value}, **kw)
+
+
 def scale_free(seed=42, n_vars=15, T=500, **kw):
-    """Scale-free (Barabasi-Albert) sparse topology, ba_m=2."""
-    return topology_scp("scale_free", seed=seed, n_vars=n_vars, T=T, ba_m=2, **kw)
+    """Scale-free (Barabasi-Albert) sparse topology, ba_m=2.
+
+    Other keyword arguments go to :func:`topology_scp`. ``ba_m`` is fixed by
+    the preset; pass it to :func:`topology_scp` instead.
+    """
+    return _topology_preset("scale_free", "scale_free", "ba_m", 2, seed, n_vars, T, kw)
 
 
 def scale_free_dense(seed=42, n_vars=15, T=500, **kw):
-    """Scale-free (Barabasi-Albert) dense topology, ba_m=4."""
-    return topology_scp("scale_free", seed=seed, n_vars=n_vars, T=T, ba_m=4, **kw)
+    """Scale-free (Barabasi-Albert) dense topology, ba_m=4.
+
+    Other keyword arguments go to :func:`topology_scp`. ``ba_m`` is fixed by
+    the preset; pass it to :func:`topology_scp` instead.
+    """
+    return _topology_preset(
+        "scale_free_dense", "scale_free", "ba_m", 4, seed, n_vars, T, kw
+    )
 
 
 def erdos_renyi(seed=42, n_vars=15, T=500, **kw):
-    """Erdos-Renyi sparse topology, er_p=0.06."""
-    return topology_scp("erdos_renyi", seed=seed, n_vars=n_vars, T=T, er_p=0.06, **kw)
+    """Erdos-Renyi sparse topology, er_p=0.06.
+
+    Other keyword arguments go to :func:`topology_scp`. ``er_p`` is fixed by
+    the preset; pass it to :func:`topology_scp` instead.
+    """
+    return _topology_preset(
+        "erdos_renyi", "erdos_renyi", "er_p", 0.06, seed, n_vars, T, kw
+    )
 
 
 def erdos_renyi_dense(seed=42, n_vars=15, T=500, **kw):
-    """Erdos-Renyi dense topology, er_p=0.18."""
-    return topology_scp("erdos_renyi", seed=seed, n_vars=n_vars, T=T, er_p=0.18, **kw)
+    """Erdos-Renyi dense topology, er_p=0.18.
+
+    Other keyword arguments go to :func:`topology_scp`. ``er_p`` is fixed by
+    the preset; pass it to :func:`topology_scp` instead.
+    """
+    return _topology_preset(
+        "erdos_renyi_dense", "erdos_renyi", "er_p", 0.18, seed, n_vars, T, kw
+    )
 
 
 def small_world(seed=42, n_vars=15, T=500, **kw):
-    """Small-world (Watts-Strogatz) sparse topology, ws_k=3."""
-    return topology_scp("small_world", seed=seed, n_vars=n_vars, T=T, ws_k=3, **kw)
+    """Small-world (Watts-Strogatz) sparse topology, ws_k=3.
+
+    NetworkX joins each node to ``ws_k // 2`` neighbours on each side of the
+    ring, so ``ws_k=3`` builds the same graph as ``ws_k=2`` (a ring with one
+    neighbour per side before rewiring): the data equal
+    ``topology_scp("small_world", ws_k=2, ...)`` for the same seed.
+
+    Other keyword arguments go to :func:`topology_scp`. ``ws_k`` is fixed by
+    the preset; pass it to :func:`topology_scp` instead.
+    """
+    return _topology_preset(
+        "small_world", "small_world", "ws_k", 3, seed, n_vars, T, kw
+    )
 
 
 def small_world_dense(seed=42, n_vars=15, T=500, **kw):
-    """Small-world (Watts-Strogatz) dense topology, ws_k=6."""
-    return topology_scp("small_world", seed=seed, n_vars=n_vars, T=T, ws_k=6, **kw)
+    """Small-world (Watts-Strogatz) dense topology, ws_k=6.
+
+    Other keyword arguments go to :func:`topology_scp`. ``ws_k`` is fixed by
+    the preset; pass it to :func:`topology_scp` instead.
+    """
+    return _topology_preset(
+        "small_world_dense", "small_world", "ws_k", 6, seed, n_vars, T, kw
+    )
 
 
 DATASET_FUNCS.update(

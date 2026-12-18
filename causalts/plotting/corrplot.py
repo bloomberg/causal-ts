@@ -10,6 +10,7 @@ significance overlays, confidence intervals, and hierarchical ordering.
 
 import html
 import math
+import warnings
 
 import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
@@ -29,6 +30,7 @@ from matplotlib.patches import (
 )
 from matplotlib.textpath import text_to_path
 
+from .._warnings import external_stacklevel
 from ._theme import (
     _contrast_mode,
     contrast_text,
@@ -110,6 +112,41 @@ def compute_association_matrix(data, metric="pearson"):
         return _compute_pairwise_matrix(data, metric)
     else:
         raise TypeError("metric must be a string preset or callable.")
+
+
+def _warn_pvalue_label_order(pvalues, matrix):
+    """Warn when a p-value DataFrame has the matrix's labels in another order.
+
+    ``corrplot`` matches p-values by position, so such a frame is misaligned.
+    """
+    if not isinstance(pvalues, pd.DataFrame) or pvalues.shape != matrix.shape:
+        return
+    for axis, mine, theirs in (
+        ("rows", matrix.index, pvalues.index),
+        ("columns", matrix.columns, pvalues.columns),
+    ):
+        # pandas Index methods, not list ==, so missing labels (pd.NA) compare
+        # safely; this check only warns and must never abort the plot.
+        try:
+            reordered = (
+                not mine.equals(theirs)
+                and mine.is_unique
+                and theirs.is_unique
+                and bool(mine.isin(theirs).all())
+                and bool(theirs.isin(mine).all())
+            )
+        except (TypeError, ValueError):
+            reordered = False
+        if reordered:
+            warnings.warn(
+                f"corrplot: the pvalues DataFrame has the matrix's {axis} in a "
+                "different order; p-values are matched by position, not label. "
+                "Reindex it first, e.g. pvalues.reindex(index=labels, "
+                "columns=labels).",
+                UserWarning,
+                stacklevel=external_stacklevel(),
+            )
+            return
 
 
 def _is_precomputed(data):
@@ -366,7 +403,7 @@ def _glyph_text_width(method, abs_norm, shrink):
 
     None for glyphs that use the cell rule instead: 'color', 'shade' and
     'number' fill the cell or have no size, and a +-45 degree 'ellipse' thins
-    as |r| grows, so its horizontal chord would give the strongest values the
+    as ``|r|`` grows, so its horizontal chord would give the strongest values the
     smallest font.
     """
     if method == "circle":
@@ -701,7 +738,10 @@ def corrplot(
     col_lim : tuple or None
         Alias for (vmin, vmax).
     pvalues : np.ndarray or pd.DataFrame or None
-        NxN p-value matrix for significance overlay.
+        NxN p-value matrix for significance overlay, matched to the
+        variables by position (in the order of ``data``, before ``order``
+        reorders them), not by label. A DataFrame with the same labels in
+        another order warns.
     sig_level : float or list
         Significance threshold(s). List for multi-level stars [0.001, 0.01, 0.05].
     insig : str
@@ -812,7 +852,7 @@ def corrplot(
         more, so a number fills the same share of its cell as in
         `pairs_panel`; an `add_coef` overlay on a circle, square or pie fits
         inside its glyph (about 75% of the glyph's drawn width), and when
-        that would be under 6 pt (small |r|) it goes just below the glyph,
+        that would be under 6 pt (small ``|r|``) it goes just below the glyph,
         inside the cell, at 6 pt (it stays centred on the glyph when the cell
         has no room below it, or when `add_coef_col` is set, since that
         colour may not show on the background); an overlay on 'ellipse',
@@ -912,6 +952,8 @@ def corrplot(
 
     if not isinstance(matrix, pd.DataFrame):
         matrix = pd.DataFrame(matrix)
+    # Before integer labels are renamed V0, V1, ...: a p-value frame keeps them.
+    _warn_pvalue_label_order(pvalues, matrix)
     if matrix.columns.dtype == np.int64:
         matrix.columns = [f"V{i}" for i in range(len(matrix.columns))]
         matrix.index = matrix.columns
@@ -941,6 +983,22 @@ def corrplot(
     if isinstance(cmap, str):
         cmap = plt.get_cmap(cmap)
 
+    if diverging and (vcenter <= vmin or vcenter >= vmax):
+        # matplotlib's TwoSlopeNorm would fail with "vmin, vcenter, and vmax
+        # must be in ascending order"; say which value is out of place.
+        # Written so NaN limits (e.g. an all-NaN matrix) pass through as before.
+        raise ValueError(
+            f"corrplot draws a diverging colour scale centred at vcenter="
+            f"{vcenter:g}, which must lie strictly between vmin={vmin:g} and "
+            f"vmax={vmax:g}"
+            + (
+                " (vcenter defaults to 0 for this data)"
+                if auto_vcenter is not None and vcenter == auto_vcenter
+                else ""
+            )
+            + "; widen the colour limits (vmin, vmax or col_lim) to include it, "
+            "or pass a vcenter inside them"
+        )
     norm = _get_norm(vmin, vmax, vcenter, diverging)
 
     # --- Ordering ---
@@ -2309,6 +2367,11 @@ def corr_table(
         else:
             p = pd.DataFrame(np.asarray(pvalues), index=r.index, columns=r.columns)
     elif isinstance(metric, str) and metric in _PVALUE_FUNCS:
+        if not hasattr(data, "columns"):
+            raise TypeError(
+                f"corr_table computes {metric} p-values from a DataFrame, got "
+                f"{type(data).__name__}; pass pd.DataFrame(data) (or pvalues=)"
+            )
         p = _compute_pvalue_matrix(data, metric)
     else:
         p = None

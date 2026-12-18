@@ -2086,6 +2086,25 @@ def _with_auto_geometry(user_kwargs, geometry):
     return {**geometry, **user_kwargs}
 
 
+def _lag0_asymmetry_message(name, arr, i, j):
+    """Error text for a lag-zero entry that differs from its mirror entry."""
+    a, b = arr[i, j, 0], arr[j, i, 0]
+    try:
+        both_nan = bool(np.isnan(a) and np.isnan(b))
+    except TypeError:
+        both_nan = False
+    if both_nan:
+        return (
+            f"{name}[{i},{j},0] and {name}[{j},{i},0] are both NaN; a lag-zero "
+            f"link needs a non-NaN {name} value (NaN never compares equal, so "
+            f"it fails the symmetry check). Replace the NaN, e.g. with 0."
+        )
+    return (
+        f"{name} needs to be symmetric for lag-zero, but {name}[{i},{j},0]={a!r} "
+        f"and {name}[{j},{i},0]={b!r}"
+    )
+
+
 def plot_graph(
     graph,
     val_matrix=None,
@@ -2376,6 +2395,11 @@ def plot_graph(
     if graph.ndim == 2:
         # If a non-time series (N,N)-graph is given, insert a dummy dimension
         graph = np.expand_dims(graph, axis=2)
+    if graph.ndim != 3 or graph.shape[0] != graph.shape[1]:
+        raise ValueError(
+            f"graph must have shape (N, N) or (N, N, tau_max + 1), got "
+            f"shape {graph.shape}"
+        )
     _check_var_names(var_names, graph.shape[0])
 
     if val_matrix is None:
@@ -2790,8 +2814,15 @@ def plot_graph(
         )
     else:
         pos = {}
-        for i in range(N):
-            pos[i] = (node_pos["x"][i], node_pos["y"][i])
+        try:
+            for i in range(N):
+                pos[i] = (node_pos["x"][i], node_pos["y"][i])
+        except (KeyError, IndexError) as exc:
+            raise ValueError(
+                f"node_pos must be {{'x': ..., 'y': ...}} with one position per "
+                f"node ({N} nodes); failed at node {i} with "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
 
     node_widths = fit_labels = None
     if node_pos is not None and "transform" in node_pos:
@@ -3025,23 +3056,13 @@ def _check_matrices(graph, val_matrix, link_width, link_attribute):
                         f"graph needs to have consistent lag-zero links, but "
                         f"graph[{i},{j},0]={graph[i, j, 0]} and graph[{j},{i},0]={graph[j, i, 0]}"
                     )
-                if (
-                    val_matrix is not None
-                    and val_matrix[i, j, 0] != val_matrix[j, i, 0]
+                for arr_name, arr in (
+                    ("val_matrix", val_matrix),
+                    ("link_width", link_width),
+                    ("link_attribute", link_attribute),
                 ):
-                    raise ValueError("val_matrix needs to be symmetric for lag-zero")
-                if (
-                    link_width is not None
-                    and link_width[i, j, 0] != link_width[j, i, 0]
-                ):
-                    raise ValueError("link_width needs to be symmetric for lag-zero")
-                if (
-                    link_attribute is not None
-                    and link_attribute[i, j, 0] != link_attribute[j, i, 0]
-                ):
-                    raise ValueError(
-                        "link_attribute needs to be symmetric for lag-zero"
-                    )
+                    if arr is not None and arr[i, j, 0] != arr[j, i, 0]:
+                        raise ValueError(_lag0_asymmetry_message(arr_name, arr, i, j))
 
             if graph[i, j, tau] not in [
                 "---",
@@ -4189,6 +4210,11 @@ def plot_lagfuncs(
     if add_lagfunc_args is None:
         add_lagfunc_args = {}
 
+    if np.ndim(val_matrix) != 3:
+        raise ValueError(
+            f"val_matrix must have shape (N, N, tau_max + 1), got "
+            f"shape {np.shape(val_matrix)}"
+        )
     N, N, tau_max_plusone = val_matrix.shape
     tau_max = tau_max_plusone - 1
 

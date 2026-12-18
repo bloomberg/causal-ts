@@ -272,3 +272,8 @@ plt.show()
 # - `seed=` — pass a fixed seed to `CIT_Base.__init__` for any test that samples internally
 # - `min_samples=` — raise/lower the pairwise-complete-rows floor for NaN handling
 # - A custom `__repr__` or additional constructor kwargs (e.g. a bandwidth, a kernel choice)
+
+# %% [markdown]
+# ## Going further
+#
+# [Add your own CI test or algorithm](https://causal-ts.readthedocs.io/en/latest/extending.html) is the reference for a custom CI test: what it must handle inside the discovery algorithms (missing values, strict mode, the cache key and seeds), using it from the command line through a small wrapper script (CI tests have no entry point), and benchmarking it against the built-ins.

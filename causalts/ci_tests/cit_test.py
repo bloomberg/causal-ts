@@ -36,6 +36,17 @@ def stable_seed(*parts):
     return int.from_bytes(h, "big") % (2**32)
 
 
+def _cache_float(v):
+    return float(v) if v != "" else np.nan
+
+
+def _read_cache_csv(path):
+    """Read a CI cache CSV with its p-values and statistics exactly as written:
+    pandas < 3's default float parser can be one ulp off, so a cache hit would
+    differ from the computed value."""
+    return pd.read_csv(path, converters={"pval": _cache_float, "stats": _cache_float})
+
+
 def _hash_array(data):
     """MD5 of an array's shape, dtype and contents, used as the cache key.
 
@@ -365,7 +376,15 @@ class CIT_Base(object):
         # allow delayed data assignment
         if data is not None:
             if not isinstance(data, np.ndarray):
-                raise TypeError("Input data must be a numpy array.")
+                hint = (
+                    " Pass df.to_numpy() (the test addresses columns by position)."
+                    if hasattr(data, "to_numpy")
+                    else ""
+                )
+                raise TypeError(
+                    f"Input data must be a numpy array, got "
+                    f"{type(data).__name__}.{hint}"
+                )
         self.data = data
         self.method = method
         self.random_state = np.random.default_rng(seed)
@@ -400,7 +419,7 @@ class CIT_Base(object):
             self.cache_file = os.path.join(cache_dir, f"{self.data_hash}.csv")
             if os.path.exists(self.cache_file):
                 self.pvalue_cache = (
-                    pd.read_csv(self.cache_file)
+                    _read_cache_csv(self.cache_file)
                     .drop_duplicates()
                     .set_index(["key", "param_hash"])
                     .apply(lambda row: row.values.tolist(), axis=1)
@@ -538,7 +557,7 @@ class CIT_Base(object):
         """
         if self.cache_file is not None:
             self.pvalue_cache = (
-                pd.read_csv(self.cache_file)
+                _read_cache_csv(self.cache_file)
                 .set_index(["key", "param_hash"])
                 .apply(lambda row: row.values.tolist(), axis=1)
                 .to_dict()
@@ -583,9 +602,13 @@ class CIT_Base(object):
         assert (
             allow_nan or not np.isnan(self.data).any()
         ), "Input data contains NaN. Please check."
-        assert (
-            allow_inf or not np.isinf(self.data).any()
-        ), "Input data contains Inf. Please check."
+        assert allow_inf or not np.isinf(self.data).any(), (
+            f"Input data contains Inf in column(s) "
+            f"{np.flatnonzero(np.isinf(self.data).any(axis=0)).tolist()}. "
+            f"{type(self).__name__} checks every column when it is built, "
+            f"including columns no test will read; drop or fix those columns "
+            f"(most other CI tests reject Inf only in the tested columns)."
+        )
 
     def save_incremental_cache(self, key, param_hash, pval, stat):
         """
@@ -647,7 +670,7 @@ class CIT_Base(object):
             self.cache_file = os.path.join(self.cache_dir, f"{self.data_hash}.csv")
             if os.path.exists(self.cache_file):
                 self.pvalue_cache = (
-                    pd.read_csv(self.cache_file)
+                    _read_cache_csv(self.cache_file)
                     .drop_duplicates()
                     .set_index(["key", "param_hash"])
                     .apply(lambda row: row.values.tolist(), axis=1)

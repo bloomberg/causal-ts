@@ -283,7 +283,13 @@ def _draw_unknowns(W, unknown, Qb, h, rng):
         ab[bw - o, o:] = np.where(ok, val, 0.0)
     U = cholesky_banded(ab, lower=False)
     mean = cho_solve_banded((U, False), rhs)
-    noise = solve_banded((0, bw), U, rng.standard_normal(idx.size))
+    z = rng.standard_normal(idx.size)
+    if idx.size == 1:
+        # What recent SciPy does for a 1x1 system (gh-8906); SciPy 1.14 and
+        # older read the diagonal from row 1 of ``U`` and raise IndexError.
+        noise = z / U[bw, 0]
+    else:
+        noise = solve_banded((0, bw), U, z)
     W.ravel()[idx] = mean + noise
     return W
 

@@ -16,10 +16,20 @@ in the bnlearn R package and the bootstrap used in the elbe_river example.
 from __future__ import annotations
 
 import traceback
+import warnings
 from typing import Callable
 
 import numpy as np
 import pandas as pd
+
+from ._warnings import external_stacklevel
+
+
+def _describe_output(arr):
+    """``discovery_fn``'s output as stored, for an error message."""
+    if arr.dtype == object and arr.size:
+        return f"it returned {type(arr.flat[0]).__name__}"
+    return f"it returned an array of dtype {arr.dtype}"
 
 
 def temporal_bootstrap(
@@ -119,12 +129,39 @@ def temporal_bootstrap(
         size is too small (< 10 rows), if the dataset is too short to draw
         even one window, or if ``discovery_fn`` returns inconsistent output
         shapes across runs.
+    RuntimeError
+        If every run raised.
+    TypeError
+        With ``retain_graphs=True``, if the outputs cannot be averaged, e.g.
+        ``discovery_fn`` returned the result object or ``None`` rather than an
+        array. With ``retain_graphs=False`` each output is converted to float
+        as it arrives: a result object fails that conversion on every run (the
+        ``RuntimeError`` above, with a hint), and ``None`` becomes NaN (see
+        Warns).
+
+    Warns
+    -----
+    UserWarning
+        If some runs raised but not all, with the count and the first error;
+        ``persistence`` is then the mean over the successful runs.
+    UserWarning
+        If ``discovery_fn``'s first successful output is a scalar (0-d), such
+        as ``None``, which ``retain_graphs=False`` turns into NaN; it should be
+        an array of shape ``(d, d, L)``. The result is computed as before.
 
     Examples
     --------
     >>> from causalts import run_cdnots, temporal_bootstrap
     >>> from causalts.ci_tests import ParCorr
     >>> import numpy as np
+    >>> import pandas as pd
+    >>>
+    >>> rng = np.random.default_rng(0)
+    >>> x = rng.standard_normal((300, 3))
+    >>> for t in range(1, 300):
+    ...     x[t, 1] += 0.6 * x[t - 1, 0]
+    ...     x[t, 2] += 0.5 * x[t - 1, 1]
+    >>> df = pd.DataFrame(x, columns=["X0", "X1", "X2"])
     >>>
     >>> ci = ParCorr(np.zeros((2, 2)))
     >>> def my_discovery(sub):
@@ -132,8 +169,12 @@ def temporal_bootstrap(
     ...     return res.cg_tig
     >>>
     >>> result = temporal_bootstrap(df, my_discovery, n_bootstrap=20,
-    ...                             window_frac=0.6, seed=42)
+    ...                             window_frac=0.6, seed=42, show_progress=False)
+    >>> result["n_success"], result["persistence"].shape
+    (20, (3, 3, 3))
     >>> G_stable = (result["persistence"] >= 0.6).astype(int)
+    >>> int(G_stable[0, 1, 1]), int(G_stable[1, 2, 1])  # X0 -> X1 -> X2 at lag 1
+    (1, 1)
     """
     if (
         isinstance(n_bootstrap, bool)
@@ -179,6 +220,7 @@ def temporal_bootstrap(
     n_success = 0
     errors: list[tuple[int, str]] = []
     expected_shape: tuple | None = None
+    first_error_is_conversion = False
 
     iterator = range(n_bootstrap)
     if show_progress and _has_tqdm:
@@ -189,16 +231,41 @@ def temporal_bootstrap(
         window = df.iloc[start : start + W].reset_index(drop=True)
         try:
             result = discovery_fn(window)
+        except Exception:
+            errors.append((i, traceback.format_exc()))
+            continue
+        try:
             if retain_graphs:
                 # Copy: discovery_fn may reuse one output buffer across runs.
                 arr = np.array(result, copy=True)
             else:
                 arr = np.asarray(result, dtype=np.float64)
         except Exception:
+            # Recorded like a discovery_fn error; remembered so the
+            # all-runs-failed message can point at the output type.
+            if not errors:
+                first_error_is_conversion = True
             errors.append((i, traceback.format_exc()))
             continue
         if expected_shape is None:
             expected_shape = arr.shape
+            # Object scalars with retain_graphs=True (None, a result object)
+            # fail to average below with a TypeError, so no warning first.
+            if arr.ndim == 0 and (not retain_graphs or arr.dtype != object):
+                # Warn only: a scalar output still averages (None to NaN with
+                # retain_graphs=False), and that call succeeds today.
+                warnings.warn(
+                    f"temporal_bootstrap: discovery_fn returned a scalar "
+                    f"({type(result).__name__}), not an array of shape (d, d, L) "
+                    "such as result.cg_tig"
+                    + (
+                        "; None is read as NaN, so persistence will be NaN."
+                        if result is None and not retain_graphs
+                        else "."
+                    ),
+                    UserWarning,
+                    stacklevel=external_stacklevel(),
+                )
         elif arr.shape != expected_shape:
             raise ValueError(
                 f"discovery_fn returned an inconsistent output shape on run {i}: "
@@ -214,13 +281,37 @@ def temporal_bootstrap(
             total += arr
 
     if n_success == 0:
+        hint = (
+            "discovery_fn's output could not be converted to an array: it must "
+            "return an array of shape (d, d, L), e.g. result.cg_tig rather than "
+            "the result object. "
+            if first_error_is_conversion
+            else ""
+        )
         raise RuntimeError(
-            f"All {n_bootstrap} bootstrap runs failed. "
+            f"All {n_bootstrap} bootstrap runs failed. {hint}"
             f"First error:\n{errors[0][1] if errors else 'unknown'}"
+        )
+    if errors:
+        warnings.warn(
+            f"temporal_bootstrap: {len(errors)} of {n_bootstrap} runs failed; "
+            f"persistence is the mean over the {n_success} that succeeded. See "
+            "the result's 'errors' for the tracebacks. First error: "
+            f"{errors[0][1].strip().splitlines()[-1]}",
+            UserWarning,
+            stacklevel=external_stacklevel(),
         )
 
     if retain_graphs:
-        persistence = np.mean(graphs, axis=0)
+        try:
+            persistence = np.mean(graphs, axis=0)
+        except TypeError as exc:
+            raise TypeError(
+                "temporal_bootstrap: could not average discovery_fn's outputs ("
+                f"{_describe_output(graphs[0])}). "
+                "discovery_fn must return a numeric array of shape (d, d, L), "
+                "e.g. result.cg_tig rather than the result object."
+            ) from exc
     else:
         persistence = total / n_success
 

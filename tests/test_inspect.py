@@ -199,6 +199,18 @@ def test_latent_factor_does_not_change_algorithm_choice():
     assert a["include_C"] == b["include_C"]
 
 
+def test_latent_factor_block_unavailable_when_threshold_unreachable():
+    # With T_eff = T - d - 2 the auto threshold can reach 1 on narrow-but-short
+    # panels; the top-2 trace share cannot exceed 1, so the check cannot fire there.
+    from causalts.inspection import _latent_factor_block
+
+    for d, T in [(2, 5000), (3, 300), (4, 60), (10, 13), (10, 22), (20, 23), (20, 28)]:
+        out = _latent_factor_block(np.random.default_rng(0).normal(size=(T, d)))
+        assert out == {"detected": None, "spectral_ratio": None, "tau": None}
+    ok = _latent_factor_block(np.random.default_rng(0).normal(size=(200, 10)))
+    assert ok["detected"] is False and ok["tau"] < 1
+
+
 def test_variance_dependence_fact_and_recommendation():
     rng = np.random.default_rng(0)
     T, d = 600, 4
@@ -357,9 +369,13 @@ def test_clustered_gaps_do_not_create_variance_only_parents():
 def test_an_infinity_keeps_both_checks_unchecked():
     df = _with_nan(_latent_factor_frame(), [(10, 2)])
     df.iloc[100, 0] = np.inf
-    out = inspect_df(df, max_lag=1)
+    # The infinity is named in a warning and in the report's warnings;
+    # the facts are unchanged
+    with pytest.warns(UserWarning, match=r"column\(s\) \['v0'\] hold infinite"):
+        out = inspect_df(df, max_lag=1)
     assert out["facts"]["variance_dependence"]["reason"] == "unavailable"
     assert out["facts"]["latent_factor"]["detected"] is None
+    assert sum("['v0'] hold infinite" in w for w in out["warnings"]) == 1
     assert not any("interpolated" in w for w in out["warnings"])
 
 
@@ -511,18 +527,6 @@ def test_merge_lag0_restores_candidate_contemporaneous_edges():
     assert g.shape == refined.shape and refined[0, 1, 0] == 0
 
 
-def test_latent_factor_block_unavailable_when_threshold_unreachable():
-    # With T_eff = T - d - 2 the auto threshold can reach 1 on narrow-but-short
-    # panels; the top-2 trace share cannot exceed 1, so the check cannot fire there.
-    from causalts.inspection import _latent_factor_block
-
-    for d, T in [(2, 5000), (3, 300), (4, 60), (10, 13), (10, 22), (20, 23), (20, 28)]:
-        out = _latent_factor_block(np.random.default_rng(0).normal(size=(T, d)))
-        assert out == {"detected": None, "spectral_ratio": None, "tau": None}
-    ok = _latent_factor_block(np.random.default_rng(0).normal(size=(200, 10)))
-    assert ok["detected"] is False and ok["tau"] < 1
-
-
 def test_no_numeric_columns_raises():
     """Numbers parsed as strings left a normal-looking report for d=0."""
     df = pd.DataFrame({"a": ["1,000", "2,000"] * 50, "b": ["3,000", "4,000"] * 50})
@@ -556,10 +560,6 @@ def test_cli_inspect_no_numeric_columns_is_a_clean_error(tmp_path):
     assert res.exit_code != 0
     assert "no numeric columns" in res.output
     assert not isinstance(res.exception, ValueError)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
 
 
 def test_check_linearity_max_lag_beyond_series_length():
@@ -687,3 +687,66 @@ def test_c_node_names_never_clash_with_columns():
         ("C_sin_1", "C_sin"),
     ]
     assert all(e["c_node"] for e in edges)
+
+
+def test_finite_data_gives_no_infinity_warning():
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = inspect_df(_latent_factor_frame(), max_lag=1)
+    assert not any("infinite" in str(w.message) for w in caught)
+    assert not any("infinite" in w for w in out["warnings"])
+
+
+def test_discover_df_names_a_text_column():
+    # A text column used to fail with numpy's isnan TypeError (CDNOTS)
+    # or "could not convert string to float" (others); the error now names it
+    # and is still both a TypeError and a ValueError.
+    from causalts.inspection import NonNumericColumnsError, discover_df
+
+    df = pd.DataFrame(np.random.default_rng(0).normal(size=(60, 2)), columns=["a", "b"])
+    df["label"] = ["x", "y", "z"] * 20
+    df["cat"] = pd.Categorical(["u", "v"] * 30)
+    with pytest.raises(NonNumericColumnsError, match=r"\['label', 'cat'\]") as e:
+        discover_df(df, max_lag=1)
+    assert isinstance(e.value, TypeError) and isinstance(e.value, ValueError)
+
+
+def test_discover_df_leaves_dates_and_numeric_strings_alone():
+    from causalts.inspection import _raise_unreadable_columns
+
+    df = pd.DataFrame({"a": [1.0, 2.0, 3.0]})
+    df["when"] = pd.date_range("2020", periods=3)
+    df["s"] = pd.Series(["1.5", "2", None], dtype=object)
+    _raise_unreadable_columns(df)  # no error: some algorithms accept these
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])
+
+
+def test_inspect_df_duplicate_names_and_bad_max_lag_get_clear_errors():
+    X = np.random.default_rng(0).normal(size=(200, 3))
+    with pytest.raises(ValueError, match=r"unique column names; duplicated: \['a'\]"):
+        inspect_df(pd.DataFrame(X, columns=["a", "a", "b"]))
+    with pytest.raises(TypeError, match="max_lag must be a non-negative integer"):
+        inspect_df(pd.DataFrame(X, columns=list("abc")), max_lag="2")
+    # A numeric and a label column sharing a name, and two object (True/False
+    # read from a file) columns sharing one, failed inside numeric_frame.
+    df = pd.DataFrame(X, columns=list("abc"))
+    df.insert(3, "a", "lbl", allow_duplicates=True)
+    with pytest.raises(ValueError, match=r"duplicated: \['a'\]"):
+        inspect_df(df)
+    df = pd.DataFrame(X, columns=list("abc"))
+    flags = pd.Series([True, False] * 100, dtype=object)
+    df.insert(3, "f", flags)
+    df.insert(4, "f", flags, allow_duplicates=True)
+    with pytest.raises(ValueError, match=r"duplicated: \['f'\]"):
+        inspect_df(df)
+    # Duplicated non-numeric columns are dropped before the check, as before.
+    df = pd.DataFrame(X, columns=list("abc"))
+    dates = pd.date_range("2020", periods=200)
+    df.insert(3, "d", dates)
+    df.insert(4, "d", dates, allow_duplicates=True)
+    assert "facts" in inspect_df(df)

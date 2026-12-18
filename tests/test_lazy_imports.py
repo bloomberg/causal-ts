@@ -13,12 +13,23 @@ Laziness assertions must run in a fresh interpreter -- sibling test modules
 import grace/legacy, which would pollute ``sys.modules`` in-process.
 """
 
+import atexit
 import functools
 import json
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 
 import pytest
+
+# Run subprocesses from an empty directory with this checkout first on the
+# path, so they test this code and not an installed copy (``-c`` puts the
+# working directory on ``sys.path``).
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_EMPTY_CWD = tempfile.mkdtemp(prefix="causalts-lazy-")
+atexit.register(shutil.rmtree, _EMPTY_CWD, True)
 
 # "statsmodels" (the bare package), not just "statsmodels.api": the aggregator
 # can stay unimported while a submodule import -- e.g. multivariate.cancorr --
@@ -85,8 +96,16 @@ CLI_LAZY_MODULES = [
 
 def _run(code):
     """Execute *code* in a clean interpreter, return stdout."""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (ROOT, env.get("PYTHONPATH")) if p)
+    env.pop("MPLBACKEND", None)
     out = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=_EMPTY_CWD,
+        env=env,
     )
     assert out.returncode == 0, out.stderr
     return out.stdout.strip()
@@ -96,11 +115,8 @@ def _run(code):
 def _loaded_after(statement):
     """The ``sys.modules`` keys after running *statement* in a clean interpreter
     (one interpreter per statement, shared by its parametrized checks)."""
-    return frozenset(
-        json.loads(
-            _run(f"import json, sys; {statement}; print(json.dumps(list(sys.modules)))")
-        )
-    )
+    out = _run(f"import json, sys\n{statement}\nprint(json.dumps(list(sys.modules)))")
+    return frozenset(json.loads(out.splitlines()[-1]))
 
 
 @pytest.mark.parametrize("mod", HEAVY + LAZY_MODULES)
@@ -108,6 +124,70 @@ def test_heavy_module_not_imported_eagerly(mod):
     """A plain ``import causalts`` must not drag in the expensive deps."""
     loaded = _loaded_after("import causalts")
     assert mod not in loaded, f"{mod} was imported eagerly by `import causalts`"
+
+
+# Plotting, ML and neural-net dependencies that neither ``import causalts``,
+# ``from causalts import run_cdnots`` nor ``causal-ts --help`` may load.
+CHEAP_PATH_FORBIDDEN = [
+    "torch",
+    "matplotlib",
+    "sklearn",
+    "pytorch_lightning",
+    "statsmodels",
+    "dcor",
+]
+_CLI_HELP = (
+    "from causalts.cli import main\n"
+    "import sys\n"
+    "sys.argv = ['causal-ts', '--help']\n"
+    "try:\n"
+    "    main()\n"
+    "except SystemExit as e:\n"
+    "    assert not e.code, e.code"
+)
+
+
+@pytest.mark.parametrize("mod", CHEAP_PATH_FORBIDDEN)
+@pytest.mark.parametrize(
+    "statement", ["import causalts", "from causalts import run_cdnots", _CLI_HELP]
+)
+def test_cheap_paths_skip_heavy_dependencies(statement, mod):
+    """Package import, the CDNOTS entry point and ``--help`` stay cheap."""
+    loaded = _loaded_after(statement)
+    assert mod not in loaded, f"{mod} was imported by {statement!r}"
+
+
+_STORED_BACKEND = (
+    # The stored rcParams value: reading ``matplotlib.get_backend()`` would
+    # resolve the auto backend, which is ``agg`` on any headless machine anyway.
+    "str(dict.__getitem__(sys.modules['matplotlib'].rcParams, 'backend')).lower()"
+)
+
+
+@pytest.mark.parametrize("preload", [False, True], ids=["unloaded", "preloaded"])
+def test_cli_command_selects_agg(preload):
+    """A command selects Agg: via ``MPLBACKEND`` while matplotlib is not loaded,
+    via ``matplotlib.use`` once it is."""
+    out = _run(
+        "import os, sys\n"
+        + (
+            "import matplotlib\n"
+            "matplotlib.use('svg')\n"  # a known non-Agg backend, whatever the rc says
+            f"assert {_STORED_BACKEND} == 'svg'\n"
+            if preload
+            else ""
+        )
+        + "from click.testing import CliRunner\n"
+        "from causalts.cli import main\n"
+        "assert 'MPLBACKEND' not in os.environ\n"
+        "r = CliRunner().invoke(main, ['ci-test-info'])\n"
+        "assert r.exit_code == 0, r.output\n"
+        "if 'matplotlib' in sys.modules:\n"
+        f"    print({_STORED_BACKEND})\n"
+        "else:\n"
+        "    print(os.environ.get('MPLBACKEND', '').lower())"
+    )
+    assert out.splitlines()[-1] == "agg"
 
 
 @pytest.mark.parametrize("mod", CLI_LAZY_MODULES)
@@ -285,5 +365,5 @@ def test_all_keeps_the_eager_surface():
         "'ci_tests' in causalts.__all__, 'utils' in causalts.__all__, "
         "'tigramite_discovery' in causalts.__all__)"
     )
-    n = 45 if causalts._grace_installed() else 45 - len(_NEURAL_EXPORTS)
+    n = 47 if causalts._grace_installed() else 47 - len(_NEURAL_EXPORTS)
     assert out == f"{n} True True False"

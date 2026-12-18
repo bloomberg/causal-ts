@@ -426,6 +426,12 @@ acyclic = is_dag          # defined in section 2: no cycles allowed
 CAND_EVALS = []            # bookkeeping: how many candidates we scored per round
 
 
+def gain(new, old):
+    """ΔBIC rounded to 6 decimals, so two mathematically tied moves compare equal
+    even when floating-point noise (~1e-13) separates them."""
+    return round(new - old, 6)
+
+
 def candidates(parents, lam=LAMBDA):
     """Every legal single-edge ADDITION, with its ΔBIC. Best first."""
     out = []
@@ -436,7 +442,7 @@ def candidates(parents, lam=LAMBDA):
         trial[j].add(i)
         if not acyclic(trial):
             continue
-        out.append(((i, j), local(j, trial[j], lam) - local(j, parents[j], lam)))
+        out.append(((i, j), gain(local(j, trial[j], lam), local(j, parents[j], lam))))
     CAND_EVALS.append(len(out))
     return sorted(out, key=lambda t: -t[1])
 
@@ -448,7 +454,7 @@ def deletions(parents, lam=LAMBDA):
         for i in sorted(parents[j]):
             trial = {v: set(p) for v, p in parents.items()}
             trial[j].discard(i)
-            out.append(((i, j), local(j, trial[j], lam) - local(j, parents[j], lam)))
+            out.append(((i, j), gain(local(j, trial[j], lam), local(j, parents[j], lam))))
     return sorted(out, key=lambda t: -t[1])
 
 
@@ -538,8 +544,9 @@ step_figure({v: set(p) for v, p in parents.items()}, cands, winner, 0, trajector
 #
 # **So why did the search pick `C → D` and not `D → C`?** Nothing statistical.
 # `candidates()` walks `itertools.permutations(VARS, 2)` and `VARS` is alphabetical, so
-# `(C, D)` is generated before `(D, C)`. Python's `sorted` is *stable*, so an exact tie
-# keeps enumeration order, and we take `cands[0]`. The winner is decided by the order the
+# `(C, D)` is generated before `(D, C)`. Python's `sorted` is *stable*, so a tie keeps
+# enumeration order, and we take `cands[0]`. (`gain()` rounds ΔBIC to six decimals, so
+# floating-point noise cannot split a mathematical tie.) The winner is decided by the order the
 # variables happen to be listed in — nothing else.
 #
 # Be careful with the scope of that statement. It does **not** mean that the score is
@@ -567,13 +574,13 @@ def greedy(order, lam=LAMBDA):
             trial = {v: set(p) for v, p in pa.items()}
             trial[j].add(i)
             if acyclic(trial):
-                moves.append(((i, j), local(j, trial[j], lam) - local(j, pa[j], lam)))
+                moves.append(((i, j), gain(local(j, trial[j], lam), local(j, pa[j], lam))))
         moves.sort(key=lambda t: -t[1])
         if not moves or moves[0][1] <= 0:
             break
         pa[moves[0][0][1]].add(moves[0][0][0])
     while True:                                            # backward phase
-        drops = [((i, j), local(j, pa[j] - {i}, lam) - local(j, pa[j], lam))
+        drops = [((i, j), gain(local(j, pa[j] - {i}, lam), local(j, pa[j], lam)))
                  for j in VARS for i in sorted(pa[j])]
         drops.sort(key=lambda t: -t[1])
         if not drops or drops[0][1] <= 0:
@@ -800,7 +807,7 @@ def greedy_two_phase(data, lam=LAMBDA, verbose=True):
             trial[j].add(i)
             if not acyclic(trial):
                 continue
-            delta = loc(j, trial[j]) - loc(j, pa[j])
+            delta = gain(loc(j, trial[j]), loc(j, pa[j]))
             if best is None or delta > best[0]:
                 best = (delta, i, j)
         if best is None or best[0] <= 0:
@@ -816,7 +823,7 @@ def greedy_two_phase(data, lam=LAMBDA, verbose=True):
             for i in sorted(pa[j]):
                 trial = {v: set(p) for v, p in pa.items()}
                 trial[j].discard(i)
-                delta = loc(j, trial[j]) - loc(j, pa[j])
+                delta = gain(loc(j, trial[j]), loc(j, pa[j]))
                 if best is None or delta > best[0]:
                     best = (delta, i, j)
         if best is None or best[0] <= 0:

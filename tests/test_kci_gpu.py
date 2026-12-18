@@ -58,7 +58,7 @@ def test_bootstrap_emits_no_deprecation_warning(dependent_data):
 
 @pytest.mark.parametrize("backend", ["torch", "numpy"])
 def test_bootstrap_null_uses_every_eigenvalue(backend):
-    # the chunked loop dropped the last (largest) chunk of eigenvalues.
+    # Regression: the chunked loop dropped the last (largest) chunk of eigenvalues.
     from causalts.ci_tests import _backend
     from causalts.ci_tests.kci import _bootstrap_null
 
@@ -75,7 +75,7 @@ def test_bootstrap_null_uses_every_eigenvalue(backend):
 
 
 def test_bootstrap_p_on_true_null_matches_hbe(independent_data, monkeypatch):
-    # with > 1e6 / T eigenvalues (T = 1200, narrow kernels: ~1000
+    # Repro: with > 1e6 / T eigenvalues (T = 1200, narrow kernels: ~1000
     # of them) bootstrap took the chunked path and gave p = 0 on a true null
     # where hbe gives a moderate p.
     from causalts.ci_tests import kci
@@ -91,7 +91,7 @@ def test_bootstrap_p_on_true_null_matches_hbe(independent_data, monkeypatch):
     data = independent_data(n=1200, seed=0)
     kw = dict(device=DEVICE, width_xz=0.3, width_y=0.3, width_z=0.3)
     p_boot, s_boot = KCI(data, approx="bootstrap", seed=0, **kw)(0, 1, [2])
-    # The chunked path ran, with a shorter last chunk (the one an earlier version dropped).
+    # The chunked path ran, with a shorter last chunk (the one that used to be dropped).
     [(n_eig, chunk)] = calls
     assert chunk < n_eig and n_eig % chunk != 0
     p_hbe, s_hbe = KCI(data, approx="hbe", **kw)(0, 1, [2])

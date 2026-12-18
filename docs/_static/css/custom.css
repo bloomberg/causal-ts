@@ -2,36 +2,40 @@
    Causal-TS Custom Styles
    ═══════════════════════════════════════════════════════════════ */
 
+/* The theme's class names are BEM (block__element), the overrides rely on
+   their order, and the :root blocks group tokens by purpose. */
+/* stylelint-disable selector-class-pattern, no-descending-specificity, no-duplicate-selectors */
+
 /* ── Brand color tokens ──────────────────────────────────────── */
 :root {
-  --ct-indigo:        #4B44B8;
-  --ct-indigo-light:  #6C63FF;
-  --ct-indigo-pale:   #EEEDF9;
-  --ct-teal:          #00B5AD;
-  --ct-amber:         #F59E0B;
-  --ct-text:          #1a1a2e;
-  --ct-text-muted:    #555577;
-  --ct-surface:       #F8F8FD;
-  --ct-shadow:        rgba(75, 68, 184, 0.10);
-  --ct-shadow-hover:  rgba(75, 68, 184, 0.18);
+  --ct-indigo: #4b44b8;
+  --ct-indigo-light: #6c63ff;
+  --ct-indigo-pale: #eeedf9;
+  --ct-teal: #00b5ad;
+  --ct-amber: #f59e0b;
+  --ct-text: #1a1a2e;
+  --ct-text-muted: #557;
+  --ct-surface: #f8f8fd;
+  --ct-shadow: rgb(75 68 184 / 10%);
+  --ct-shadow-hover: rgb(75 68 184 / 18%);
 }
 
 html[data-theme="dark"] {
-  --ct-indigo:        #7B74E0;
-  --ct-indigo-light:  #9D97F5;
-  --ct-indigo-pale:   #1e1b3a;
-  --ct-teal:          #00CEC9;
-  --ct-amber:         #FBB834;
-  --ct-text:          #E8E6FF;
-  --ct-text-muted:    #9990CC;
-  --ct-surface:       #16132b;
-  --ct-shadow:        rgba(0,0,0,0.3);
-  --ct-shadow-hover:  rgba(0,0,0,0.45);
+  --ct-indigo: #7b74e0;
+  --ct-indigo-light: #9d97f5;
+  --ct-indigo-pale: #1e1b3a;
+  --ct-teal: #00cec9;
+  --ct-amber: #fbb834;
+  --ct-text: #e8e6ff;
+  --ct-text-muted: #9990cc;
+  --ct-surface: #16132b;
+  --ct-shadow: rgb(0 0 0 / 30%);
+  --ct-shadow-hover: rgb(0 0 0 / 45%);
 }
 
 /* ── Layout ──────────────────────────────────────────────────── */
 :root {
-  --pst-sidebar-secondary: 12rem;   /* right "On this page" sidebar */
+  --pst-sidebar-secondary: 17rem; /* right "On this page" sidebar */
 }
 
 .bd-sidebar-primary {
@@ -41,15 +45,17 @@ html[data-theme="dark"] {
 
 /* ── PyData theme color overrides ────────────────────────────── */
 :root {
-  --pst-color-primary:           var(--ct-indigo);
+  --pst-color-primary: var(--ct-indigo);
   --pst-color-primary-highlight: var(--ct-indigo-light);
-  --pst-color-link:              var(--ct-indigo);
-  --pst-color-link-hover:        var(--ct-indigo-light);
-  --pst-color-accent:            var(--ct-teal);
+  --pst-color-link: var(--ct-indigo);
+  --pst-color-link-hover: var(--ct-indigo-light);
+  --pst-color-accent: var(--ct-teal);
 }
 
 /* ── Smooth scroll ───────────────────────────────────────────── */
-html { scroll-behavior: smooth; }
+html {
+  scroll-behavior: smooth;
+}
 
 /* ── Search box: hide platform-specific keyboard shortcut hint ── */
 .bd-search .search-button__kbd-shortcut {
@@ -96,12 +102,16 @@ html { scroll-behavior: smooth; }
 
 /* ── Hero section ────────────────────────────────────────────── */
 .ct-hero {
-  background: linear-gradient(135deg, var(--ct-indigo) 0%, var(--ct-indigo-light) 100%);
+  background: linear-gradient(
+    135deg,
+    var(--ct-indigo) 0%,
+    var(--ct-indigo-light) 100%
+  );
   color: white;
   border-radius: 14px;
   padding: 3rem 2.5rem;
   margin: 0.5rem 0 0;
-  box-shadow: 0 12px 40px rgba(75, 68, 184, 0.30);
+  box-shadow: 0 12px 40px rgb(75 68 184 / 30%);
   position: relative;
   overflow: hidden;
 }
@@ -111,7 +121,11 @@ html { scroll-behavior: smooth; }
   content: "";
   position: absolute;
   inset: 0;
-  background-image: radial-gradient(circle, rgba(255,255,255,0.08) 1px, transparent 1px);
+  background-image: radial-gradient(
+    circle,
+    rgb(255 255 255 / 8%) 1px,
+    transparent 1px
+  );
   background-size: 28px 28px;
   pointer-events: none;
 }
@@ -129,7 +143,7 @@ html { scroll-behavior: smooth; }
   width: 140px;
   height: 140px;
   border-radius: 22px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 25%);
   object-fit: contain;
 }
 
@@ -161,21 +175,25 @@ html { scroll-behavior: smooth; }
 }
 
 /* Responsive: stack vertically on small screens */
-@media (max-width: 680px) {
+@media (width <= 680px) {
   .ct-hero-inner {
     flex-direction: column;
     text-align: center;
   }
+
   .ct-hero-icon {
     width: 100px;
     height: 100px;
   }
+
   .ct-hero-text {
     text-align: center;
   }
+
   .ct-hero p.tagline {
     margin: 0 auto 1.5rem;
   }
+
   .ct-hero .btn-group {
     justify-content: center;
   }
@@ -196,24 +214,24 @@ html { scroll-behavior: smooth; }
   background: white;
   color: var(--ct-indigo) !important;
   border: 2px solid white;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 15%);
 }
 
 .ct-btn-primary:hover {
   background: var(--ct-indigo-pale);
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 20%);
 }
 
 .ct-btn-secondary {
-  background: rgba(255,255,255,0.12);
+  background: rgb(255 255 255 / 12%);
   color: white !important;
-  border: 2px solid rgba(255,255,255,0.55);
+  border: 2px solid rgb(255 255 255 / 55%);
   backdrop-filter: blur(4px);
 }
 
 .ct-btn-secondary:hover {
-  background: rgba(255,255,255,0.22);
+  background: rgb(255 255 255 / 22%);
   border-color: white;
   transform: translateY(-1px);
 }
@@ -265,7 +283,10 @@ html { scroll-behavior: smooth; }
 .sd-card {
   border: 1px solid var(--ct-indigo-pale) !important;
   border-radius: 10px !important;
-  transition: box-shadow 0.2s ease, transform 0.2s ease, border-color 0.2s ease !important;
+  transition:
+    box-shadow 0.2s ease,
+    transform 0.2s ease,
+    border-color 0.2s ease !important;
   background: var(--pst-color-background) !important;
 }
 
@@ -308,11 +329,25 @@ html { scroll-behavior: smooth; }
 }
 
 /* ── Inline icon colors ──────────────────────────────────────── */
-.sd-text-primary  { color: var(--ct-indigo)  !important; }
-.sd-text-secondary{ color: var(--ct-teal)    !important; }
-.sd-text-warning  { color: var(--ct-amber)   !important; }
-.sd-text-success  { color: #22c55e           !important; }
-.sd-text-danger   { color: #ef4444           !important; }
+.sd-text-primary {
+  color: var(--ct-indigo) !important;
+}
+
+.sd-text-secondary {
+  color: var(--ct-teal) !important;
+}
+
+.sd-text-warning {
+  color: var(--ct-amber) !important;
+}
+
+.sd-text-success {
+  color: #22c55e !important;
+}
+
+.sd-text-danger {
+  color: #ef4444 !important;
+}
 
 /* ── Badge colours ───────────────────────────────────────────── */
 .sd-badge.sd-bg-primary,
@@ -332,10 +367,25 @@ div.admonition,
   border-left-width: 4px;
 }
 
-.admonition.tip,   div.tip   { border-left-color: var(--ct-teal)   !important; }
-.admonition.note,  div.note  { border-left-color: var(--ct-indigo) !important; }
-.admonition.caution, div.caution { border-left-color: var(--ct-amber) !important; }
-.admonition.warning, div.warning { border-left-color: #ef4444       !important; }
+.admonition.tip,
+div.tip {
+  border-left-color: var(--ct-teal) !important;
+}
+
+.admonition.note,
+div.note {
+  border-left-color: var(--ct-indigo) !important;
+}
+
+.admonition.caution,
+div.caution {
+  border-left-color: var(--ct-amber) !important;
+}
+
+.admonition.warning,
+div.warning {
+  border-left-color: #ef4444 !important;
+}
 
 /* Admonition title weight */
 .admonition-title {
@@ -369,17 +419,31 @@ div[class*="highlight"]::before {
   color: var(--ct-text-muted);
 }
 
-div.highlight-python::before  { content: "Python"; }
-div.highlight-bash::before    { content: "Shell"; }
-div.highlight-json::before    { content: "JSON"; }
-div.highlight-rst::before     { content: "RST"; }
+div.highlight-python::before {
+  content: "Python";
+}
+
+div.highlight-bash::before {
+  content: "Shell";
+}
+
+div.highlight-json::before {
+  content: "JSON";
+}
+
+div.highlight-rst::before {
+  content: "RST";
+}
 
 .copybtn {
   top: 0.4rem !important;
   right: 0.5rem !important;
   opacity: 0.6;
 }
-.copybtn:hover { opacity: 1; }
+
+.copybtn:hover {
+  opacity: 1;
+}
 
 /* ── Tables ──────────────────────────────────────────────────── */
 .bd-article-container table.docutils {
@@ -409,15 +473,27 @@ table.docutils td {
   border-bottom: 1px solid var(--ct-indigo-pale);
 }
 
-table.docutils tr:last-child td { border-bottom: none; }
+table.docutils tr:last-child td {
+  border-bottom: none;
+}
 
 table.docutils tr:nth-child(even) td {
   background: var(--ct-surface);
 }
 
-/* ── Article: cap line length for readability (like sklearn/pandas) ──── */
+/* ── Article: wide layout; the page cap and the sidebars set line length, and
+   80rem applies only when the right sidebar is hidden ─────────────────── */
+
+/* The theme also caps the whole layout (header + sidebars + article) at
+   .bd-page-width (88rem, hard-coded); widen it so wide monitors are used. */
+@media (width >= 960px) {
+  .bd-page-width {
+    max-width: 110rem;
+  }
+}
+
 .bd-main .bd-content .bd-article-container {
-  max-width: 52rem;
+  max-width: 80rem;
   flex: 1 1 0;
   padding-inline: 2rem;
 }
@@ -467,11 +543,23 @@ h2 {
 }
 
 /* ── Responsive stats strip ──────────────────────────────────── */
-@media (max-width: 768px) {
-  .ct-stats-strip { gap: 0; padding: 0.9rem 1rem; }
-  .ct-stat { padding: 0 1rem; }
-  .ct-stat-num { font-size: 1.3rem; }
-  .ct-stat-div { height: 2rem; }
+@media (width <= 768px) {
+  .ct-stats-strip {
+    gap: 0;
+    padding: 0.9rem 1rem;
+  }
+
+  .ct-stat {
+    padding: 0 1rem;
+  }
+
+  .ct-stat-num {
+    font-size: 1.3rem;
+  }
+
+  .ct-stat-div {
+    height: 2rem;
+  }
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -496,7 +584,9 @@ h2 {
   background: var(--pst-color-background);
   text-align: center;
   cursor: pointer;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
   text-decoration: none !important;
   color: inherit !important;
   display: flex;
@@ -533,7 +623,7 @@ h2 {
   position: absolute;
   inset: 0;
   border-radius: 6px;
-  background: rgba(250, 250, 250, 0.92);
+  background: rgb(250 250 250 / 92%);
   backdrop-filter: blur(3px);
   opacity: 0;
   transition: opacity 0.3s ease;
@@ -545,7 +635,6 @@ h2 {
   content: attr(data-tooltip);
   position: absolute;
   inset: 8px;
-  display: flex;
   align-items: center;
   justify-content: center;
   text-align: center;
@@ -569,7 +658,7 @@ h2 {
 
 /* ── Dark mode ──────────────────────────────────────────────── */
 html[data-theme="dark"] .ct-gallery-item::before {
-  background: rgba(22, 19, 43, 0.92);
+  background: rgb(22 19 43 / 92%);
 }
 
 html[data-theme="dark"] .ct-gallery-item img {
@@ -577,13 +666,15 @@ html[data-theme="dark"] .ct-gallery-item img {
 }
 
 /* ── Responsive ─────────────────────────────────────────────── */
-@media (max-width: 600px) {
+@media (width <= 600px) {
   .ct-gallery {
     justify-content: center;
   }
+
   .ct-gallery-item {
     width: 150px;
   }
+
   .ct-gallery-item img {
     max-height: 90px;
     max-width: 130px;

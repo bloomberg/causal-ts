@@ -3,8 +3,6 @@
 
 """result.check_knowledge(kn): post-hoc audit of any result against CausalKnowledge."""
 
-import importlib.util
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -12,10 +10,6 @@ import pytest
 from causalts.cdnots.ancestral import CausalKnowledge
 from causalts.knowledge_check import KnowledgeCheck
 from causalts.result import CausalResult
-
-needs_tigramite = pytest.mark.skipif(
-    importlib.util.find_spec("tigramite") is None, reason="needs tigramite"
-)
 
 NAMES = ["X0", "X1", "X2", "X3"]
 
@@ -30,11 +24,6 @@ class _Res(CausalResult):
         self.cg_tig = np.asarray(cg)
         self.var_names = list(names)
         self.graph_marks = marks
-
-    def to_marks(self):
-        if self.graph_marks is None:
-            return super().to_marks()
-        return np.array(self.graph_marks, copy=True)
 
 
 def _graph(edges, d=4, max_lag=3):
@@ -656,7 +645,7 @@ def _truth_knowledge():
     )
 
 
-@needs_tigramite
+@pytest.mark.tigramite
 def test_end_to_end_pcmciplus(chain_df):
     from causalts.ci_tests import ParCorr
     from causalts.tigramite_result import run_pcmciplus_result
@@ -880,7 +869,7 @@ def test_cedar_search_domain(chain_df):
     assert out.not_evaluated
 
 
-@needs_tigramite
+@pytest.mark.tigramite
 def test_end_to_end_pcmci(chain_df):
     from causalts.ci_tests import ParCorr
     from causalts.tigramite_result import run_pcmci_result, run_pcmciplus_result
@@ -896,7 +885,7 @@ def test_end_to_end_pcmci(chain_df):
     assert lag0.not_evaluated
 
 
-@needs_tigramite
+@pytest.mark.tigramite
 def test_pcmciplus_link_assumptions_bound_the_domain(chain_df):
     from causalts.ci_tests import ParCorr
     from causalts.tigramite_result import run_pcmciplus_result
@@ -953,7 +942,7 @@ def test_recorded_searches_lag0_beats_the_mask_inference():
     assert out.satisfied and out.satisfied[0].lags == (0,)
 
 
-@needs_tigramite
+@pytest.mark.tigramite
 def test_results_record_searches_lag0(chain_df):
     from causalts.cedar import run_cedar
     from causalts.ci_tests import ParCorr
@@ -999,7 +988,7 @@ def test_any_range_lag0_dropped_for_reverse_requirement_is_not_outside():
 
 
 # ---------------------------------------------------------------------------
-# Round 3 review: untestable cells, missing metadata, no clipping
+# Untestable cells, missing metadata, no clipping
 # ---------------------------------------------------------------------------
 
 
@@ -1017,7 +1006,7 @@ def test_untestable_cells_are_unresolved():
 
 
 class _Undeclared(CausalResult):
-    """A result that records no search domain (as older GRACE / REAP results)."""
+    """A result that records no search domain (as GRACE / REAP in earlier releases)."""
 
     def __init__(self, cg, names=NAMES):
         self.cg_tig = np.asarray(cg)
@@ -1081,7 +1070,7 @@ def test_cedar_untestable_query_is_unresolved():
         assert [e.detail for e in out.unresolved] == ["untestable at lags [1]"]
 
 
-@needs_tigramite
+@pytest.mark.tigramite
 def test_pcmciplus_untested_links_are_unresolved():
     import warnings
 
@@ -1192,8 +1181,8 @@ def test_paths_through_internal_nodes_still_count():
 
 def test_unsearched_internal_cells_open_no_path():
     """Cedar's mask leaves X -> C and the lag >= 1 C rows unsearched (C is never
-    an effect, its lag-0 row stands for every lag); they used to open an
-    X0 -> C_lin -> X1 route, so no ancestor constraint could be decided."""
+    an effect, its lag-0 row stands for every lag); they must not open an
+    X0 -> C_lin -> X1 route, which would leave no ancestor constraint decidable."""
     r = _CRes(_graph([(4, 0, 0), (0, 2, 1)], d=5))
     mask = np.ones((5, 5, 4), dtype=bool)
     mask[:, 4, :] = False  # nothing into C

@@ -4,7 +4,7 @@
 """Validation harness for the delay tests: stress generators and size/power tables.
 
 Each generator returns ``(cause, effect, true_delay)`` and has a known truth:
-``h0`` is True when the delay is constant (a test should NOT reject) and False when it
+``h0`` is True when the delay is constant (a test should not reject) and False when it
 varies (a test should reject). :func:`calibrate` measures the rejection rate of
 :func:`causalts.experimental.leadlag.lag_instability` on one generator; :func:`run_validation_suite` runs
 all of them and reports pass or fail against fixed tolerances.

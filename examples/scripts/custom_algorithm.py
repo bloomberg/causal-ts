@@ -262,3 +262,8 @@ except ImportError:
 # - `plot()` — custom plot defaults (e.g., `show_colorbar=False`)
 # - `_bridge()` — custom DoWhy graph preparation (see `CedarResult` for an example
 #   that restores implicit AR(1) self-lags before DoWhy sees the graph)
+
+# %% [markdown]
+# ## Going further
+#
+# [Add your own CI test or algorithm](https://causal-ts.readthedocs.io/en/latest/extending.html) is the reference for a custom algorithm: what a custom algorithm must return (the `cg_tig` convention and the `CausalResult` attributes), how to use the `ci_test` it is given, entry points for the `causal-ts` command and the options it passes to a plugin, and benchmarking it against the built-ins.

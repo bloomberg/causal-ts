@@ -449,7 +449,9 @@ def plot_theme(theme, colors=None, rc=None):
 
     Examples
     --------
-    >>> from causalts.plotting import plot_theme, plot_graph
+    The two plotting examples are not run as doctests, as they draw figures:
+
+    >>> from causalts.plotting import compare_graphs, plot_graph, plot_theme
     >>> with plot_theme("dark"):  # doctest: +SKIP
     ...     plot_graph(graph, var_names=names)
     >>> with plot_theme("dark", colors={"tp": "#1B9E77"}):  # doctest: +SKIP

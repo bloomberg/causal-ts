@@ -3,8 +3,10 @@
 
 """Which ``CausalKnowledge`` constraint kinds each algorithm enforces.
 
-Cedar, CDNOTS / CDNOTS+, PCMCI / PCMCI+, LGES / TGES / GES, LPCMCI, GRACE
-and REAP call :func:`check_supported` before running, so a constraint they cannot enforce raises instead of being dropped.
+Cedar, CDNOTS / CDNOTS+, PCMCI / PCMCI+, LGES / TGES / GES, LPCMCI,
+J-PCMCI+, GRACE, REAP, LASSO-VAR, Granger and VARLiNGAM call
+:func:`check_supported` before running, so a constraint they cannot enforce
+raises instead of being dropped.
 RPCMCI rejects ``knowledge=`` outright; its row documents that. Unrecognised
 kinds are unsupported too. A new constraint kind is unsupported everywhere
 until an algorithm adds it to :data:`SUPPORTS`. The support table in ``docs/api/discovery.md`` is
@@ -35,7 +37,11 @@ SUPPORTS: dict[str, frozenset] = {
     "GRACE": frozenset({KIND_EDGE, KIND_LAG_EDGE}),
     "REAP": frozenset({KIND_EDGE, KIND_LAG_EDGE}),
     "LPCMCI": frozenset(),
+    "J-PCMCI+": frozenset(),
     "RPCMCI": frozenset(),
+    "LASSO-VAR": frozenset(),
+    "Granger": frozenset(),
+    "VARLiNGAM": frozenset(),
 }
 
 #: Docs table columns: header -> the algorithms it covers. A cell is "yes" or
@@ -46,7 +52,8 @@ _DOC_COLUMNS = {
     "PCMCI / PCMCI+": ("PCMCI", "PCMCI+"),
     "LGES / TGES / GES": ("LGES / TGES / GES",),
     "GRACE / REAP": ("GRACE", "REAP"),
-    "LPCMCI / RPCMCI": ("LPCMCI", "RPCMCI"),
+    "LPCMCI / J-PCMCI+ / RPCMCI": ("LPCMCI", "J-PCMCI+", "RPCMCI"),
+    "LASSO-VAR / Granger / VARLiNGAM": ("LASSO-VAR", "Granger", "VARLiNGAM"),
 }
 
 _KIND_ORDER = (KIND_LAG_EDGE, KIND_ANY_LAG, KIND_EDGE, KIND_ANCESTOR)

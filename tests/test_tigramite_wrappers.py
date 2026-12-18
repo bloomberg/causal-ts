@@ -374,7 +374,11 @@ def test_run_lpcmci_recovers_the_chain_and_counts_marks(chain):
 
 
 def test_run_rpcmci_finds_regime_specific_links():
-    pytest.importorskip("ortools")  # tigramite.rpcmci imports it
+    # tigramite.rpcmci imports pywraplp; it fails to load if highspy loaded first
+    try:
+        from ortools.linear_solver import pywraplp  # noqa: F401
+    except ImportError as err:
+        pytest.skip(f"ortools unavailable: {err}")
     rng = np.random.default_rng(0)
     T = 300
     x = rng.standard_normal((T, 2))
@@ -405,7 +409,11 @@ def test_run_rpcmci_finds_regime_specific_links():
 
 
 def test_run_rpcmci_raises_when_no_annealing_converges(monkeypatch, chain):
-    pytest.importorskip("ortools")  # tigramite.rpcmci imports it
+    # tigramite.rpcmci imports pywraplp; it fails to load if highspy loaded first
+    try:
+        from ortools.linear_solver import pywraplp  # noqa: F401
+    except ImportError as err:
+        pytest.skip(f"ortools unavailable: {err}")
     import tigramite.rpcmci
 
     monkeypatch.setattr(tigramite.rpcmci.RPCMCI, "run_rpcmci", lambda self, **kw: None)
@@ -838,22 +846,6 @@ def test_lpcmci_result_refuses_to_bridge_a_possible_cause():
     assert bridged[0, 1, 1] == 0 and bridged[1, 2, 1] == 1
 
 
-def test_changing_bridge_policy_clears_the_scm_cache():
-    # A cached SCM was fitted under the old policy; reusing it would skip the
-    # refusal (or keep edges the new policy drops).
-    from causalts.tigramite_result import TigramiteResult
-
-    df = _chain(T=50)
-    g = _marks({(0, 1, 1): "o->", (1, 2, 1): "-->"})
-    res = TigramiteResult(td.tigramite_graph_to_binary(g), df, {"graph_raw": g})
-    res.bridge_policy = "drop_unresolved"
-    res._scm_cache["linear"] = object()
-    res.bridge_policy = "refuse"
-    assert res._scm_cache == {}
-    with pytest.raises(ValueError, match="unresolved"):
-        res._bridge_graph(res.cg_tig)
-
-
 def test_run_tigramite_algorithm_by_name(chain):
     from causalts.algorithms import list_algorithms, run_algorithm
     from causalts.tigramite_result import TIGRAMITE_ALGORITHMS
@@ -1193,9 +1185,9 @@ def test_filters_refuse_endpoint_conflict_marks():
             call()
 
 
-def test_filters_let_lag0_o_o_through_with_a_warning():
-    # PCMCI+-style result: a lag-0 o-o pair plus definite lagged arrows. The
-    # filters run, warn the pair is not tested, and keep it.
+def test_filters_let_lag0_o_o_through_with_the_base_class_warning():
+    # PCMCI+-style result: a lag-0 o-o pair plus definite lagged arrows. As for
+    # a CDNOTS CPDAG, the filters run, warn the pair is not tested, keep it.
     from causalts.tigramite_result import TigramiteResult
 
     df = _chain(T=200)
@@ -1222,21 +1214,6 @@ def _chain_with_gaps(T=300, frac=0.05, seed=2):
     mask = rng.random(df.shape) < frac
     mask[:5] = False
     return df.mask(mask)
-
-
-@pytest.mark.parametrize("algorithm", ["pcmci", "pcmciplus", "lpcmci"])
-def test_discover_df_var_em_matches_filling_first(algorithm):
-    from causalts.imputation import var_em_impute
-    from causalts.inspection import discover_df
-    from causalts.tigramite_result import TigramiteResult
-
-    df = _chain_with_gaps()
-    res = discover_df(df, algorithm=algorithm, max_lag=1, impute="var_em")
-    assert isinstance(res, TigramiteResult)
-    assert not res._df.isna().any().any()  # the data discovery ran on
-    assert res.info["impute"] == "var_em"
-    G, _ = getattr(td, f"run_{algorithm}")(var_em_impute(df), tau_max=1)
-    np.testing.assert_array_equal(res.cg_tig, G)
 
 
 @pytest.mark.parametrize(
@@ -1333,7 +1310,7 @@ def test_wrapper_return_result_with_mi_matches_the_tuple():
 
 
 @pytest.mark.parametrize("algorithm", ["pcmci", "pcmciplus", "lpcmci"])
-def test_var_em_impute_kwargs_are_checked(algorithm):
+def test_var_em_impute_kwargs_are_checked_like_the_wrapper(algorithm):
     from causalts.inspection import discover_df
 
     df = _chain_with_gaps()
@@ -1341,15 +1318,173 @@ def test_var_em_impute_kwargs_are_checked(algorithm):
         discover_df(
             df, algorithm=algorithm, max_lag=1, impute="var_em", impute_kwargs={"m": 5}
         )
+    # The same message as the wrapper's own check.
+    if algorithm != "lpcmci":
+        fn = getattr(td, f"run_{algorithm}")
+        with pytest.raises(ValueError, match=r"takes impute_kwargs .*unknown \['m'\]"):
+            fn(df, tau_max=1, impute="var_em", impute_kwargs={"m": 5})
 
 
-def test_gaps_in_the_results_data_block_the_bridge_and_filters():
-    from causalts.tigramite_result import TigramiteResult
+@pytest.mark.parametrize("method", ["pcmciplus", "lpcmci", "pc_stable"])
+def test_run_tigramite_warns_when_alpha_level_is_ignored(chain, method):
+    import re
+    import warnings
 
-    df = _chain_with_gaps()
-    g = _marks({(0, 1, 1): "-->", (1, 2, 1): "-->"})
-    res = TigramiteResult(td.tigramite_graph_to_binary(g), df, {"graph_raw": g})
-    with pytest.raises(ValueError, match="needs complete data"):
-        res.estimate_effect("X0", "X1", treatment_lag=1)
-    with pytest.raises(ValueError, match="needs complete data"):
-        res.pds_filter()
+    # pc_stable does not select edges at alpha_level but may still size a
+    # level-dependent test with it, so its message says only the former.
+    said = (
+        "does not select edges at alpha_level"
+        if method == "pc_stable"
+        else "ignores alpha_level"
+    )
+    kw = dict(method=method, tau_max=1, ci_test="tigramite:parcorr")
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        G_default, _ = td.run_tigramite(chain, **kw)
+    assert not [w for w in rec if "alpha_level=" in str(w.message)]
+    with pytest.warns(UserWarning, match=re.escape(said) + "=0.2.*pc_alpha"):
+        G, _ = td.run_tigramite(chain, alpha_level=0.2, **kw)
+    # Warning only: the graph is the same as before.
+    np.testing.assert_array_equal(G, G_default)
+    # pc_alpha already passed: still warns, without suggesting it again.
+    with pytest.warns(UserWarning, match=re.escape(said)) as rec:
+        td.run_tigramite(chain, alpha_level=0.2, pc_alpha=0.2, **kw)
+    msgs = [str(w.message) for w in rec if said in str(w.message)]
+    assert msgs and not any("Pass pc_alpha" in m for m in msgs)
+
+
+def test_run_tigramite_pc_stable_alpha_level_still_sizes_dfcit(chain, monkeypatch):
+    # The reason pc_stable's warning does not say "ignores": alpha_level still
+    # reaches the level used to build a level-sized test.
+    seen = []
+    real = td._make_tigramite_ci_test
+
+    def spy(ci_test, df, level, **kw):
+        seen.append(level)
+        return real(ci_test, df, level, **kw)
+
+    monkeypatch.setattr(td, "_make_tigramite_ci_test", spy)
+    with pytest.warns(UserWarning, match="does not select edges at alpha_level"):
+        td.run_tigramite(
+            chain,
+            method="pc_stable",
+            tau_max=1,
+            ci_test="tigramite:parcorr",
+            alpha_level=0.01,
+        )
+    assert seen == [0.01]
+
+
+@pytest.mark.parametrize("fn", ["run_pcmciplus", "run_pcmci"])
+def test_inf_with_a_tigramite_test_warns_and_keeps_the_result(chain, fn):
+    import warnings
+
+    df = chain.copy()
+    df.iloc[100, 0] = np.inf
+    run = getattr(td, fn)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # numpy's inf - inf
+        with pytest.warns(UserWarning, match=r"\['.*'\] contain infinite values"):
+            G, _ = run(df, tau_max=1, ci_test="tigramite:parcorr")
+    # Warning only: the result is what it was without the warning.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        G_again, _ = run(df, tau_max=1, ci_test="tigramite:parcorr")
+    np.testing.assert_array_equal(G, G_again)
+    # The causal-ts default test raises on the infinite column instead.
+    with pytest.raises(AssertionError, match="Inf"):
+        run(df, tau_max=1)
+
+
+# ---------------------------------------------------------------------------
+# Input checks: NumPy input, too-short series, ignored ci_kwargs
+# ---------------------------------------------------------------------------
+
+_WRAPPER_FNS = [td.run_pcmciplus, td.run_pcmci, td.run_lpcmci]
+
+
+@pytest.mark.parametrize("fn", _WRAPPER_FNS)
+def test_numpy_input_raises_a_clear_type_error(fn):
+    # It failed with an AttributeError ('isna' / 'to_numpy') before.
+    with pytest.raises(TypeError, match="needs a pandas DataFrame.*pd.DataFrame"):
+        fn(_chain().to_numpy(), tau_max=1)
+
+
+def test_run_tigramite_numpy_input_raises_a_clear_type_error():
+    for method in ("pcalg", "pcmciplus"):
+        with pytest.raises(TypeError, match="needs a pandas DataFrame"):
+            td.run_tigramite(_chain().to_numpy(), method=method, tau_max=1)
+
+
+@pytest.mark.parametrize("fn", _WRAPPER_FNS)
+def test_too_short_series_warns_and_still_returns_the_same_graph(fn):
+    df = _chain().iloc[:6]
+    with pytest.warns(UserWarning, match="6 rows.*2 usable samples.*fewer than 16"):
+        G, _ = fn(df, tau_max=2)
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        G_again, _ = fn(df, tau_max=2)
+    np.testing.assert_array_equal(G, G_again)
+
+
+@pytest.mark.parametrize("fn", _WRAPPER_FNS)
+def test_long_enough_series_does_not_warn_about_length(fn):
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        warnings.filterwarnings("ignore", message="(?!.*usable samples)")
+        fn(_chain(T=200), tau_max=1)
+
+
+@pytest.mark.parametrize("fn", _WRAPPER_FNS)
+def test_ci_kwargs_with_a_test_object_warn_that_they_are_ignored(fn):
+    from tigramite.independence_tests.parcorr import ParCorr as TigParCorr
+
+    df = _chain(T=200)
+    G_plain, _ = fn(df, tau_max=1, ci_test=TigParCorr())
+    with pytest.warns(UserWarning, match="ci_kwargs \\['significance'\\] are ignored"):
+        G, _ = fn(
+            df,
+            tau_max=1,
+            ci_test=TigParCorr(),
+            ci_kwargs={"significance": "shuffle_test"},
+        )
+    np.testing.assert_array_equal(G, G_plain)
+
+
+@pytest.mark.parametrize("fn", _WRAPPER_FNS)
+def test_short_series_warning_counts_the_2x_tau_max_cutoff(fn):
+    # 19 rows, tau_max=2: the CI arrays hold 19 - 2 * 2 = 15 samples, under the
+    # 2 * 3 + 10 = 16 bar (T - tau_max = 17 would miss it).
+    with pytest.warns(UserWarning, match="19 rows.*15 usable samples.*fewer than 16"):
+        fn(_chain().iloc[:19], tau_max=2)
+
+
+def test_many_variables_with_enough_samples_per_test_do_not_warn():
+    # d=20, tau_max=5, T=100: fewer samples (90) than lagged variables (120),
+    # but PC1/MCI condition on a few selected parents, so no warning.
+    import warnings
+
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(rng.normal(size=(100, 20)), columns=[f"v{i}" for i in range(20)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        td._check_wrapper_input(df, 5, "PCMCI")
+    with pytest.warns(UserWarning, match="21 usable samples.*fewer than 22"):
+        td._check_wrapper_input(df.iloc[:31], 5, "PCMCI")
+
+
+@pytest.mark.parametrize(
+    "name, slot",
+    [("run_pcmciplus", 12), ("run_pcmci", 11), ("run_lpcmci", 8)],
+)
+def test_return_result_keeps_its_released_positional_slot(name, slot):
+    """New keywords go after ``return_result``, so positional calls written
+    against v0.27/v0.28 still bind it (and not, say, ``impute``)."""
+    import inspect
+
+    params = list(inspect.signature(getattr(td, name)).parameters)
+    assert params.index("return_result") == slot

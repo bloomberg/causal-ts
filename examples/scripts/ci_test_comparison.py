@@ -7,13 +7,16 @@
 #       format_version: '1.3'
 #       jupytext_version: 1.19.6
 #   kernelspec:
-#     display_name: .venv-nbrun
+#     display_name: py311
 #     language: python
 #     name: python3
 # ---
 
 # %% [markdown]
 # [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/ci_test_comparison.ipynb)
+
+# %% [markdown]
+# > **Note.** The benchmark result cells below were **cleared** — re-execute the notebook (GPU recommended, and you can raise `T_VALUES`) to repopulate them.
 
 # %% [markdown]
 # # CI Test Comparison
@@ -35,7 +38,7 @@
 # | `ex1_nonstationary` | 5+C | 2 | Nonlinear + trend | Quadratic & periodic trends; C=time node |
 #
 # > **See also:** `tutorial.ipynb` for a narrative walkthrough of CDNOTS/CEDAR/GRACE with a subset of these tests.
-# > For mixed discrete-continuous data see `mixed_data.ipynb`. `LinSig` (covered below) is designed for SDE/stochastic-process data.
+# > For mixed discrete-continuous data see `mixed_data.ipynb`; for path-valued / SDE data use `LinSig` (covered below).
 
 # %% active="ipynb"
 # # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
@@ -153,6 +156,17 @@ CI_TESTS = [
     ("LinSig",  LinSig, {}, None),
     ("KCI",       KCI,      {"approx": "hbe"}, None),
 ]
+
+# CI_TESTS = [
+#     ("ParCorr",   ParCorr,   {"cache_dir": "/tmp/parcorr_gpu"}, None),
+#     ("GCMI",      GCMI,      {"cache_dir": "/tmp/gcmi_gpu"}, None),
+#     ("SplitKCI",  SplitKCI, {"cache_dir": "/tmp/splitkci_gpu"}, None),
+#     ("DFCIT",     DFCIT,    {"cache_dir": "/tmp/dfcit_gpu"}, None),
+#     ("RCoT",      RCoT,     {"num_f": 100, "num_f2": 10,"cache_dir": "/tmp/rcot_gpu","seed": 42}, None),
+#     ("LinSig",  LinSig, {"cache_dir": "/tmp/linsig_gpu"}, None),
+#     ("KCI",       KCI,      {"approx": "hbe", "cache_dir": "/tmp/kci_gpu"}, None),
+#     ("CMIknn",    CMIknn,   {"k": 0.2, "early_stop": True, "cache_dir": "/tmp/cmiknn_gpu"}, 1000), # skip at T>=1000
+# ]
 
 # %% [markdown]
 # ## Benchmark
@@ -284,7 +298,8 @@ plt.show()
 # ## Key Takeaways
 #
 # These are single-seed results on four small benchmarks, so read them as examples of
-# behaviour rather than a general ranking.
+# behaviour rather than a general ranking. The numbers come from a CPU reference run of
+# this grid; re-execute the notebook to reproduce them.
 #
 # - **On the linear datasets, partial correlation is competitive.** On `ex3` with CDNOTS,
 #   `ParCorr` has the best F1 at both sample sizes (0.840 and 0.964); on
@@ -292,21 +307,25 @@ plt.show()
 #   second.
 #
 # - **On the nonlinear dataset (`ex1`), the linear tests fall behind.** With CDNOTS, partial
-#   correlation reaches F1 0.35–0.38, while `RAFTCI` (0.67/0.78) does much better and `DFCIT`
-#   (0.67/0.57) and `KCI` (0.57/0.59) sit in between. With CDNOTS+, `PCM` leads at
-#   T=200/500 (0.75/0.94), with `RAFTCI` second at T=500 (0.89). `RAFTCI` gets there at close to partial-correlation cost.
+#   correlation reaches F1 0.35–0.38, while `DFCIT` (0.71/0.70) and `RAFTCI` (0.67/0.78)
+#   do much better. With CDNOTS+, `PCM` (0.75/0.94) and `RAFTCI` (0.71/0.89) lead at
+#   T=200/500. `RAFTCI` gets there at close to partial-correlation cost.
 #
 # - **CDNOTS+'s effect depends on the test.** Its MCI phase conditions each edge on the
 #   whole phase-1 parent set rather than PC's small, adaptively chosen sets. Several tests
-#   gain from it (e.g. `PCM` and `RAFTCI` on `ex1`, `KCI` on `ex2` at T=500: 0.800 →
-#   0.952), while others lose accuracy in some columns (e.g. `LinSig` on `ex2` at
-#   T=500: 0.818 → 0.645, `ParCorr` on `ex3` at T=500: 0.964 → 0.903). Algorithm choice and CI-test choice are not independent.
+#   gain from it (e.g. `PCM` and `RAFTCI` on `ex1`, `RCoT` on `ex3` at T=500: 0.902 →
+#   0.963), while `DFCIT` loses accuracy under CDNOTS+ on every dataset (e.g. `ex2` at
+#   T=500: 0.737 → 0.200). Algorithm choice and CI-test choice are not independent.
 #
 # - **The kernel and signature tests are the slowest here without a consistent accuracy
-#   gain.** `KCI`, `SplitKCI` and `LinSig` take about 40–95 s on `ex3` at T=500
-#   with CDNOTS, against 0.1–31 s for the other tests, and none of them is the best on
+#   gain.** `KCI`, `SplitKCI` and `LinSig` take about 95–145 s on `ex3` at T=500
+#   with CDNOTS, against 0.2–38 s for the other tests, and none of them is the best on
 #   that dataset. `LinSig` is designed for path-valued SDE data, not these
 #   lag-embedded benchmarks.
-
-# %% [markdown]
 #
+# - **`LinSig` (signature test):** designed for *path-valued* data (SDE
+#   trajectories), not standard tabular time series; on the `ex*` benchmarks above a
+#   linear or kernel test is the right tool.
+#
+# - **Mixed discrete-continuous data:** none of the tests in this grid is discrete-aware;
+#   use `CMIknnMixed` or `StratifiedCIT` (see `mixed_data.ipynb`).

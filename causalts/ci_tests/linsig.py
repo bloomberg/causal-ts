@@ -18,6 +18,8 @@
 # non-interchangeable static kernels and are not expected to produce comparable
 # numbers).
 
+import warnings
+
 import numpy as np
 from scipy.stats import gamma as gamma_distr
 
@@ -488,7 +490,11 @@ def _conditioned(Gz, Kx, Ky, ridge, fast):
 def _gamma_or_hbe_pval(stat, Kx, Ky, T, approx):
     """Compute p-value for unconditional HSIC statistic."""
     if approx == "perm":
-        raise ValueError("Use linsig_uind directly for permutation tests")
+        raise ValueError(
+            "LinSig: approx='perm' is not supported for unconditional tests on "
+            "lag-structured paths (after set_lag_structure, as in CDNOTS); use "
+            "approx='gamma' or 'hbe', or call linsig_uind directly"
+        )
     return _gamma_pval(stat, Kx, Ky, T)
 
 
@@ -862,7 +868,25 @@ class LinSig(CIT_Base):
     curvature at float32 rounding level, whose centered Gram has no eigenvalue
     above ``10 * sqrt(T) * eps * max|Gz|`` (see :func:`_centered_spectrum`), is
     likewise not residualized.
+
+    ``approx`` (default ``"hbe"``) picks the null: ``"perm"`` (``nperms``
+    permutations), ``"gamma"`` (two-moment gamma) or ``"hbe"``
+    (Hall-Buckley-Eagleson). Conditional tests use it as named, except that any
+    value other than ``"gamma"`` or ``"perm"`` gives HBE, and ``"perm"`` also
+    gives HBE on lag-structured paths (after ``set_lag_structure``).
+    Unconditional tests have no HBE null: ``"perm"`` permutes (and raises
+    ``ValueError`` on lag-structured paths), every other value uses the gamma.
+    The permutation p-value is the fraction of permuted statistics at least as
+    large as the observed one, so it can be 0. An unknown ``approx`` warns at
+    construction.
+
+    ``path_transform`` is not used: every column is embedded as windows of
+    ``time_delay_dim`` consecutive rows. A value other than ``"time_delay"``
+    warns at construction (it still enters the cache key).
     """
+
+    #: The ``approx`` values LinSig implements.
+    _APPROX = ("gamma", "hbe", "perm")
 
     #: set_lag_structure puts the layout in param_hash, so cached results stay valid.
     _cache_keyed_on_layout = True
@@ -909,6 +933,21 @@ class LinSig(CIT_Base):
         self.path_transform = path_transform
         self.time_delay_dim = time_delay_dim
         self.approx = approx
+        if approx not in self._APPROX:
+            warnings.warn(
+                f"LinSig: approx={approx!r} is not one of 'gamma', 'hbe', 'perm'; "
+                "conditional tests use the HBE null and unconditional tests the "
+                "gamma null.",
+                UserWarning,
+                stacklevel=self._caller_stacklevel(),
+            )
+        if path_transform != "time_delay":
+            warnings.warn(
+                f"LinSig: path_transform={path_transform!r} is ignored; paths are "
+                "always windows of time_delay_dim consecutive rows.",
+                UserWarning,
+                stacklevel=self._caller_stacklevel(),
+            )
         self.nperms = nperms
         self.ridge = ridge
         self.normalize = normalize

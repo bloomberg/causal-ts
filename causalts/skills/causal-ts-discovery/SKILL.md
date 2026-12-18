@@ -125,7 +125,8 @@ Then, as the optional refinement (skip it when `rec.refine` is null), run the
 same command with `--algorithm <rec.refine>` (plus `--contemporaneous` for
 REAP): REAP/GRACE build
 that CDNOTS graph with the given `--ci-test` and refine its lagged edges in one run (GRACE trains a neural model: tell the user
-it is slower, and checkpoint first when `d` is large); keep `--impute var_em` when
+it is slower, and checkpoint first when `d` is large; it needs
+`pip install "causalts[grace]"`, REAP no extra); keep `--impute var_em` when
 `rec.refine_params` has `impute`. GRACE returns **no lag-0 edges**: report
 the lagged edges from the GRACE run and the lag-0 edges from the CDNOTS run
 (in Python, `causalts.inspection.merge_lag0(refined, cdnots_result)`).

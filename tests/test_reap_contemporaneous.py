@@ -239,7 +239,7 @@ def test_lag0_step_sees_discrete_columns_rank_transformed(monkeypatch):
 
 
 # Full edge_pvalue / edge_strength (shape (4, 4, 3), C order) of the default run below,
-# computed before the contemporaneous option existed.
+# computed with the code before the contemporaneous option was added.
 _FROZEN_PVALUE = [
     1.0,
     9.306410801383835e-21,

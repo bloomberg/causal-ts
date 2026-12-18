@@ -63,6 +63,18 @@ class RegimeResult(CausalResult):
         self._scm_cache = {}
 
     @property
+    def algorithm(self):
+        """The base algorithm run on each segment: the first segment result's
+        ``algorithm`` (or ``method``); ``None`` when no segment ran or none
+        records one."""
+        for results in self.per_regime_results.values():
+            for res in results or ():
+                name = getattr(res, "algorithm", None) or getattr(res, "method", None)
+                if name:
+                    return name
+        return None
+
+    @property
     def n_regimes(self) -> int:
         return len(self.regime_graphs)
 

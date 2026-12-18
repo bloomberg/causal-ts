@@ -438,3 +438,21 @@ def test_splitkci_numpy_fast_path_matches_main(pval_method, conditional, monkeyp
         assert p_fast == pytest.approx(p_main, rel=1e-5, abs=1e-12)
     else:
         assert p_fast == p_main
+
+
+def test_unused_split_ratio_and_ridge_lambda_warn(independent_data):
+    """Both are accepted but not used (fixed halves, LOO-CV ridge): a value
+    other than the default warns, and the p-value is the default one."""
+    import warnings
+
+    data = independent_data(n=80)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ref = SplitKCI(data, device=DEVICE, backend="numpy")(0, 1, [2])
+    with pytest.warns(UserWarning, match=r"ignores split_ratio=0\.3 and ridge_lambda"):
+        ci = SplitKCI(
+            data, device=DEVICE, backend="numpy", split_ratio=0.3, ridge_lambda=0.1
+        )
+    assert ci(0, 1, [2]) == ref
+    with pytest.warns(UserWarning, match=r"ignores ridge_lambda=1\.0:"):
+        SplitKCI(data, device=DEVICE, backend="numpy", ridge_lambda=1.0)

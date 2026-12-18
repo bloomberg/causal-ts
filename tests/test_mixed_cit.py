@@ -374,7 +374,7 @@ def test_cmiknn_mixed_null_keeps_serial_dependence():
 
 
 def test_cmiknn_mixed_cache_follows_discrete_config():
-    """a cached p-value from another discrete configuration was reused."""
+    """A cached p-value from another discrete configuration was reused."""
     data = _make_independent_mixed(T=80, seed=1)
     for attr in ("discrete_cols", "_disc_global"):
         ci = CMIknnMixed(data, discrete_cols=[2], device=DEVICE, sig_samples=20)

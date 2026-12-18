@@ -763,7 +763,7 @@ def _score_valid_insert_operators(
     operators = []
     found_lower = False
 
-    # T ranges over subsets of Ne(y) \\ Adj(x) -- neighbours of y NOT adjacent to
+    # T ranges over subsets of Ne(y) \\ Adj(x) -- neighbours of y not adjacent to
     # x. Drawing T from na_yx (= Ne(y) INTERSECT Adj(x)) instead explores the wrong
     # operators and makes condition 1 vacuous, since T would already be inside na_yx.
     # Every t in T is oriented t -> y by _apply_insert, so any t forbidden from
@@ -1265,7 +1265,12 @@ def lges_discovery(df, max_lag=1, mode="lges", lambda_value=None, knowledge=None
         ``"lges-safe"`` (SafeInsert only),
         ``"ges"`` (vanilla GES).
     lambda_value : float or None
-        BIC penalty. If *None*, uses ``0.5 * log(n)``.
+        Absolute BIC penalty per parameter (the score subtracts
+        ``lambda_value * (|parents| + 1)``). If *None*, uses ``0.5 * log(n)``,
+        with ``n`` the rows of the lag embedding. Unlike
+        :func:`~causalts.baselines.ges_discovery`, where ``lambda_value`` is a
+        multiplier on ``log(n)`` (as in causal-learn), it is not scaled by
+        ``log(n)``: GES's ``lambda_value=0.5`` matches ``0.5 * log(n)`` here.
     knowledge : CausalKnowledge or None
         Edge constraints over lags
         (:meth:`~causalts.cdnots.ancestral.CausalKnowledge.forbid_edge`,
@@ -1385,7 +1390,12 @@ def tges_discovery(df, max_lag=1, mode="lges", lambda_value=None, knowledge=None
         ``"lges-safe"`` (SafeInsert only),
         ``"ges"`` (vanilla GES).
     lambda_value : float or None
-        BIC penalty. If *None*, uses ``0.5 * log(n)``.
+        Absolute BIC penalty per parameter (the score subtracts
+        ``lambda_value * (|parents| + 1)``). If *None*, uses ``0.5 * log(n)``,
+        with ``n`` the rows of the lag embedding. Unlike
+        :func:`~causalts.baselines.ges_discovery`, where ``lambda_value`` is a
+        multiplier on ``log(n)`` (as in causal-learn), it is not scaled by
+        ``log(n)``: GES's ``lambda_value=0.5`` matches ``0.5 * log(n)`` here.
     knowledge : CausalKnowledge or None
         Edge constraints over lags; see :func:`lges_discovery`.
 

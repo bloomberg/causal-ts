@@ -37,6 +37,9 @@ Backends (choose with ``algo``):
   MCI / Phase-3). lag>=1 = parent, lag-0 = ``undirected``.
 * ``"cdnots"`` — the real CDNOTS algorithm run once and sliced to the target;
   O(d²) but faithfully oriented (parent / child / ``undirected`` from the CPDAG).
+
+In validation the O(d) backends beat Lasso / correlation-top-k on direct-cause
+precision and reached predictive parity once self-history was included.
 """
 
 from __future__ import annotations
@@ -47,6 +50,8 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import pandas as pd
 from scipy import stats as _scipy_stats
+
+from ._warnings import external_stacklevel
 
 # Roles a selected feature can play relative to the target.
 ROLE_PARENT = "parent"
@@ -398,8 +403,16 @@ def _self_dcor_scores(series, max_lag: int) -> dict[int, float]:
     CEDAR's own lag-importance metric (``dcor.u_distance_correlation_sqr``).
 
     Returns {} if the series is too short or dcor is unavailable.
+
+    Missing values are dropped first and the lags are taken on the compacted
+    series, so with gaps inside the series some pairs are not ``k`` time steps
+    apart; a warning says so.
     """
     x = np.asarray(series, dtype=float)
+    observed = np.flatnonzero(~np.isnan(x))
+    has_interior_gap = bool(
+        observed.size and observed.size < observed[-1] - observed[0] + 1
+    )
     x = x[~np.isnan(x)]
     T = x.size
     if T <= 2 * max_lag + 2:
@@ -408,6 +421,16 @@ def _self_dcor_scores(series, max_lag: int) -> dict[int, float]:
         import dcor
     except Exception:
         return {}
+    if has_interior_gap:
+        # Only once the scores are really computed.
+        warnings.warn(
+            "The target has missing values inside the series; "
+            "its self-lag scores are computed with them dropped, so lags that "
+            "straddle a gap pair values more than k steps apart. Impute the "
+            "target first for exact self-lag scores.",
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
     scores: dict[int, float] = {}
     for k in range(1, max_lag + 1):
         y = x[k:]  # target(t)
@@ -978,6 +1001,53 @@ def _select_cdnots_full(
 # ----------------------------------------------------------------------
 # Public API
 # ----------------------------------------------------------------------
+_SELECT_FEATURES_ALGOS = (
+    "cedar",
+    "fastpc",
+    "fast_pc",
+    "local_pc",
+    "cdnots",
+    "cdnots+",
+    "cdnots_plus",
+)
+
+
+def _check_select_features_args(max_lag, ci_test, alpha, algo):
+    """Clear errors for arguments every backend already rejects, cryptically.
+
+    Only calls that fail today raise here (with a better message); arguments
+    that some backend accepts are left alone, or only warned about, so no
+    successful call changes.
+    """
+    import numbers
+
+    if not isinstance(max_lag, numbers.Integral):
+        # Every backend failed: a float in range(), a string in a comparison.
+        raise TypeError(f"max_lag must be an int, got {type(max_lag).__name__}")
+    if max_lag < 0:
+        # cedar: "max_lag must be >= 1"; fastpc: "No objects to concatenate";
+        # cdnots: "num_lags must be >= 0".
+        raise ValueError(f"max_lag must be >= 0, got {max_lag}")
+    if isinstance(ci_test, str):
+        # Every backend failed with an AttributeError on the string.
+        raise TypeError(
+            f"ci_test must be a CI test instance, not the name {ci_test!r}; "
+            "build one first, e.g. causalts.ci_tests.create_ci_test("
+            f"{ci_test!r}, df.to_numpy()), or leave ci_test=None for ParCorr."
+        )
+    if isinstance(alpha, numbers.Real) and not 0 < alpha < 1:
+        if algo in ("cdnots", "cdnots+", "cdnots_plus"):
+            # The CDNOTS skeleton search asserts 0 < alpha < 1.
+            raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+        warnings.warn(
+            f"alpha={alpha} is outside (0, 1): every CI test is then rejected "
+            "or accepted regardless of the data, so the selected features do "
+            "not reflect it.",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
 def select_features(
     df: pd.DataFrame,
     target: str,
@@ -1042,7 +1112,11 @@ def select_features(
     alpha : float, default 0.05
         Significance level for CI tests.
     c_preset : str, default "linear"
-        C-node preset (CDNOTS family only; ignored by cedar unless include_C).
+        C-node preset for the CDNOTS family (``"cdnots"``, ``"fastpc"``). Not
+        passed to cedar: with ``algo="cedar", include_C=True`` the C node uses
+        cedar's default ``"linear"`` whatever ``c_preset`` says (unless a
+        custom ``c_array`` is passed, which cedar uses instead), and another
+        value warns.
     from_result : CausalResult, optional
         Slice an already-computed full-discovery result instead of running a
         fresh restricted discovery. No speed benefit over the run you already
@@ -1053,10 +1127,39 @@ def select_features(
     Returns
     -------
     FeatureSelectionResult
+
+    Raises
+    ------
+    TypeError
+        If ``algo`` is not a string, or (without ``from_result``) if
+        ``max_lag`` is not an int or ``ci_test`` is a name instead of an
+        instance.
+    ValueError
+        If ``target`` is not a column, ``algo`` is unknown, ``max_lag`` is
+        negative, or ``alpha`` is outside (0, 1) with ``algo="cdnots"``.
+
+    Warns
+    -----
+    UserWarning
+        If ``alpha`` is outside (0, 1) with ``algo="cedar"`` or ``"fastpc"``.
     """
     if target not in df.columns:
         raise ValueError(f"target {target!r} not in df columns {list(df.columns)}")
+    if not isinstance(algo, str):
+        # algo.lower() raised an AttributeError for these.
+        raise TypeError(
+            f"algo must be a string ('cedar', 'fastpc' or 'cdnots'), got "
+            f"{type(algo).__name__}"
+        )
     algo = algo.lower()
+    if from_result is None:
+        # A misspelled backend is the more basic mistake: report it before the
+        # argument checks, whose messages and warnings assume a known backend.
+        if algo not in _SELECT_FEATURES_ALGOS:
+            raise ValueError(
+                f"unknown algo {algo!r}; expected 'cedar', 'fastpc', or 'cdnots'"
+            )
+        _check_select_features_args(max_lag, ci_test, alpha, algo)
 
     if from_result is not None:
         res = from_result
@@ -1089,6 +1192,20 @@ def select_features(
     elif algo == "cedar":
         if ci_test is None:
             ci_test = _default_ci_test()
+        # A custom c_array is the C basis whatever the preset, so no warning then.
+        if (
+            c_preset != "linear"
+            and algo_kwargs.get("include_C")
+            and algo_kwargs.get("c_array") is None
+        ):
+            warnings.warn(
+                f"select_features: c_preset={c_preset!r} is not passed to the cedar "
+                "backend, which builds its C node with its default preset "
+                "'linear'. Call causalts.cedar.discovery.run_cedar(..., "
+                "include_C=True, c_preset=...) directly for another preset.",
+                UserWarning,
+                stacklevel=external_stacklevel(),
+            )
         res, feats, var_names, n_c, ar_order = _select_cedar(
             df,
             target,
@@ -1171,7 +1288,13 @@ def select_features(
     # stable, nonlinear strength in [0, 1]. We do NOT fabricate self-lags here:
     # the returned features mirror discovery. Adding self-lags as model inputs
     # (and thresholding them) is a separate decision in to_design_matrix().
-    self_scores = _self_dcor_scores(df[target], max_lag)
+    # Scored only when a self feature is there to use them (no gap warning
+    # for scores that would be thrown away; the features are the same).
+    self_scores = (
+        _self_dcor_scores(df[target], max_lag)
+        if any(f.role == ROLE_SELF for f in feats)
+        else {}
+    )
     feats = [
         (
             Feature(f.variable, f.lag, ROLE_SELF, self_scores.get(f.lag, f.score))

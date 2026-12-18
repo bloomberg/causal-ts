@@ -150,7 +150,7 @@ fig, axes = plt.subplots(1, 3, figsize=(15, 4))
 c_highlight = {('C_lin', 0): 'orange', ('C_quad', 0): 'orange'}
 pos = res_lq.plot(
     arrow_linewidth=3,
-    node_layout='fdp',
+    node_layout='auto',
     fig_ax=(fig, axes[0]),
     node_label_size=7,
     node_size=0.2,
@@ -564,8 +564,8 @@ print(f"{'custom (lin+quad+sin)':<22} F1={m2_cust_s['F1']:.3f}  Prec={m2_cust_s[
 # without C: its default `partial_dcor` lag selection residualises each target on its
 # own lag 1, which removes most of the slow drift before lags are scored. The C basis
 # only changes which C → X edges are reported. Any basis with a linear column gives
-# C → X0; C → X1 is not found (as with CDNOTS above), and C → X2 appears only with
-# the custom basis that includes sin(t/20) (the `linear+sin` preset uses sin(2πt/T), a different period).
+# C → X0; C → X1 is not found (as with CDNOTS above), and C → X2 appears only with the custom basis that includes
+# sin(t/20) (the `linear+sin` preset uses sin(2πt/T), a different period).
 
 # %%
 # Side-by-side: CDNOTS vs CEDAR on ex1_nonstationary (cross-variable)
@@ -615,7 +615,7 @@ fig, axes = plt.subplots(1, 3, figsize=(10, 4))
 
 pos2 = res2_cust.plot(
     arrow_linewidth=3,
-    node_layout='fdp',
+    node_layout='auto',
     fig_ax=(fig, axes[0]),
     node_label_size=8,
     node_size=0.2,

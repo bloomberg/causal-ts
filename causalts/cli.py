@@ -1,23 +1,34 @@
 # Copyright 2025 Bloomberg Finance L.P.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-import matplotlib
+import json
+import math
+import os
+import shlex
+import sys
+import time as _time
+import warnings
+from datetime import datetime
 
-matplotlib.use("Agg")
+import click
+import numpy as np
+import pandas as pd
+from click.core import ParameterSource
 
-import json  # noqa: E402
-import os  # noqa: E402
-import shlex  # noqa: E402
-import time as _time  # noqa: E402
-import warnings  # noqa: E402
-from datetime import datetime  # noqa: E402
+from .ci_tests import create_ci_test, list_ci_tests, resolve_ci_test
 
-import click  # noqa: E402
-import numpy as np  # noqa: E402
-import pandas as pd  # noqa: E402
-from click.core import ParameterSource  # noqa: E402
 
-from .ci_tests import create_ci_test, list_ci_tests, resolve_ci_test  # noqa: E402
+def _use_agg():
+    """Select the non-interactive Agg backend before any command plots.
+
+    matplotlib is not imported for ``--help``: if it is not loaded yet,
+    ``MPLBACKEND`` makes it start on Agg when a command first imports it.
+    """
+    if "matplotlib" in sys.modules:
+        sys.modules["matplotlib"].use("Agg")
+    else:
+        os.environ["MPLBACKEND"] = "Agg"
+
 
 CI_TEST_CHOICES = list_ci_tests()
 # Former CI-test names: accepted, not listed in --help.
@@ -73,7 +84,6 @@ Conditional Independence Test Selection Guide
 
   cmiknn       k-NN conditional mutual information. Nonparametric, no bandwidth.
                Sensitive to many dependency types but slow (O(T^2) k-NN search).
-               The permutation null stops early once the p-value is decided.
 
   cmiknn-mixed cmiknn for mixed discrete-continuous data: discrete columns
                are matched exactly (MSinf distances, Popescu et al. 2023).
@@ -114,14 +124,19 @@ Conditional Independence Test Selection Guide
                about 2x raft per graph. Rough interactions only partly
                absorbed.
 
-  fisherz      Gaussian Fisher-Z test (causal-learn adapter). Analytic p-value,
-               same normality assumption as parcorr.
+  fisherz      Fisher-z test of the partial correlation (causal-learn).
+               Analytic p-value, linear dependence only; an alternative to
+               parcorr for Gaussian data.
 
-  chisq        Chi-squared test for categorical data (causal-learn adapter).
-               All columns must be discrete. Reports a p-value only.
+  chisq        Chi-squared test of conditional independence for categorical
+               data (causal-learn), on the contingency table of X and Y in
+               each stratum of Z. Statistic: plug-in conditional mutual
+               information. Needs enough rows per stratum; continuous
+               columns must be discretised first.
 
-  gsquared     G-squared / likelihood-ratio test for categorical data
-               (causal-learn adapter). All columns must be discrete.
+  gsquared     G-squared (likelihood-ratio) test for categorical data
+               (causal-learn). Same statistic and data needs as chisq; only
+               the p-value differs.
 
 When to use what
 ----------------
@@ -131,13 +146,13 @@ When to use what
   Dependence through the variance  -> rcot (full CI), or kci (slow, robust)
   Mixed discrete-continuous        -> cmiknn-mixed (CDNOTS wraps other
                                        tests in StratifiedCIT)
+  All columns categorical          -> gsquared or chisq
   Linear, autocorrelated residuals -> parcorr-hac
   Interacting or wiggly cond. vars -> rift (adaptive-adjustment raft)
   Nonlinear, high collinearity     -> kci (uses all data, most robust)
   Nonlinear, large T, full CI      -> splitkci
   Monotone nonlinear, fast needed  -> gcmi (analytic, near-instant)
-  Stochastic processes / SDEs      -> linsig
-  All columns categorical          -> chisq or gsquared
+  Stochastic processes / SDEs      -> linsig (fast)
   Runtime-constrained              -> parcorr or gcmi
 
 Key tradeoffs
@@ -286,6 +301,37 @@ def _align_graphs(gt, pred, ctx=None):
         return np.pad(g, ((0, k), (0, k), (0, tau - g.shape[2])))
 
     return _fit(gt), _fit(pred)
+
+
+def _slots_to_lags(arr, slot_lags):
+    """Spread a ``(N, N, len(slot_lags))`` slot array onto lags ``0..max``.
+
+    Slot ``k`` goes to lag ``slot_lags[k]``; unlisted lags are empty (zero, or
+    ``""`` for a string graph).
+    """
+    arr = np.asarray(arr)
+    out = np.full(
+        arr.shape[:2] + (max(slot_lags) + 1,), arr.dtype.type(), dtype=arr.dtype
+    )
+    out[:, :, slot_lags] = arr
+    return out
+
+
+def _summary_slot_lags(graph_path, graph):
+    """``[0] + lag_list`` when ``graph_path`` is a ``discover --lag-list`` graph.
+
+    Read from the ``summary.json`` next to it; ``None`` when there is none, it
+    has no ``lag_list``, or the graph's lag axis does not hold those slots.
+    """
+    found = _discover_summary(graph_path)
+    lag_list = found.get("lag_list") if found else None
+    if (
+        isinstance(lag_list, list)
+        and np.ndim(graph) == 3
+        and np.shape(graph)[2] == len(lag_list) + 1
+    ):
+        return [0] + [int(lag) for lag in lag_list]
+    return None
 
 
 def _make_output_dir(base, prefix):
@@ -503,7 +549,18 @@ def _parse_figsize(value):
     parts = value.split(",")
     if len(parts) != 2:
         raise click.BadParameter("figsize must be two numbers: e.g. 10,8")
-    return (float(parts[0]), float(parts[1]))
+    try:
+        size = (float(parts[0]), float(parts[1]))
+    except ValueError:
+        raise click.BadParameter(
+            f"figsize must be two numbers: e.g. 10,8 (got {value!r})"
+        ) from None
+    # matplotlib fails on these too, with a traceback instead of a usage error.
+    if not all(math.isfinite(s) and s > 0 for s in size):
+        raise click.BadParameter(
+            f"figsize must be two positive, finite numbers: e.g. 10,8 (got {value!r})"
+        )
+    return size
 
 
 class _AlphaType(click.FloatRange):
@@ -558,15 +615,41 @@ def _read_data(path, index_col):
         raise click.UsageError(str(e)) from None
 
 
-def _read_numeric_data(path, index_col):
+def _read_numeric_data(path, index_col, entity_col=None):
     """Read a data file for the engines, which need every column numeric.
 
     Booleans become 0/1 (``numeric_frame``); any other non-numeric column, such
     as a date, is a usage error naming it, raised before any engine runs.
+    With ``entity_col`` the column is removed first and ``(df, entity_id)`` is
+    returned (the entity labels may be non-numeric).
     """
     from .inspection import non_numeric_columns, numeric_frame
 
-    df = numeric_frame(_read_data(path, index_col))
+    raw = _read_data(path, index_col)
+    entity_id = None
+    if entity_col is not None:
+        if entity_col not in raw.columns:
+            raise click.BadParameter(
+                f"{entity_col!r} is not a column of the data (columns: "
+                f"{[str(c) for c in raw.columns]})",
+                param_hint="--entity-col",
+            )
+        entity_id = raw[entity_col].to_numpy(dtype=object)
+        raw = raw.drop(columns=[entity_col])
+        # The panel calendar orders the time labels: CSV dates arrive as
+        # strings, which would sort as text. Parse them as dates.
+        if not pd.api.types.is_numeric_dtype(
+            raw.index.dtype
+        ) and not pd.api.types.is_datetime64_any_dtype(raw.index.dtype):
+            try:
+                raw.index = pd.to_datetime(raw.index)
+            except (ValueError, TypeError) as e:
+                raise click.BadParameter(
+                    "with --entity-col the --index-col labels must be dates or "
+                    f"integer periods ({e})",
+                    param_hint="--index-col",
+                ) from None
+    df = numeric_frame(raw)
     bad = [str(c) for c in non_numeric_columns(df)]
     if bad:
         # --index-col takes one column; once it is set, dropping is the only fix.
@@ -577,6 +660,8 @@ def _read_numeric_data(path, index_col):
         else:
             hint = "drop them; one of them can be --index-col instead (e.g. a date)"
         raise click.UsageError(f"column(s) {bad} are not numeric; {hint}")
+    if entity_col is not None:
+        return df, entity_id
     return df
 
 
@@ -603,6 +688,96 @@ def _discover_summary(graph_path):
     return summary
 
 
+def _c_labels(res):
+    """``res.c_node_names`` as a JSON-able list, or ``None``."""
+    names = getattr(res, "c_node_names", None)
+    return [str(n) for n in names] if names else None
+
+
+def _refuse_slot_graph(graph, graph_path):
+    """Refuse a ``discover --lag-list`` graph in a command that reads lags 0..L.
+
+    Its lag axis holds window slots (``[0] + lag_list``), so reading slot ``k``
+    as lag ``k`` would fit and report the wrong lags. Spreading it onto lags
+    ``0..max`` would instead assume the unlisted lags, which discovery never
+    tested, have no edges. Only ``evaluate`` and ``plot`` read the slots.
+    """
+    slot_lags = _summary_slot_lags(graph_path, graph)
+    if slot_lags is not None and slot_lags != list(range(len(slot_lags))):
+        raise click.UsageError(
+            f"{os.path.basename(graph_path)} is from discover --lag-list: its lag "
+            f"axis holds the lags {slot_lags}, not 0..{len(slot_lags) - 1}, and "
+            "this command does not support that. Re-run discover with --max-lag "
+            f"{max(slot_lags)} instead of --lag-list."
+        )
+
+
+def _load_graph(path):
+    """Load a saved graph or mark array without unpickling.
+
+    ``discover`` saves 0/1 graphs and ``<U3`` mark arrays, neither of which needs
+    pickle. Unpickling a ``.npy`` file can run arbitrary code, so object arrays
+    are refused.
+    """
+    try:
+        loaded = np.load(path, allow_pickle=False)
+    except EOFError as exc:  # a 0-byte file
+        raise click.UsageError(
+            f"could not read {path} as a saved graph (.npy): the file is empty"
+        ) from exc
+    except ValueError as exc:
+        if "Object arrays" in str(exc):
+            raise click.UsageError(
+                f"{path} holds an object array, which would need unpickling to "
+                "load (unsafe for files from elsewhere); save a 0/1 graph as "
+                "np.save(path, graph.astype(int)), or edge marks such as '-->' "
+                "as np.save(path, graph.astype('<U3'))"
+            ) from exc
+        # numpy reads anything that is not .npy/.npz (a CSV, a JSON summary) as
+        # a pickle, and a corrupt header raises its own ValueError.
+        raise click.UsageError(
+            f"could not read {path} as a saved graph (.npy): {exc}"
+        ) from exc
+    if not isinstance(loaded, np.ndarray):  # an .npz archive
+        loaded.close()
+        raise click.UsageError(
+            f"{path} is an .npz archive; pass the graph as a single .npy array"
+        )
+    return loaded
+
+
+def _check_graph_matches_data(graph, df, graph_path):
+    """Refuse a graph whose variables do not line up with the data's columns.
+
+    The usual cause is an ``--index-col`` (e.g. a date) used at discovery but
+    not here, which turns the index into a spurious variable and shifts every
+    column against the graph.
+    """
+    _refuse_slot_graph(graph, graph_path)
+    # C-node rows only ever make the graph larger than the data, never smaller.
+    if graph.shape[0] < df.shape[1]:
+        raise click.UsageError(
+            f"graph has {graph.shape[0]} variables but the data has {df.shape[1]} "
+            f"columns {[str(c) for c in df.columns]}; pass the --index-col you "
+            "discovered with"
+        )
+    # A larger graph may be C-node rows or a column discovery read as a
+    # variable; the summary discover writes next to the graph tells them apart.
+    found = _discover_summary(graph_path)
+    if found is not None and len(found["var_names"]) != df.shape[1]:
+        if "index_col" not in found:
+            hint = "pass the --index-col you discovered with"
+        elif found["index_col"] is None:
+            hint = "discover used no --index-col; drop it"
+        else:
+            hint = f"discover used --index-col {shlex.quote(str(found['index_col']))}"
+        raise click.UsageError(
+            f"the graph was discovered on {len(found['var_names'])} variables but "
+            f"the data has {df.shape[1]} columns {[str(c) for c in df.columns]}; "
+            f"{hint}"
+        )
+
+
 def _plot_var_names(graph_path, n_rows, names):
     """Node labels for ``plot``: ``--var-names`` or the names ``discover`` saved.
 
@@ -615,7 +790,7 @@ def _plot_var_names(graph_path, n_rows, names):
     from .inspection import c_node_labels
 
     found = _discover_summary(graph_path)
-    saved, n_c = None, 0
+    saved, n_c, c_names = None, 0, None
     if found is not None:
         observed = [str(v) for v in found["var_names"]]
         extra = n_rows - len(observed)
@@ -624,13 +799,16 @@ def _plot_var_names(graph_path, n_rows, names):
                 saved = observed
             elif extra > 0 and found.get("include_C") is True:
                 saved, n_c = observed, extra
+                recorded = found.get("c_node_names")
+                if isinstance(recorded, list) and len(recorded) == extra:
+                    c_names = [str(c) for c in recorded]
     if not names:
         if saved is None:
             return None
-        return saved + c_node_labels(saved, n_c)
+        return saved + c_node_labels(saved, n_c, c_names)
     if n_c and len(names) == len(saved):
         _check_var_names(names, len(names))
-        return names + c_node_labels(names, n_c)
+        return names + c_node_labels(names, n_c, c_names)
     hint = None
     if len(names) < n_rows:
         hint = (
@@ -648,6 +826,86 @@ def _log(ctx, msg):
     if not ctx.obj.get("quiet"):
         # With --json, stdout carries only the JSON document; progress goes to stderr.
         click.echo(msg, err=bool(ctx.obj.get("json_stdout")))
+
+
+def _parse_explain(specs, algorithm):
+    """``discover --explain`` edges as ``(spec, source, target, lag)``."""
+    if not specs:
+        return []
+    if algorithm not in ("cdnots", "cdnots+", "cedar"):
+        raise click.BadParameter(
+            f"--explain is supported for --algorithm cdnots, cdnots+ and cedar "
+            f"only (got --algorithm {algorithm}).",
+            param_hint="--explain",
+        )
+    from .explain import parse_edge_spec
+
+    out = []
+    for spec in specs:
+        try:
+            out.append((spec, *parse_edge_spec(spec)))
+        except ValueError as err:
+            raise click.BadParameter(str(err), param_hint="--explain") from None
+    return out
+
+
+def _check_explain_names(specs, columns, include_c, c_preset):
+    """Refuse an ``--explain`` edge naming an unknown variable before discovery.
+
+    The C nodes are named by the ``--c-preset`` labels (``C_lin``, ...), as
+    discovery names them.
+    """
+    if not specs:
+        return
+    known = list(columns)
+    if include_c:
+        from .cdnots.phase3_utils import _C_PRESET_LABELS
+
+        known += list(_C_PRESET_LABELS.get(c_preset or "linear", []))
+    for spec, src, tgt, lag in specs:
+        if src == tgt and lag == 0:
+            raise click.BadParameter(
+                f"{spec}: lag-0 self-loops are not edges", param_hint="--explain"
+            )
+        for name in (src, tgt):
+            if name not in known:
+                raise click.BadParameter(
+                    f"{spec}: unknown variable {name!r}; variables are {known}",
+                    param_hint="--explain",
+                )
+
+
+def _explain(ctx, result, specs, outdir, summary):
+    """Print ``result.explain_edge`` for each ``--explain`` edge and save them.
+
+    Names were checked before discovery; an edge that still cannot be
+    explained is reported and skipped, so the rest of the run's output is
+    still written.
+    """
+    if not specs:
+        return
+    texts = []
+    for spec, src, tgt, lag in specs:
+        try:
+            text = str(result.explain_edge(src, tgt, lag))
+        except Exception as err:  # a debugging aid must not sink the run
+            click.echo(
+                f"Warning: --explain {spec}: {err}; skipped",
+                err=True,
+            )
+            summary.setdefault("explanations", []).append(
+                {"edge": spec, "error": str(err)}
+            )
+            continue
+        texts.append(text)
+        summary.setdefault("explanations", []).append({"edge": spec, "text": text})
+    if not texts:
+        return
+    with open(os.path.join(outdir, "explanations.txt"), "w", encoding="utf-8") as fh:
+        fh.write("\n\n".join(texts) + "\n")
+    summary["output_files"]["explanations"] = "explanations.txt"
+    # Asked for explicitly, so shown even with --quiet; stderr under --json.
+    click.echo("\n\n".join(texts), err=bool(ctx.obj.get("json_stdout")))
 
 
 def _json_only_stdout(ctx):
@@ -712,13 +970,17 @@ def _seed_all(seed):
     "picks CPU or CUDA from the data size (see docs/ci_tests.md).",
 )
 @click.option(
-    "-v", "--verbose", count=True, help="Increase verbosity (repeat for more)."
+    "-v",
+    "--verbose",
+    count=True,
+    help="Verbose logging (repeating it, e.g. -vv, adds nothing more).",
 )
 @click.option("-q", "--quiet", is_flag=True, help="Suppress non-error output.")
 @click.version_option(package_name="causalts")
 @click.pass_context
 def main(ctx, output_dir, seed, device, verbose, quiet):
     """Causal discovery for nonstationary time series."""
+    _use_agg()
     ctx.ensure_object(dict)
     ctx.obj["output_dir"] = output_dir
     ctx.obj["seed"] = seed
@@ -749,13 +1011,28 @@ def ci_test_info(test):
     if spec.is_alias:
         click.echo(f"'{test}' is a former name of '{spec.name}'.")
     test = spec.name
+    entry = _ci_test_guide_entry(test)
+    if entry is None:
+        click.echo(
+            f"No guide entry for '{test}'. Run 'causal-ts ci-test-info' for the "
+            "full guide, or see docs/ci_tests.md."
+        )
+    else:
+        click.echo(entry)
 
-    for section in CI_TEST_GUIDE.split("\n\n"):
-        if section.startswith(f"  {test} "):
-            click.echo(section)
-            return
 
-    raise click.ClickException(f"No selection guide available for CI test '{test}'.")
+def _ci_test_guide_entry(test):
+    """Return the per-test paragraph of CI_TEST_GUIDE for ``test``, or None."""
+    lines = CI_TEST_GUIDE.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith(f"  {test} ") and line[2:].split()[0] == test:
+            block = [line]
+            for nxt in lines[i + 1 :]:
+                if not nxt.startswith("   "):
+                    break
+                block.append(nxt)
+            return "\n".join(block)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -836,7 +1113,10 @@ def inspect(data, var_names, index_col, max_lag):
     "for cdnots+, 0.05 otherwise). Cedar uses --alpha-cond1/--alpha-cond2.",
 )
 @click.option(
-    "--lag-list", type=str, default=None, help="Comma-separated lag list (e.g. 1,3,12)."
+    "--lag-list",
+    type=str,
+    default=None,
+    help="Comma-separated lag list (e.g. 1,3,12); cdnots and cdnots+ only.",
 )
 @click.option(
     "--include-c/--no-c",
@@ -1101,6 +1381,41 @@ def inspect(data, var_names, index_col, max_lag):
     help="Echo the run summary (incl. an edge list) as JSON to stdout.",
 )
 @click.option(
+    "--report",
+    "report_path",
+    type=click.Path(dir_okay=False),
+    default=None,
+    help=(
+        "Also write a one-file HTML report (settings, data health, graph, edge "
+        "table, and a p-value plot when p-values were saved: --pvalues, or "
+        "REAP's edge_pvalue) to this path, e.g. out.html."
+    ),
+)
+@click.option(
+    "--report-interactive",
+    "report_interactive",
+    default=None,
+    metavar="offline|cdn|PATH",
+    help=(
+        "Also embed the interactive graph viewer in the --report page. "
+        "'offline' inlines Cytoscape.js (downloaded once and cached), so the "
+        "report stays one file that opens without a network; 'cdn' loads it "
+        "from the CDN when the page is opened; a PATH to a local "
+        "cytoscape.min.js inlines that file. Off by default."
+    ),
+)
+@click.option(
+    "--report-preview",
+    "report_preview",
+    is_flag=True,
+    default=False,
+    help=(
+        "Also show the data's first and last 5 rows in the --report page. Off "
+        "by default: the report's data summary is aggregates only, and the "
+        "preview puts raw values in the file."
+    ),
+)
+@click.option(
     "--pvalues/--no-pvalues",
     "want_pvalues",
     default=False,
@@ -1108,6 +1423,19 @@ def inspect(data, var_names, index_col, max_lag):
         "Return per-edge p-values (CDNOTS family and CEDAR). Off by default "
         "as a memory safeguard for very high-dimensional data; safe to enable "
         "on low/moderate d."
+    ),
+)
+@click.option(
+    "--explain",
+    "explain_edges",
+    multiple=True,
+    metavar="EDGE",
+    help=(
+        "Explain why an edge is present or absent and how it was oriented, "
+        'e.g. --explain "X->Y@1" (or "X->Y" for every lag); repeatable. '
+        "CDNOTS, CDNOTS+ and CEDAR only. For the CDNOTS family the CI-test "
+        "p-values are recorded (as with --pvalues), but pvalues.npy is only "
+        "written with --pvalues. Printed and written to explanations.txt."
     ),
 )
 @click.option(
@@ -1199,7 +1527,11 @@ def discover(
     impute,
     impute_kwargs,
     output_json,
+    report_path,
+    report_interactive,
+    report_preview,
     want_pvalues,
+    explain_edges,
     do_validate,
     n_bootstrap,
     window_frac,
@@ -1207,6 +1539,28 @@ def discover(
 ):
     """Run causal discovery on a time series file (CSV, TSV, parquet, or feather)."""
     json_stdout = _json_only_stdout(ctx) if output_json else None
+    if report_path is not None:
+        # Fail now, not after a long run whose report could not be written.
+        parent = os.path.dirname(os.path.abspath(report_path))
+        if not os.path.isdir(parent):
+            raise click.BadParameter(
+                f"directory {parent!r} does not exist", param_hint="--report"
+            )
+    if report_preview and report_path is None:
+        raise click.UsageError("--report-preview needs --report PATH.")
+    report_js = None
+    if report_interactive is not None:
+        if report_path is None:
+            raise click.UsageError("--report-interactive needs --report PATH.")
+        from .report import _viewer_js
+
+        # Resolved (and, offline, downloaded) before the run, so a missing
+        # library stops here rather than after a long run.
+        try:
+            report_js = _viewer_js(report_interactive)
+        except (RuntimeError, FileNotFoundError) as e:
+            raise click.BadParameter(str(e), param_hint="--report-interactive")
+    explain_specs = _parse_explain(explain_edges, algorithm)
     if algorithm == "reap":
         # REAP is GRACE's regression-based refinement (run_reap = refine="shrink").
         if refine == "gates":
@@ -1233,6 +1587,15 @@ def discover(
             f"(got --algorithm {algorithm}).",
             param_hint="--impute",
         )
+    if algorithm == "cedar" and lag_pvalue_method == "t_test":
+        from .cedar.lag_selection import T_TEST_LAG_METHODS
+
+        if lag_method not in T_TEST_LAG_METHODS:
+            raise click.BadParameter(
+                f"--lag-method {lag_method} has no t-test null distribution; "
+                "use --lag-pvalue-method circular_shift.",
+                param_hint="--lag-pvalue-method",
+            )
     if alpha is None:
         # Each engine's own default: CDNOTS+ runs at 0.01, like run_cdnots_plus.
         alpha = 0.01 if algorithm == "cdnots+" else 0.05
@@ -1251,6 +1614,50 @@ def discover(
         ci_alpha = _min_threshold(
             _tdm, _fn, algorithm, _key, alpha if _given else None, {}
         )
+    # Checked before the run: temporal_bootstrap and the ground-truth scoring
+    # used to raise these only after discovery had finished.
+    if do_validate and n_bootstrap < 1:
+        raise click.BadParameter(
+            f"must be a positive integer, got {n_bootstrap}.",
+            param_hint="--n-bootstrap",
+        )
+    if do_validate and not (np.isfinite(window_frac) and 0.0 < window_frac < 1.0):
+        raise click.BadParameter(
+            f"must be a finite number in the open interval (0, 1), got {window_frac}.",
+            param_hint="--window-frac",
+        )
+    if ground_truth is not None:
+        try:
+            try:
+                # Memory-mapped, so only the header of a real .npy is read here;
+                # the scoring after the run loads it again.
+                _gt_check = np.load(ground_truth, mmap_mode="r")
+            except ValueError:
+                # e.g. an empty array, which cannot be memory-mapped
+                _gt_check = np.load(ground_truth)
+        except Exception as exc:
+            raise click.BadParameter(
+                f"could not read {ground_truth!r} as a NumPy .npy array "
+                f"({type(exc).__name__}: {exc})",
+                param_hint="--ground-truth",
+            ) from None
+        if not isinstance(_gt_check, np.ndarray):
+            # np.load returns an NpzFile for a .npz archive; close its handle.
+            if hasattr(_gt_check, "close"):
+                _gt_check.close()
+            raise click.BadParameter(
+                f"{ground_truth!r} is a .npz archive (or not a single array); "
+                "save the graph alone with np.save(path, graph) and pass that "
+                ".npy file.",
+                param_hint="--ground-truth",
+            )
+        _gt_shape = _gt_check.shape
+        del _gt_check
+        if len(_gt_shape) != 3:
+            raise click.BadParameter(
+                "must be a (N, N, max_lag + 1) graph array, got shape " f"{_gt_shape}.",
+                param_hint="--ground-truth",
+            )
     if do_validate and algorithm in ("grace", "grace-ss", "reap"):
         raise click.BadParameter(
             "--validate is not supported for GRACE or REAP (re-running the "
@@ -1422,6 +1829,64 @@ def discover(
                 param_hint="--max-lag",
             )
         include_c = False
+    # Algorithm-specific flags the chosen algorithm never reads: warn, as
+    # generate does, instead of dropping them silently (the run is unchanged).
+    # REAP's untrained GRACE flags are reported above.
+    _cedar = ("cedar",)
+    _trained = ("grace", "reap", "grace-ss")
+    flag_owners = (
+        ("--lag-method", "lag_method", _cedar),
+        ("--lag-pvalue-method", "lag_pvalue_method", _cedar),
+        ("--lag-alpha", "lag_alpha", _cedar),
+        ("--alpha-cond1", "alpha_cond1", _cedar),
+        ("--alpha-cond2", "alpha_cond2", _cedar),
+        ("--include-lag0", "include_lag0", _cedar),
+        ("--normalize", "normalize", _cedar),
+        ("--filter-children/--no-filter-children", "filter_children", _cedar),
+        ("--multi-lag/--no-multi-lag", "multi_lag", _cedar),
+        ("--multi-lag-keep", "multi_lag_keep", _cedar),
+        ("--target-var", "target_var", _cedar),
+        ("--no-prune", "no_prune", _cedar),
+        ("--include-autoreg/--no-autoreg", "include_autoreg", _cedar),
+        ("--assume-ar1", "assume_ar1", _cedar),
+        ("--stable", "stable", ("cdnots",)),
+        ("--max-degree", "max_degree", ("cdnots", "cdnots+")),
+        ("--gate-threshold", "gate_threshold", ("grace", "reap")),
+        ("--max-epochs", "max_epochs", _trained),
+        ("--batch-size", "batch_size", _trained),
+        ("--patience", "patience", _trained),
+        ("--stability-threshold", "stability_threshold", ("grace-ss",)),
+    )
+    unused = [
+        flag
+        for flag, param, owners in flag_owners
+        if algorithm not in owners
+        and ctx.get_parameter_source(param) != click.core.ParameterSource.DEFAULT
+    ]
+    if not do_validate:
+        unused += [
+            flag
+            for flag, param in (
+                ("--n-bootstrap", "n_bootstrap"),
+                ("--window-frac", "window_frac"),
+            )
+            if ctx.get_parameter_source(param) != click.core.ParameterSource.DEFAULT
+        ]
+    if unused:
+        owner_of = {flag: owners for flag, _, owners in flag_owners}
+        detail = "; ".join(
+            (
+                f"{flag} is for --algorithm {' / '.join(owner_of[flag])}"
+                if flag in owner_of
+                else f"{flag} is for --validate"
+            )
+            for flag in unused
+        )
+        _log(
+            ctx,
+            f"Warning: {', '.join(unused)} {'has' if len(unused) == 1 else 'have'} "
+            f"no effect with --algorithm {algorithm} ({detail}); ignoring.",
+        )
     is_tigramite = algorithm in _TIGRAMITE_ALGORITHMS
     if (
         ci_test in _TIGRAMITE_ONLY_CI_TESTS or ci_test.startswith("tigramite:")
@@ -1462,6 +1927,19 @@ def discover(
         if ctx.get_parameter_source("alpha") != click.core.ParameterSource.DEFAULT:
             tigramite_kw["alpha"] = alpha
         include_c = False
+    if (
+        lag_list is not None
+        and algorithm not in ("cdnots", "cdnots+")
+        and not is_baseline
+        and not is_tigramite
+    ):
+        # Baselines and tigramite refuse it above with their own message.
+        raise click.BadParameter(
+            f"--lag-list applies only to --algorithm cdnots or cdnots+ (got "
+            f"--algorithm {algorithm}, which searches lags 0..--max-lag). Use "
+            "--max-lag, or one of those algorithms.",
+            param_hint="--lag-list",
+        )
     if is_grace and refine == "shrink" and impute == "pairwise_complete":
         raise click.BadParameter(
             "REAP needs complete data; use --impute var_em.",
@@ -1480,6 +1958,10 @@ def discover(
             strict_lag_window(lag_list_parsed, "--lag-list")
         except (TypeError, ValueError) as err:
             raise click.BadParameter(str(err), param_hint="--lag-list") from None
+    # With --lag-list the graph's lag axis holds window slots: slot k is lag
+    # graph_lags[k]. Everything reported or scored below uses the real lag.
+    graph_lags = [0] + lag_list_parsed if lag_list_parsed is not None else None
+    reported_max_lag = max(lag_list_parsed) if lag_list_parsed else max_lag
 
     if kn is not None:
         if is_baseline:
@@ -1491,6 +1973,28 @@ def discover(
     # Checked before the output directory exists, so a bad file leaves nothing.
     df = _read_numeric_data(data, index_col)
     _apply_var_names(df, var_name_list)
+    # The data as loaded: --report describes it, not a var_em-imputed copy.
+    df_input = df
+    _check_explain_names(explain_specs, list(df.columns), include_c, c_preset)
+    if target_var is not None and algorithm == "cedar" and target_var not in df.columns:
+        raise click.BadParameter(
+            f"{target_var!r} is not a column of the data; columns: {list(df.columns)}.",
+            param_hint="--target-var",
+        )
+    # temporal_bootstrap's own minimum window, checked on the same row count
+    # (the imputation before the bootstrap keeps every row).
+    if do_validate and int(len(df) * window_frac) < 10:
+        raise click.BadParameter(
+            f"int({len(df)} * {window_frac}) = {int(len(df) * window_frac)} rows per "
+            "window is below the minimum of 10; increase it or use more data.",
+            param_hint="--window-frac",
+        )
+    if target_var is not None and algorithm != "cedar":
+        _log(
+            ctx,
+            f"Warning: --target-var applies only to --algorithm cedar; it is "
+            f"ignored with --algorithm {algorithm}.",
+        )
     _check_knowledge_names(
         kn,
         df.columns,
@@ -1505,7 +2009,8 @@ def discover(
     _log(
         ctx,
         f"Algorithm: {algorithm}, CI test: {None if is_baseline else ci_test}, "
-        f"max_lag: {max_lag}",
+        f"max_lag: {reported_max_lag}"
+        + (f" (lags {lag_list_parsed})" if lag_list_parsed is not None else ""),
     )
 
     from .tigramite_result import TIGRAMITE_PARCORR, is_tigramite_ci_test
@@ -1584,6 +2089,15 @@ def discover(
             raise click.BadParameter(
                 "--impute-kwargs must be a JSON object", param_hint="--impute-kwargs"
             )
+    if impute in ("var_em", "mi", "causal_iterative"):
+        # Every imputer refuses a column with no observed value; say so here
+        # instead of letting each engine's ValueError surface as a traceback.
+        _all_nan = df.columns[df.isna().all().to_numpy()]
+        if len(_all_nan):
+            raise click.ClickException(
+                f"--impute {impute}: no observed values in column(s) "
+                f"{list(_all_nan)}; drop or fill them before imputing."
+            )
     if impute == "mi" and "seed" not in _impute_kwargs and ctx.obj["seed"] is not None:
         # The global --seed seeds the imputation too, unless overridden.
         _impute_kwargs = {**_impute_kwargs, "seed": ctx.obj["seed"]}
@@ -1603,7 +2117,7 @@ def discover(
         "data_shape": list(df.shape),
         "index_col": index_col,
         "var_names": var_name_list,
-        "max_lag": max_lag,
+        "max_lag": reported_max_lag,
         "alpha": None if is_baseline else alpha,
         "seed": ctx.obj["seed"],
         "device": str(device),
@@ -1669,6 +2183,8 @@ def discover(
     # C-node names of the branch's result graph; None when it has no C columns
     # (GRACE and the others export the observed variables only).
     c_node_names = None
+    # What --report needs beyond the saved files: lossless marks, REAP's cut.
+    report_ctx = {}
     if algorithm in ("cdnots", "cdnots+"):
         label = "CDNOTS+" if algorithm == "cdnots+" else "CDNOTS"
         _log(ctx, f"Running {label}...")
@@ -1687,7 +2203,7 @@ def discover(
             c_preset=c_preset,
             alpha=alpha,
             max_degree=max_degree,
-            return_pvals=want_pvalues,
+            return_pvals=want_pvalues or bool(explain_specs),
             verbose=ctx.obj["verbose"] > 0,
             show_progress=not ctx.obj["quiet"],
             impute=impute,
@@ -1699,19 +2215,27 @@ def discover(
 
         np.save(os.path.join(outdir, "estimated_graph.npy"), res.cg_tig)
         summary["output_files"]["graph"] = "estimated_graph.npy"
+        if report_path is not None:
+            # cg_tig leaves out unoriented lag-0 pairs (CDNOTS+ drops them).
+            try:
+                report_ctx["marks"] = res.to_marks()
+            except Exception as e:  # the report falls back to the saved graph
+                _log(ctx, f"Warning: report uses the binary graph ({e})")
         if res.cg_tig.shape[0] > len(var_name_list):
             c_node_names = list(res.c_node_names or [])
         summary["include_C"] = include_c
         summary["lag_list"] = lag_list_parsed
+        summary["c_node_names"] = _c_labels(res)
         if algorithm == "cdnots":
             summary["stable"] = stable
         summary["impute"] = impute
         summary["impute_kwargs"] = _impute_kwargs
         summary["impute_info"] = getattr(res, "impute_info", None)
 
-        if res.pvalue_matrix is not None:
+        if res.pvalue_matrix is not None and want_pvalues:
             np.save(os.path.join(outdir, "pvalues.npy"), res.pvalue_matrix)
             summary["output_files"]["pvalues"] = "pvalues.npy"
+        _explain(ctx, res, explain_specs, outdir, summary)
 
         if save_plot:
             try:
@@ -1787,6 +2311,11 @@ def discover(
         if want_pvalues and cedar_result.pvalue_matrix is not None:
             np.save(os.path.join(outdir, "pvalues.npy"), cedar_result.pvalue_matrix)
             summary["output_files"]["pvalues"] = "pvalues.npy"
+        # pvalue_matrix holds a placeholder 1.0 where CEDAR kept no edge and
+        # outside searched_mask: the report reads those cells as untested.
+        report_ctx["pvalue_mask"] = getattr(cedar_result, "searched_mask", None)
+        report_ctx["cedar_pvalues"] = True
+        _explain(ctx, cedar_result, explain_specs, outdir, summary)
 
         summary["lag_method"] = lag_method
         summary["lag_pvalue_method"] = lag_pvalue_method
@@ -1805,6 +2334,7 @@ def discover(
         summary["include_C"] = include_c
         summary["c_preset"] = c_preset
         summary["include_autoreg"] = include_autoreg
+        summary["c_node_names"] = _c_labels(cedar_result)
         summary["assume_ar1"] = assume_ar1
         if cedar_result.ar_violations:
             summary["ar_violations"] = cedar_result.ar_violations
@@ -1880,6 +2410,9 @@ def discover(
 
         np.save(os.path.join(outdir, "estimated_graph.npy"), grace_res.cg_tig)
         summary["output_files"]["graph"] = "estimated_graph.npy"
+        report_ctx["shrink_alpha"] = getattr(grace_res, "shrink_alpha", None)
+        report_ctx["searched_mask"] = getattr(grace_res, "searched_mask", None)
+        report_ctx["shrink_candidates"] = getattr(grace_res, "skeleton", None)
         if grace_res.gate_values is not None:
             np.save(os.path.join(outdir, "gate_values.npy"), grace_res.gate_values)
             summary["output_files"]["gate_values"] = "gate_values.npy"
@@ -1908,6 +2441,7 @@ def discover(
         if getattr(grace_res, "grow_history", None):
             summary["grow_history"] = grace_res.grow_history
         summary["include_C"] = include_c
+        summary["c_node_names"] = _c_labels(grace_res)
         if refine == "gates":
             summary["max_epochs"] = max_epochs
             summary["ar_path"] = getattr(grace_res, "ar_path", None)
@@ -1956,6 +2490,7 @@ def discover(
             **grace_ci_kw,
         )
 
+        report_ctx["result"] = grace_ss_res
         np.save(os.path.join(outdir, "estimated_graph.npy"), grace_ss_res.cg_tig)
         np.save(
             os.path.join(outdir, "stability_scores.npy"), grace_ss_res.stability_scores
@@ -1964,6 +2499,7 @@ def discover(
         summary["output_files"]["stability_scores"] = "stability_scores.npy"
         summary["stability_threshold"] = stability_threshold
         summary["include_C"] = include_c
+        summary["c_node_names"] = _c_labels(grace_ss_res)
         summary["max_epochs"] = max_epochs
 
         if save_plot:
@@ -2128,6 +2664,9 @@ def discover(
             np.save(os.path.join(outdir, "pvalues.npy"), tig_res.p_matrix)
             summary["output_files"]["pvalues"] = "pvalues.npy"
         summary["include_C"] = False
+        # p_matrix holds 1.0 in cells the run never considered: the report
+        # leaves them out of the histogram.
+        report_ctx["pvalue_mask"] = getattr(tig_res, "searched_mask", None)
 
         if save_plot:
             try:
@@ -2158,11 +2697,14 @@ def discover(
 
         _log(ctx, f"Running {algorithm} (registered plugin)...")
         plugin_res = run_algorithm(algorithm, df=df, ci_test=ci, max_lag=max_lag)
-        plugin_graph = np.asarray(plugin_res.cg_tig)
+        from .result import _numeric_graph
+
+        # An object array of numbers is saved as numbers, so it loads without pickle.
+        plugin_graph = _numeric_graph(plugin_res.cg_tig)
         np.save(os.path.join(outdir, "estimated_graph.npy"), plugin_graph)
         summary["output_files"]["graph"] = "estimated_graph.npy"
 
-        n_edges = int(plugin_graph.astype(bool).sum())
+        n_edges = int(_adjacency(plugin_graph).sum())
         elapsed = _time.time() - t0
         summary["elapsed_seconds"] = round(elapsed, 1)
         summary["n_edges"] = n_edges
@@ -2178,17 +2720,29 @@ def discover(
     if os.path.exists(_graph_path):
         from .inspection import diagnostics_from_graph, edges_from_graph
 
-        _g = np.load(_graph_path)
+        _g = _adjacency(np.load(_graph_path))
         _pv_path = os.path.join(outdir, "pvalues.npy")
         _pv = np.load(_pv_path) if os.path.exists(_pv_path) else None
         # Edges touching a C node are labelled and flagged; the diagnostics
-        # cover the edges between data variables.
-        summary["edges"] = edges_from_graph(
-            _g, var_name_list, _pv, c_names=c_node_names
-        )
+        # cover the edges between data variables. A plugin result may have
+        # C rows without naming them: label them the same way everywhere.
+        _c_names = c_node_names
+        if _c_names is None and _g.shape[0] > len(var_name_list):
+            _c_names = []
+        summary["edges"] = edges_from_graph(_g, var_name_list, _pv, c_names=_c_names)
+        if graph_lags is not None:
+            for e in summary["edges"]:
+                e["lag"] = graph_lags[e["lag"]]
         summary["diagnostics"] = diagnostics_from_graph(
-            _g, var_name_list, c_names=c_node_names
+            _g, var_name_list, c_names=_c_names
         )
+        if _c_names is not None and _g.shape[0] > len(var_name_list):
+            # The names `edges` uses: `c_node_names` stays the result's own.
+            from .inspection import c_node_labels
+
+            summary["c_node_labels"] = c_node_labels(
+                var_name_list, _g.shape[0] - len(var_name_list), _c_names
+            )
         if is_tigramite:
             # cg_tig renders LPCMCI's o-> (a possible cause) as directed, keeps
             # lagged o-o / x-x, and leaves out lag-0 o-o / x-x, <-> and conflict
@@ -2198,9 +2752,10 @@ def discover(
             _idx = {str(v): k for k, v in enumerate(var_name_list)}
             for e in summary["edges"]:
                 e["mark"] = str(_marks[_idx[e["source"]], _idx[e["target"]], e["lag"]])
-            from .tigramite_result import unresolved_marks
+            from .result import unresolved_marks
 
-            # Keys renamed to match the edge records.
+            # The shared rule; keys renamed to match
+            # the edge records.
             summary["unresolved_links"] = [
                 {"source": u["a"], "target": u["b"], "lag": u["lag"], "mark": u["mark"]}
                 for u in unresolved_marks(
@@ -2431,6 +2986,28 @@ def discover(
             )
         summary["ci_execution"] = rec
 
+    if report_path is not None:
+        # The run's result object draws the report's figure (and viewer) as
+        # result.report does.
+        report_ctx.setdefault("result", _audited)
+        report_ctx["js"] = report_js
+        report_ctx["preview"] = report_preview
+        # Any failure here must not cost the run its summary.json.
+        try:
+            _write_discover_report(
+                ctx,
+                report_path,
+                outdir,
+                summary,
+                df_input,  # as loaded, before any var_em imputation
+                var_name_list,
+                graph_lags,
+                c_preset,
+                report_ctx,
+            )
+        except Exception as e:
+            _log(ctx, f"Warning: could not write the HTML report: {e}")
+
     _save_json(summary, os.path.join(outdir, "summary.json"))
     _log(ctx, f"Results saved to {outdir}")
 
@@ -2441,6 +3018,9 @@ def discover(
         gt = np.load(ground_truth)
         graph_path = os.path.join(outdir, "estimated_graph.npy")
         pred = np.load(graph_path)
+        if graph_lags is not None:
+            # Spread the window slots onto the real lag axis 0..max(lag_list).
+            pred = _slots_to_lags(pred, graph_lags)
         gt, pred = _align_graphs(gt, pred, ctx)
         metrics = evaluate_graph(pred, gt)
         _save_json(
@@ -2461,6 +3041,148 @@ def discover(
         import json as _json
 
         click.echo(_json.dumps(summary, indent=2, default=str), file=json_stdout)
+
+
+def _adjacency(graph):
+    """A saved graph as edges (see :func:`causalts.result.edge_cells`)."""
+    from .result import edge_cells
+
+    return edge_cells(graph)
+
+
+def _write_discover_report(
+    ctx,
+    report_path,
+    outdir,
+    summary,
+    df,
+    var_name_list,
+    graph_lags,
+    c_preset,
+    report_ctx=None,
+):
+    """Write the ``discover --report`` HTML file from the run's saved outputs.
+
+    Reads ``estimated_graph.npy`` (or tigramite's ``edge_marks.npy``) and
+    ``pvalues.npy`` (REAP: ``edge_pvalue.npy``) back from ``outdir``, so it
+    works whichever algorithm ran; ``report_ctx`` holds what the files lack
+    (``marks``: the CDNOTS family's lossless marks, ``shrink_alpha``: REAP's
+    cut, ``searched_mask``: the cells GRACE/REAP considered,
+    ``shrink_candidates``: the skeleton REAP's shrink refined, ``pvalue_mask``:
+    the cells tigramite or CEDAR considered, the rest of ``pvalues.npy`` read
+    as untested; ``cedar_pvalues``: CEDAR's placeholder 1.0 cells without an
+    edge also read as untested; ``result``: the run's result object, which
+    draws the figure and the viewer as :meth:`CausalResult.report` does when
+    its marks are the saved graph; ``js``: the viewer's resolved Cytoscape.js
+    source, ``None`` for no viewer). A failure is logged as a warning: the
+    discovery outputs are saved.
+    """
+    from .report import (
+        _as_marks,
+        _cedar_pvalues,
+        _mask_unsearched,
+        _reap_pvalues,
+        write_report,
+    )
+
+    report_ctx = report_ctx or {}
+
+    graph_file = os.path.join(outdir, "estimated_graph.npy")
+    marks_file = os.path.join(outdir, "edge_marks.npy")
+    if not os.path.exists(graph_file):
+        _log(ctx, "Warning: no estimated_graph.npy was written; no report.")
+        return
+    saved = np.load(marks_file if os.path.exists(marks_file) else graph_file)
+    graph = report_ctx.get("marks")
+    if graph is None or np.shape(graph) != saved.shape:
+        graph = saved
+        graph = _adjacency(graph)
+    pv_file = os.path.join(outdir, "pvalues.npy")
+    reap_file = os.path.join(outdir, "edge_pvalue.npy")
+    line = summary.get("alpha")
+    pv = None
+    if os.path.exists(pv_file):
+        pv = np.load(pv_file)
+        if report_ctx.get("cedar_pvalues"):
+            pv = _cedar_pvalues(pv, saved, report_ctx.get("pvalue_mask"))
+        else:
+            pv = _mask_unsearched(pv, report_ctx.get("pvalue_mask"))
+    elif os.path.exists(reap_file):
+        pv = _reap_pvalues(
+            np.load(reap_file),
+            report_ctx.get("searched_mask"),
+            report_ctx.get("shrink_candidates"),
+        )
+        line = report_ctx.get("shrink_alpha")
+    names = [str(v) for v in var_name_list] + list(summary.get("c_node_labels") or [])
+    include = summary.get("include_C")
+    settings = {
+        "algorithm": summary.get("algorithm"),
+        "ci_test": summary.get("ci_test"),
+        "alpha": summary.get("alpha"),
+        "max_lag": summary.get("max_lag"),
+        "c_preset": summary.get("c_preset", c_preset if include else None),
+        "include_C": include,
+        "runtime_seconds": summary.get("elapsed_seconds"),
+    }
+    if summary.get("lag_list") is not None:
+        settings["lag_list"] = summary["lag_list"]
+    if include is False:
+        settings["c_preset"] = "none (no C node)"
+    settings["data_file"] = os.path.basename(summary.get("data_file") or "")
+    settings["data_shape"] = summary.get("data_shape")
+    settings["seed"] = summary.get("seed")
+    if summary.get("impute") is not None:
+        settings["impute"] = summary["impute"]
+    if summary.get("alpha_cond1") is not None:
+        # CEDAR: alpha is unused; its pvalue_matrix holds the Cond1 p-values.
+        settings["alpha"] = "not used (CEDAR: alpha_cond1, alpha_cond2)"
+        settings["alpha_cond1"] = summary["alpha_cond1"]
+        settings["alpha_cond2"] = summary.get("alpha_cond2")
+        line = summary["alpha_cond1"]
+    if report_ctx.get("shrink_alpha") is not None:
+        settings["shrink_alpha"] = report_ctx["shrink_alpha"]
+    title = f"Causal discovery report: {settings['data_file']}"
+    js = report_ctx.get("js")
+    figure = viewer = None
+    result = report_ctx.get("result")
+    try:
+        same = result is not None and np.array_equal(
+            _as_marks(result.to_marks()), _as_marks(graph)
+        )
+    except Exception:
+        same = False
+    if same and len(names) == np.shape(graph)[0]:
+        # The figure (C-node fill, CEDAR's strengths, ...) and viewer that
+        # result.report draws; otherwise write_report draws the saved graph.
+        figure = result._report_figure(names)
+        if js is not None:
+            try:
+                viewer = result.plot_interactive(var_names=names, title=title)
+            except Exception:
+                viewer = None
+    try:
+        write_report(
+            report_path,
+            graph,
+            names,
+            pvalue_matrix=pv,
+            settings=settings,
+            df=df,
+            title=title,
+            lag_array=graph_lags,
+            figure=figure,
+            alpha=line,
+            c_nodes=list(range(len(var_name_list), len(names))),
+            interactive=js if js is not None else False,
+            viewer=viewer,
+            preview=bool(report_ctx.get("preview", False)),
+        )
+    except Exception as e:
+        _log(ctx, f"Warning: could not write the HTML report: {e}")
+        return
+    summary["output_files"]["report"] = os.path.abspath(report_path)
+    _log(ctx, f"Report written to {report_path}")
 
 
 # ---------------------------------------------------------------------------
@@ -2509,7 +3231,6 @@ def generate(
     ctx, dataset, n_vars, n_links, max_lag, samples, density, dep_funcs, bounded_start
 ):
     """Generate synthetic time series data with known causal structure."""
-    outdir = _make_output_dir(ctx.obj["output_dir"], "generate")
     seed = 42 if ctx.obj["seed"] is None else ctx.obj["seed"]
 
     if bounded_start and dataset != "henon":
@@ -2561,7 +3282,20 @@ def generate(
                 )
                 continue
             if opt == "dep_funcs":
-                forwarded[keyword] = tuple(option_values[opt].split(","))
+                from .synthetic_data.synthetic_datasets import (
+                    DEFAULT_FUNC_MAP,
+                    _check_dependency_funcs,
+                )
+
+                names = dep_funcs.split(",") if dep_funcs else []
+                try:
+                    forwarded[keyword] = _check_dependency_funcs(
+                        names, DEFAULT_FUNC_MAP
+                    )
+                except ValueError as err:
+                    raise click.BadParameter(
+                        str(err), param_hint="--dep-funcs"
+                    ) from None
             else:
                 forwarded[keyword] = option_values[opt]
             forwarded_opts.append(f"--{opt.replace('_', '-')}")
@@ -2607,6 +3341,7 @@ def generate(
             ctx,
             f"Generating random SCP: {n_vars} vars, max_lag={max_lag}, density={density}",
         )
+        from .synthetic_data.structural_causal_processes import check_link_budget
         from .synthetic_data.synthetic_datasets import (
             DEFAULT_FUNC_MAP,
             SCPGraphGenerator,
@@ -2624,6 +3359,13 @@ def generate(
             density=density,
             dependency_funcs=funcs,
         )
+        if n_links is not None:
+            # The generator's own limit, checked before sampling so it reaches
+            # the user as a usage error rather than a traceback.
+            try:
+                check_link_budget(n_vars, n_links, max_lag, "--n-vars", "--n-links")
+            except ValueError as err:
+                raise click.BadParameter(str(err), param_hint="--n-links") from None
         result = gen.sample(seed=seed, T=samples, n_links=n_links)
         df = result["df"]
         gt = result["ground_truth"]
@@ -2646,6 +3388,9 @@ def generate(
             "Warning: the generated data contains non-finite values"
             + (" (use --bounded-start for henon)." if dataset == "henon" else "."),
         )
+    # Created only now, so a rejected option or a failed generation leaves no
+    # empty output directory behind.
+    outdir = _make_output_dir(ctx.obj["output_dir"], "generate")
     df.to_csv(os.path.join(outdir, "data.csv"), index=False)
     np.save(os.path.join(outdir, "ground_truth.npy"), gt)
     _save_json(meta, os.path.join(outdir, "meta.json"))
@@ -2701,6 +3446,24 @@ def evaluate(
 
     gt = np.load(graph_true)
     pred = np.load(graph_discovered)
+    for label, path, arr in (
+        ("GRAPH_TRUE", graph_true, gt),
+        ("GRAPH_DISCOVERED", graph_discovered, pred),
+    ):
+        if arr.ndim < 3:
+            # Scoring indexes a lag axis, so these always failed with an
+            # IndexError traceback; say what shape is expected instead.
+            raise click.UsageError(
+                f"{label} ({path}) has shape {arr.shape}; evaluate needs a 3-D "
+                "graph array of shape (n_vars, n_vars, max_lag + 1), as saved "
+                "by `causal-ts discover` or `causal-ts generate`."
+            )
+    slot_lags = _summary_slot_lags(graph_discovered, pred)
+    if slot_lags is not None:
+        # A discover --lag-list graph: score its slots at their real lags, as
+        # discover --ground-truth does.
+        pred = _slots_to_lags(pred, slot_lags)
+        _log(ctx, f"Lag axis read as lags {slot_lags} (summary.json lag_list)")
 
     if gt.shape != pred.shape:
         shapes = f"gt={gt.shape}, pred={pred.shape}"
@@ -2708,11 +3471,25 @@ def evaluate(
         _log(ctx, f"Shape mismatch ({shapes}), aligned to {gt.shape}")
 
     _check_var_names(var_name_list, gt.shape[0])
-    outdir = _make_output_dir(ctx.obj["output_dir"], "evaluate")
 
     _log(ctx, f"Ground truth shape: {gt.shape}, Discovered shape: {pred.shape}")
 
-    metrics = evaluate_graph(pred, gt, exclude_self_loops=exclude_self_loops)
+    try:
+        metrics = evaluate_graph(pred, gt, exclude_self_loops=exclude_self_loops)
+    except (TypeError, ValueError) as err:
+        # Non-binary or string graphs: report evaluate_graph's message without
+        # a traceback, and before an output directory is created.
+        msg = str(err).replace("G_est", "GRAPH_DISCOVERED")
+        msg = msg.replace("G_true", "GRAPH_TRUE")
+        if isinstance(err, TypeError) and "to_marks" in msg:
+            # The likely file is the edge_marks.npy that discover writes; a
+            # shell user cannot call result.to_binary(...).
+            msg += (
+                " From the CLI, pass the estimated_graph.npy that `causal-ts "
+                "discover` writes next to edge_marks.npy."
+            )
+        raise click.UsageError(msg) from None
+    outdir = _make_output_dir(ctx.obj["output_dir"], "evaluate")
 
     display_keys = [
         "Precision",
@@ -2846,11 +3623,15 @@ def plot(
     var_name_list = _parse_comma_list(var_names)
     figsize_parsed = _parse_figsize(figsize)
 
-    g = np.load(graph, allow_pickle=True)
+    g = _load_graph(graph)
     vm = np.load(val_matrix) if val_matrix else None
 
     var_name_list = _plot_var_names(graph, g.shape[0], var_name_list)
-    outdir = _make_output_dir(ctx.obj["output_dir"], "plot")
+    if vm is not None and np.shape(vm) != g.shape:
+        raise click.BadParameter(
+            f"shape {np.shape(vm)} does not match the graph's {g.shape}.",
+            param_hint="--val-matrix",
+        )
 
     _log(ctx, f"Graph shape: {g.shape}")
 
@@ -2876,7 +3657,19 @@ def plot(
         kwargs["node_pos"] = _load_positions(positions, var_name_list, g.shape[0])
     if self_loops:
         kwargs["show_self_loops"] = True
+    slot_lags = _summary_slot_lags(graph, g)
+    if slot_lags is not None:
+        # A --lag-list graph: its lag axis holds slots ([0] + lag_list).
+        if plot_type == "network":
+            kwargs["lag_array"] = np.array(slot_lags)  # labels the edges' lags
+        else:
+            # The time-series plot draws links by slot offset: spread the slots
+            # onto the real lag axis so each link spans its true lag.
+            if vm is not None:
+                kwargs["val_matrix"] = _slots_to_lags(vm, slot_lags)
+            g = _slots_to_lags(g, slot_lags)
 
+    outdir = _make_output_dir(ctx.obj["output_dir"], "plot")
     if plot_type == "network":
         result = plot_graph(g, **kwargs)
     else:
@@ -2963,30 +3756,9 @@ def deconfound(
 
     from .inspection import edges_from_graph
 
-    graph = np.load(graph_path, allow_pickle=True)
+    graph = _load_graph(graph_path)
     df = _read_numeric_data(data_path, index_col)
-    # C-node rows only ever make the graph larger than the data, never smaller.
-    if graph.shape[0] < df.shape[1]:
-        raise click.UsageError(
-            f"graph has {graph.shape[0]} variables but the data has {df.shape[1]} "
-            f"columns {[str(c) for c in df.columns]}; pass the --index-col you "
-            "discovered with"
-        )
-    # A larger graph may be C-node rows or a column discovery read as a
-    # variable; the summary discover writes next to the graph tells them apart.
-    found = _discover_summary(graph_path)
-    if found is not None and len(found["var_names"]) != df.shape[1]:
-        if "index_col" not in found:
-            hint = "pass the --index-col you discovered with"
-        elif found["index_col"] is None:
-            hint = "discover used no --index-col; drop it"
-        else:
-            hint = f"discover used --index-col {shlex.quote(str(found['index_col']))}"
-        raise click.UsageError(
-            f"the graph was discovered on {len(found['var_names'])} variables but "
-            f"the data has {df.shape[1]} columns {[str(c) for c in df.columns]}; "
-            f"{hint}"
-        )
+    _check_graph_matches_data(graph, df, graph_path)
     # After the --index-col checks, which explain a column-count mismatch better.
     var_name_list = _parse_comma_list(var_names)
     _apply_var_names(df, var_name_list)
@@ -3069,14 +3841,11 @@ def deconfound(
         click.echo(_json.dumps(summary, indent=2, default=str), file=json_stdout)
 
 
-# ---------------------------------------------------------------------------
-# dowhy — effect estimation, SCM fitting, root cause analysis
-# ---------------------------------------------------------------------------
 @main.group("dowhy")
 def dowhy_group():
     """DoWhy-powered effect estimation, SCM fitting, and root cause analysis.
 
-    Requires DoWhy >=0.11 (install with: pip install dowhy).
+    Requires DoWhy >=0.13 (install with: pip install dowhy).
     """
     pass
 
@@ -3132,6 +3901,7 @@ def dowhy_effect(
 
     GRAPH is a .npy file produced by the discover command.
     """
+    _refuse_slot_graph(_load_graph(graph_path), graph_path)
     try:
         from .effects.effect import estimate_effect, print_effect_summary
     except ImportError as e:
@@ -3184,6 +3954,7 @@ def dowhy_fit_scm(ctx, graph_path, data_path, index_col, mechanism_type, outdir)
     GRAPH is a .npy file produced by the discover command.
     Saves fitted SCM info and prints mechanism summaries.
     """
+    _refuse_slot_graph(_load_graph(graph_path), graph_path)
     import pickle
 
     try:
@@ -3262,6 +4033,7 @@ def dowhy_root_cause(
 
     GRAPH is a .npy file produced by the discover command.
     """
+    _refuse_slot_graph(_load_graph(graph_path), graph_path)
     try:
         from .effects.root_cause import attribute_anomaly
         from .effects.scm import fit_scm
@@ -3327,6 +4099,7 @@ def dowhy_validate(ctx, graph_path, data_path, index_col, test_type, mechanism_t
 
     GRAPH is a .npy file produced by the discover command.
     """
+    _refuse_slot_graph(_load_graph(graph_path), graph_path)
     try:
         from .effects.validate import (
             evaluate_model,
@@ -3406,6 +4179,7 @@ def dowhy_strength(ctx, graph_path, data_path, index_col, target, mechanism_type
 
     GRAPH is a .npy file produced by the discover command.
     """
+    _refuse_slot_graph(_load_graph(graph_path), graph_path)
     try:
         from .effects.influence import arrow_strength, parent_relevance
     except ImportError as e:
@@ -3466,6 +4240,7 @@ def dowhy_drift(
 
     GRAPH is a .npy file produced by the discover command.
     """
+    _refuse_slot_graph(_load_graph(graph_path), graph_path)
     try:
         from .effects.influence import distribution_change
     except ImportError as e:

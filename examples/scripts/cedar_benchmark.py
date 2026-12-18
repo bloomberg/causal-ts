@@ -207,15 +207,19 @@ plt.show()
 # These are findings from this benchmark (sparse SCP, ParCorr, T=300, max_lag=2,
 # 4 seeds), not a general recommendation.
 #
-# - **Runtime.** Both take well under a second per run in the sweep, and CDNOTS+ is
-#   the faster of the two at every d above 5 (d=40: 0.36 s vs 0.52 s). The single d=20
-#   run above shows a much larger gap (CEDAR 2.29 s vs CDNOTS+ 0.09 s) because it is
-#   the first CEDAR call in the session and includes one-off setup cost; the sweep's
-#   d=20 mean for CEDAR is 0.14 s.
-# - **Accuracy.** Mean F1 is close at most d (d=20: CEDAR 0.815 vs CDNOTS+ 0.805; d=40: CEDAR
-#   0.764 vs CDNOTS+ 0.766; d=15: CDNOTS+ slightly ahead). CEDAR is ahead at d=10
-#   (0.824 vs 0.750) and d=35 (0.805 vs 0.784). With only 4 seeds per d, differences
-#   of a few hundredths should not be over-read.
+# - **Runtime.** In the sweep, CEDAR is about 2x faster than CDNOTS+ at every d
+#   (1.8-2.5x; d=40: 0.54 s vs 1.04 s). Its pairwise design uses O(d²) CI tests, while
+#   CDNOTS+'s cost grows with the conditioning-set size. The single d=20 run above
+#   shows the opposite (CEDAR 1.75 s vs CDNOTS+ 0.25 s) because it is the first CEDAR
+#   call in the session and includes one-off setup cost; the sweep's d=20 mean for
+#   CEDAR is 0.15 s.
+# - **Accuracy.** Mean F1 is close at most d (d=5: 0.950 for both; d=20: CEDAR 0.815 vs
+#   CDNOTS+ 0.805; d=40: CEDAR 0.764 vs CDNOTS+ 0.766; d=15: CDNOTS+ slightly ahead).
+#   CEDAR is clearly ahead only at d=10 (0.824 vs 0.750). On the single d=20 dataset
+#   above, CDNOTS+ is ahead (F1 0.884 vs 0.844). CDNOTS+'s MCI conditioning (Phase 2
+#   re-tests each edge only against its parent superset) keeps its false-positive rate
+#   below vanilla CDNOTS's, but its conditioning sets still grow with d. With only 4
+#   seeds per d, differences of a few hundredths should not be over-read.
 # - **Scope.** The generator produces autoregressive data, which matches CEDAR's
 #   design assumption. On data without that structure, this comparison may not hold.
 #   For general use, the library's recommended workflow is CDNOTS with a CI test

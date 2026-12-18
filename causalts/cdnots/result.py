@@ -24,7 +24,17 @@ class CdnotsResult(CausalResult):
         Tigramite-format graph.  ``cg_tig[i, j, tau] == 1`` means
         variable i at lag tau causes variable j at lag 0.
     pvalue_matrix : np.ndarray, shape (d, d, max_lag+1)
-        Aggregated p-value per edge from the skeleton phase.
+        Largest p-value over the conditioning sets tested for each link in
+        the skeleton phase (lag-0 links between observed variables combine
+        the tests from both directions, so those cells are symmetric): at
+        most ``alpha`` for a link that passed every skeleton test
+        (``max(alpha, alpha_mci)`` for CDNOTS+, whose MCI tests are
+        included). It is not the graph thresholded at ``alpha``; see
+        :func:`~causalts.cdnots.phase3_utils.build_pvalue_matrix` for the
+        exceptions and for the smallest p-value instead. Links that the
+        CDNOTS+ lag refinement added or removed (``lag_refinements``) hold the
+        p-value of their latest refinement test. ``NaN`` where nothing was
+        tested. Evidence for ranking, not a calibrated p-value.
     pvals : list
         Raw ``(effect, cause, condition_set, p_value)`` records.
     var_names : list[str]
@@ -43,8 +53,17 @@ class CdnotsResult(CausalResult):
         Whether stable skeleton discovery was used.
     lag_verify_stats : dict | None
         Stats from the multi-lag redundancy pass, or None if not run.
+    cpdag_superseded : bool
+        Set when a later stage edited :attr:`cg_tig` without updating
+        :attr:`graph`.
+        :meth:`to_binary`, :meth:`to_marks` and :meth:`plot` then render from
+        ``cg_tig`` via the base reconstruction instead of the stale CPDAG.
+    cpdag_removed : numpy.ndarray of bool or None
+        Cells a filter (:meth:`tetrad_filter`, :meth:`pds_filter`) removed.
+        Rendering stays on the CPDAG with these cells cleared, so its ``o-o``
+        pairs that no filter touched are kept.
     lag0_orientations : list[dict] | None
-        CDNOTS+ ``lag0_orient`` decisions, one per ``o-o`` or ``x-x`` lag-0 pair
+        CDNOTS+ ``lag0_orient`` decisions, one per undirected lag-0 pair
         between non-discrete, non-C variables (pairs touching those get no
         record):
         ``cause`` / ``effect`` (lag-0 indices) and ``cause_name`` /
@@ -82,6 +101,14 @@ class CdnotsResult(CausalResult):
     knowledge_plan : ConstraintPlan | None
         The compiled ``knowledge`` constraints the run enforced (see
         :meth:`CausalKnowledge.compile`); None without ``knowledge``.
+    c_condition_active : bool | None
+        CDNOTS+ ``c_condition``: whether tests between observed variables
+        were conditioned on C everywhere (always for ``"always"``; for
+        ``"auto"``, whether the trend gate fired). None for CDNOTS and for
+        results pickled before the field.
+    c_gate_pvalue : float | None
+        For ``c_condition="auto"``, the trend gate's smallest per-variable
+        HAC p-value (it fires below ``c_gate_alpha / d``); None otherwise.
     """
 
     #: The skeleton search tests every cell of the window. A raw
@@ -134,12 +161,16 @@ class CdnotsResult(CausalResult):
                 mask[vx, vy, s] = True
         return mask if mask.any() else None
 
+    cpdag_superseded = False
+    cpdag_removed = None  # cells a filter removed from the CPDAG rendering
     lag0_orientations = None  # also for results pickled before the field
     lag_refinements = None  # likewise
     ancestral_violations = None  # likewise
     knowledge_unsupported = None  # likewise
     knowledge_plan = None  # likewise
     knowledge_dropped = None  # likewise
+    c_condition_active = None  # likewise
+    c_gate_pvalue = None  # likewise
 
     def __init__(
         self,
@@ -219,27 +250,60 @@ class CdnotsResult(CausalResult):
 
         Examples
         --------
-        >>> res = run_cdnots_plus(df, ci)          # doctest: +SKIP
-        >>> G = res.to_binary(undirected="bidirected")   # doctest: +SKIP
+        >>> import numpy as np
+        >>> import pandas as pd
+        >>> from causalts import run_cdnots_plus
+        >>> from causalts.ci_tests import ParCorr
+        >>> rng = np.random.default_rng(0)
+        >>> x = rng.standard_normal((300, 3))
+        >>> x[1:, 1] += 0.6 * x[:-1, 0]
+        >>> df = pd.DataFrame(x, columns=["X0", "X1", "X2"])
+        >>> res = run_cdnots_plus(df, ParCorr(df.values), num_lags=2, include_C=False)
+        >>> G = res.to_binary(undirected="bidirected")
+        >>> G.shape
+        (3, 3, 3)
         """
         if undirected is None and conflict is None:
             return self.cg_tig
+        if self.cpdag_superseded:
+            return CausalResult.to_binary(self, undirected, conflict)
 
         from .phase3_utils import cdnots_to_tigramite_graph
 
-        return cdnots_to_tigramite_graph(
-            self.graph,
-            num_lags=self.num_lags,
-            include_C=self.include_C,
-            num_c_cols=self.num_c_cols,
-            # getattr: results pickled before undirected_policy existed.
-            undirected=(
-                undirected
-                if undirected is not None
-                else getattr(self, "undirected_policy", "bidirected")
-            ),
-            conflict=conflict if conflict is not None else "drop",
+        return self._clear_removed(
+            cdnots_to_tigramite_graph(
+                self.graph,
+                num_lags=self.num_lags,
+                include_C=self.include_C,
+                num_c_cols=self.num_c_cols,
+                # getattr: results pickled before undirected_policy existed.
+                undirected=(
+                    undirected
+                    if undirected is not None
+                    else getattr(self, "undirected_policy", "bidirected")
+                ),
+                conflict=conflict if conflict is not None else "drop",
+            )
         )
+
+    def _clear_removed(self, rendered, marks=False):
+        """Clear the cells a filter removed from a CPDAG rendering."""
+        removed = self.cpdag_removed
+        if removed is None:
+            return rendered
+        out = np.array(rendered, copy=True)
+        now = np.asarray(self.cg_tig).astype(bool)
+        for i, j, k in zip(*np.nonzero(removed)):
+            if marks and k == 0:
+                # Marks describe one lag-0 adjacency from both ends: clear it
+                # only once neither direction survives. A filter dropping one
+                # direction of an o-o pair is not orientation evidence, so the
+                # pair stays unoriented rather than turning into an arrow.
+                if not now[i, j, 0] and not now[j, i, 0]:
+                    out[i, j, 0] = out[j, i, 0] = ""
+                continue
+            out[i, j, k] = "" if marks else 0
+        return out
 
     def to_marks(self):
         """Render the discovered CPDAG **losslessly** as tigramite edge marks.
@@ -260,14 +324,58 @@ class CdnotsResult(CausalResult):
             :meth:`to_binary` for scoring. It *can* be passed straight to
             plotting, or reached via ``result.plot(undirected="keep")``.
         """
+        if self.cpdag_superseded:
+            return CausalResult.to_marks(self)
         from .phase3_utils import cdnots_to_tigramite_marks
 
-        return cdnots_to_tigramite_marks(
-            self.graph,
-            num_lags=self.num_lags,
-            include_C=self.include_C,
-            num_c_cols=self.num_c_cols,
+        return self._clear_removed(
+            cdnots_to_tigramite_marks(
+                self.graph,
+                num_lags=self.num_lags,
+                include_C=self.include_C,
+                num_c_cols=self.num_c_cols,
+            ),
+            marks=True,
         )
+
+    def explain_edge(self, source, target, lag=None):
+        """Why ``source(t-lag) -> target(t)`` is in or out of the graph.
+
+        Reads what discovery recorded; nothing is re-tested.
+
+        Parameters
+        ----------
+        source, target : str or int
+            Names or indices into :attr:`var_names` (the C nodes by their labels, e.g. ``"C"``).
+        lag : int, optional
+            The lag to explain. ``None`` explains every lag of the pair. At lag
+            0 the cell is the unordered pair; the mark is read from
+            ``source``'s end.
+
+        Returns
+        -------
+        EdgeExplanation or EdgeExplanations
+            ``str()`` gives a readable account; the fields hold the raw
+            records: ``present``, ``mark``, ``removal`` (the stage and, when
+            recorded, the CI test that removed it: conditioning set, p-value,
+            alpha, CI test), ``evidence`` (what kept it) and ``orientation``
+            (the step that set the direction: time order, C node, knowledge, collider with its third variable and separating set, Meek rule, C-node rule, LiNGAM, or why it stayed unoriented).
+            A list of them (one per lag) when ``lag`` is None.
+        Notes
+        -----
+        The p-values of the skeleton tests are kept only with
+        ``return_pvals=True``; without them a removed edge is explained by its
+        recorded separating set. With ``skeleton_early_stop=True`` the test
+        records are incomplete. Results built before this method existed carry
+        no stage record and get a partial explanation.
+
+        Examples
+        --------
+        >>> print(result.explain_edge("X", "Y", lag=1))  # doctest: +SKIP
+        """
+        from ..explain import explain_cdnots
+
+        return explain_cdnots(self, source, target, lag)
 
     # ------------------------------------------------------------------
     # Background knowledge
@@ -366,14 +474,20 @@ class CdnotsResult(CausalResult):
         from ..plotting._core import plot_graph as _plot_graph
 
         if undirected is None:
-            graph = self.cg_tig
+            # Where cg_tig is only the directed part,
+            # drawing it would hide the unresolved pairs.
+            graph = self.cg_tig if self.graph_marks is None else self.to_marks()
         elif undirected == "keep":
             graph = self.to_marks()
         else:
             graph = self.to_binary(undirected=undirected)
         names = _resolve_var_names(var_names, getattr(self, "var_names", None))
 
-        if self.include_C:
+        # Read the C rows off the graph itself: a superseding stage may write a
+        # cg_tig over the caller's variables only (pds_filter) or
+        # keep the C rows (tetrad_filter), and the flag cannot tell which.
+        n_c = graph.shape[0] - len(self.var_names)
+        if self.include_C and n_c > 0:
             if exclude_C:
                 graph = graph[: -self.num_c_cols, : -self.num_c_cols, :]
             elif names is not None and len(names) < graph.shape[0]:
@@ -385,17 +499,40 @@ class CdnotsResult(CausalResult):
                 else:
                     names = names + [f"C{i + 1}" for i in range(self.num_c_cols)]
             if not exclude_C:
-                _fill_c_nodes(kwargs, graph.shape[0], self.num_c_cols, names)
+                _fill_c_nodes(kwargs, graph.shape[0], n_c, names)
 
         if self.lag_list is not None and "lag_array" not in kwargs:
             kwargs["lag_array"] = np.array([0] + list(self.lag_list))
         return _plot_graph(graph=graph, var_names=names, **kwargs)
 
     def plot_pvalues(self, graph_true, **kwargs):
-        """Plot p-value distribution against a ground-truth graph."""
-        from ..plotting.compare import plot_pvalue_distribution as _plot_pval
+        """Plot p-value distribution against a ground-truth graph.
 
-        return _plot_pval(self.pvalue_matrix, graph_true, **kwargs)
+        Needs the skeleton p-values, which discovery stores only with
+        ``return_pvals=True``. With ``include_C=True`` the stored matrix also
+        has the C row(s) and column(s), so ``graph_true`` must cover them too
+        (pad it with zeros).
+        """
+        from ..plotting.compare import plot_pvalue_distribution as _plot_pval
+        from .ancestral import count_c_cols
+
+        pm = self.pvalue_matrix
+        if pm is None:
+            raise ValueError(
+                "this result holds no p-values; run discovery with "
+                "return_pvals=True to use plot_pvalues"
+            )
+        n_c = count_c_cols(self.include_C, self.num_c_cols)
+        d_obs = np.shape(pm)[0] - n_c
+        g_shape = np.shape(graph_true)
+        if n_c and d_obs > 1 and len(g_shape) == 3 and g_shape[:2] == (d_obs, d_obs):
+            raise ValueError(
+                f"pvalue_matrix has shape {np.shape(pm)}: the {d_obs} variables "
+                f"followed by {n_c} C row(s), but graph_true has shape {g_shape}. "
+                f"Pad graph_true with zeros for C, e.g. np.pad(graph_true, "
+                f"((0, {n_c}), (0, {n_c}), (0, 0)))"
+            )
+        return _plot_pval(pm, graph_true, **kwargs)
 
     # ------------------------------------------------------------------
     # DoWhy bridge (override to handle C-node exclusion)
@@ -409,6 +546,23 @@ class CdnotsResult(CausalResult):
             n = len(self.var_names)
             g = g[:n, :n, :]
         return wrap_graph(g, self._df, self.var_names)
+
+    def _c_preset(self):
+        """The ``make_c_array`` preset discovery built C from, or ``None``.
+
+        CDNOTS records preset labels in ``c_node_names`` only when it built C
+        from a preset; a custom ``c_array`` leaves them ``None``. So the labels
+        identify the preset here (they do not for CEDAR, which labels a custom
+        ``c_array`` like a preset).
+        """
+        from .phase3_utils import _C_PRESET_LABELS
+
+        if self.c_node_names is None:
+            return None
+        for preset, labels in _C_PRESET_LABELS.items():
+            if list(labels) == list(self.c_node_names):
+                return preset
+        return None
 
     # ------------------------------------------------------------------
     # Convenience

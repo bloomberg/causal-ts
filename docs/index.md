@@ -16,6 +16,8 @@ myst:
 getting_started/index
 algorithms
 ci_tests
+convert
+extending
 examples/index
 api/index
 cli
@@ -193,7 +195,7 @@ Pairwise-complete masking, VAR-EM imputation, and automatic discrete-column dete
 :link-type: doc
 :shadow: sm
 
-`causal-ts inspect`, `discover`, `deconfound`, `evaluate`, `plot` and the `dowhy` commands — the full pipeline from the terminal. Network graphs and time-unrolled DAGs.
+`causal-ts inspect`, `generate`, `discover`, `deconfound`, `evaluate`, `plot` and the `dowhy` group — the full pipeline from the terminal. Network graphs and time-unrolled DAGs.
 :::
 
 :::{grid-item-card} {fas}`plug;1.1em;sd-text-primary` &nbsp; Integrations
@@ -201,7 +203,7 @@ Pairwise-complete masking, VAR-EM imputation, and automatic discrete-column dete
 :link-type: doc
 :shadow: sm
 
-PCMCI, PCMCI+ and LPCMCI through tigramite (`pip install causalts[tigramite]`), plus plugin registries for your own algorithms and CI tests.
+PCMCI, PCMCI+ and LPCMCI through tigramite (`pip install "causalts[tigramite]"`), plus plugin registries for your own algorithms and CI tests.
 :::
 
 :::{grid-item-card} {fas}`book-open;1.1em;sd-text-primary` &nbsp; Examples & Tutorials
@@ -311,6 +313,6 @@ If you use Causal-TS in your research, please cite:
 
 ---
 
-```{div} text-muted text-center small
-Last updated: {sub-ref}`today`
-```
+:::{div} text-muted text-center
+<small>Last updated: {sub-ref}`today`</small>
+:::

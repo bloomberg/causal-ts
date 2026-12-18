@@ -18,7 +18,7 @@
 # %% [markdown]
 # # Missing data in causal discovery
 #
-# ### Overview
+# ## Overview
 #
 # Missing values are not just a preprocessing detail. In a lagged conditional-independence (CI) query, one missing observation can remove several embedded rows. A deterministic fill avoids that deletion, but then treats a model prediction as if it were observed—creating false precision and, in some settings, false edges.
 #
@@ -40,9 +40,9 @@
 # **Scope.** Every example is synthetic and uses fixed seeds. Their numbers are auditable illustrations, not a ranking; the broader evidence is the release-benchmark summary in Section 3.
 
 # %% [markdown]
-# ### Example: a point fill and multiple imputation
+# ## Example: a point fill and multiple imputation
 #
-# ![Synthetic illiquid-bond series: observed trades, a forward fill, and the pointwise 90% range of the imputed copies](attachment:missing-values-hero.png)
+# ![Synthetic illiquid-bond series: observed trades, a forward fill, and the pointwise 90% range of the imputed copies](../docs/_static/img/missing-values-hero.png)
 #
 # *A deterministic fill supplies one path. Multiple imputation supplies a set of draws whose width changes with the information around each gap. Section 5.2 checks how often that pointwise range covers the hidden truth in this synthetic bond example.*
 
@@ -462,7 +462,7 @@ mi_summary.round(3)
 # %% [markdown]
 # ### Release benchmark (CDNOTS and PCMCI+)
 #
-# The five masks above illustrate the effect on one dataset. Before release, the shipped code path was run on 80 settings: linear, mixed and nonlinear systems with `d ∈ {5, 10}`; 40% and 60% MCAR, 60% MAR and 60% block gaps; CDNOTS and tigramite's PCMCI+ with ParCorr, RaFT or RCoT; 50 seeds each. The numbers below are for those two algorithms only; CDNOTS+ (with its reduced conditioning sets) was validated in a separate gate.
+# The five masks above illustrate the effect on one dataset. Before release, the shipped code path was run on 80 settings: linear, mixed and nonlinear systems with `d ∈ {5, 10}`; 40% and 60% MCAR, 60% MAR and 60% block gaps; CDNOTS and tigramite's PCMCI+ with ParCorr, RaFT or RCoT; 50 seeds each. The numbers below are for those two algorithms only; CDNOTS+ (with its reduced conditioning sets) was validated in a separate pre-registered check.
 #
 # - MI had significantly higher F1 than complete case in **79 of 80** settings and significantly lower F1 in none.
 # - The cleanest comparison is CDNOTS where complete case almost never ran out of rows: there MI gained **+0.02 to +0.12 F1**, larger on linear data than on nonlinear data.
@@ -540,9 +540,9 @@ for label, count in reject.items():
 # %% [markdown]
 # ### Results
 #
-# At a nominal 5% level, RCoT rejects the true null in `10%` of complete data sets and `10%` after complete-case deletion, but in `63%` after linear-VAR imputation and D2 pooling.
+# At a nominal 5% level, RCoT rejects the true null in `7%` of complete data sets and `9%` after complete-case deletion, but in `65%` after linear-VAR imputation and D2 pooling.
 #
-# The pooling procedure is not the source of the missing information: it combines the answers it is given. The failure begins earlier, when the linear imputer supplies the wrong conditional distribution for the missing `z` values. The `0.10` baselines also show that RCoT is above nominal in this autocorrelated design, but that does not explain the jump to `0.63`.
+# The pooling procedure is not the source of the missing information: it combines the answers it is given. The failure begins earlier, when the linear imputer supplies the wrong conditional distribution for the missing `z` values. The `0.07` and `0.09` baselines also show that RCoT is slightly above nominal in this autocorrelated design, but that does not explain the jump to `0.65`.
 #
 # **Use nonlinear MI as a sensitivity analysis, not a default.** Compare pooling rules, examine overlap, and keep weak-overlap MAR and MNAR outside the supported claim. The standalone spline imputer explored later can fit this particular nonlinear shape, but it is not enabled for discovery because its contemporaneous terms can create spurious lag-0 edges.
 #

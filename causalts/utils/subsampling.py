@@ -12,14 +12,15 @@ CONTEMPORANEOUSLY CORRELATED across variables. So:
     significant contemporaneous correlation in VAR residuals  ==>
         temporal aggregation / subsampling is a candidate explanation.
 
-IMPORTANT HONESTY CAVEAT (Danks & Plis 2013/2014; Hyttinen et al. 2016):
-    contemporaneous residual correlation is NECESSARY but NOT SUFFICIENT for
+Limitation (Danks & Plis 2013/2014; Hyttinen et al. 2016):
+    contemporaneous residual correlation is necessary but not sufficient for
     subsampling. The same signature is produced by (a) genuine instantaneous
-    causation and (b) true latent confounding. These three are NOT separable
+    causation and (b) true latent confounding. These three are not separable
     from a single slow-sampled series by any local per-edge test. This detector
     therefore reports a *flag + evidence*, not a proof.
 
-Depends only on numpy/scipy.
+Depends only on numpy/scipy (scipy.stats is imported on first use, to keep
+import causalts.cli cheap).
 """
 
 from __future__ import annotations
@@ -27,7 +28,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy import stats
 
 
 @dataclass
@@ -116,6 +116,8 @@ def _corr_test(X, lag, beta, resid, null, n_boot, seed):
     stat, max_abs = _bartlett_stat(resid)
     dof = d * (d - 1) // 2
     if null == "asymptotic":
+        from scipy import stats
+
         pvalue = float(stats.chi2.sf(stat, dof))
     elif null == "bootstrap":
         rng = np.random.default_rng(seed)
@@ -141,6 +143,8 @@ def _pairwise_sig_count(resid: np.ndarray, alpha: float) -> int:
     iu = np.triu_indices(d, k=1)
     r = np.clip(R[iu], -0.999999, 0.999999)
     z = np.arctanh(r) * np.sqrt(n - 3)
+    from scipy import stats
+
     p = 2 * stats.norm.sf(np.abs(z))
     return int(np.sum(p < alpha / n_pairs))
 
@@ -152,6 +156,8 @@ def _nongaussianity(resid: np.ndarray, alpha: float) -> tuple[float, float]:
     residuals are the regime where Gong Thm 2 makes the fast transition matrix
     identifiable.
     """
+    from scipy import stats
+
     d = resid.shape[1]
     pvals = []
     for j in range(d):

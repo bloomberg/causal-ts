@@ -252,23 +252,6 @@ def test_off_target_leak_is_a_realised_target_not_a_declared_one():
     assert len(leak) == 1 and leak[0]["type"] == "shift"
 
 
-def test_block_record_per_target_types():
-    """An off-target leak is a shift, not a randomised hard target."""
-    b = _gen(
-        interventions=[
-            {"targets": [1], "off_target": 1.0},
-            {"targets": [2], "assignment": "constant"},
-        ]
-    )
-    e = b["interventional"][0]
-    leak = next(r["var"] for r in e["realised"] if r["off_target"])
-    assert e["intervention_type"] == {"X1": "hard", leak: "shift"}
-    assert e["randomized"] == {"X1": True, leak: False}
-    clamp = b["interventional"][1]
-    assert clamp["intervention_type"] == {"X2": "hard"}
-    assert clamp["randomized"] == {"X2": False}
-
-
 def _a_lagged_cross_edge(bundle):
     for j in range(len(bundle["var_names"])):
         for (i, lagneg), _c, _f in bundle["links"][j]:

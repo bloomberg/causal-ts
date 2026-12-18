@@ -83,7 +83,6 @@ def subsample(X, k):
 fast = generate_fast(d=5, T=12000, seed=0)
 print("fast series shape:", fast.shape)
 
-
 # %% [markdown]
 # ## 1. A genuinely fast-sampled series is NOT flagged
 #

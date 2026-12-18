@@ -4,8 +4,7 @@
 """CDNOTS discovery and its public result and knowledge types.
 
 ``phase3_utils`` imports torch and causal-learn, so its names are served on
-demand: importing the package -- which every ``causalts`` import used to do --
-must not pay for the discovery engine.
+demand: importing the package must not pay for the discovery engine.
 """
 
 from typing import TYPE_CHECKING

@@ -226,7 +226,7 @@ def make_confounding_plan(
     in 173/200 seeds between no-scale and ``scale_frac=0.15``. Conditions then
     hold different observed variables and nothing along the axis is paired.
 
-    Pass the returned plan as ``confounder_plan`` to every condition:
+    Pass the returned plan as ``confounder_plan`` to every condition::
 
         plan = make_confounding_plan([b_lo["ground_truth"], b_hi["ground_truth"]],
                                      seed=0)

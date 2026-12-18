@@ -5,7 +5,6 @@
 the generated docs table, the single both-given rule and the add_*_edge
 deprecation."""
 
-import importlib.util
 import pathlib
 import warnings
 
@@ -18,10 +17,6 @@ from causalts.knowledge_support import (
     SUPPORTS,
     check_supported,
     support_table_markdown,
-)
-
-needs_tigramite = pytest.mark.skipif(
-    importlib.util.find_spec("tigramite") is None, reason="needs tigramite"
 )
 
 
@@ -57,7 +52,7 @@ def test_check_supported_names_constraints_and_alternatives():
         check_supported(kn, "Cedar")
     msg = str(e.value)
     assert "require_ancestor / forbid_ancestor is not supported by Cedar" in msg
-    assert "CDNOTS" in msg
+    assert "CDNOTS" in msg and "contexts" not in msg
     check_supported(kn, "CDNOTS")
     check_supported(None, "LPCMCI")
     check_supported(CausalKnowledge(), "LPCMCI")
@@ -92,13 +87,46 @@ def df():
     return pd.DataFrame(x, columns=["X0", "X1", "X2"])
 
 
-@needs_tigramite
+@pytest.mark.tigramite
 def test_lpcmci_raises_for_edges_and_accepts_empty_knowledge(df):
     from causalts.tigramite_discovery import run_lpcmci
 
     with pytest.raises(NotImplementedError, match="not supported by LPCMCI"):
         run_lpcmci(df, tau_max=1, knowledge=CausalKnowledge().forbid_edge("X0", "X1"))
     run_lpcmci(df, tau_max=1, knowledge=CausalKnowledge())
+
+
+@pytest.mark.parametrize(
+    "algorithm", ["granger", "lasso-var", "varlingam", "lpcmci", "grace-ss"]
+)
+def test_discover_df_unsupported_knowledge_raises_not_implemented(df, algorithm):
+    # Every algorithm without knowledge support (Granger / LASSO-VAR /
+    # VARLiNGAM) refuses it the same way, not with a TypeError (unexpected
+    # keyword argument 'knowledge').
+    from causalts.inspection import discover_df
+
+    if algorithm == "lpcmci":
+        pytest.importorskip("tigramite")
+    kn = CausalKnowledge().forbid_edge("X0", "X1", lags=1)
+    with pytest.raises(NotImplementedError, match="not supported|does not support"):
+        discover_df(df, algorithm=algorithm, max_lag=1, knowledge=kn)
+
+
+@pytest.mark.parametrize("algorithm", ["granger", "lasso-var", "varlingam"])
+def test_baselines_without_knowledge_support(df, algorithm):
+    from causalts.algorithms import run_algorithm
+    from causalts.baselines import run_baseline
+
+    kn = CausalKnowledge().forbid_edge("X0", "X1", lags=1)
+    with pytest.raises(NotImplementedError, match="not supported by"):
+        run_baseline(algorithm, df, 1, knowledge=kn)
+    with pytest.raises(NotImplementedError, match="not supported by"):
+        run_algorithm(algorithm, df, None, 1, knowledge=kn)
+    # Nothing to enforce: runs as without knowledge=.
+    plain = run_baseline(algorithm, df, 1).cg_tig
+    assert np.array_equal(
+        run_baseline(algorithm, df, 1, knowledge=CausalKnowledge()).cg_tig, plain
+    )
 
 
 @pytest.mark.parametrize("method", ["add_forbidden_edge", "add_required_edge"])

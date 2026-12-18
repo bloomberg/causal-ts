@@ -6,12 +6,14 @@
 import hashlib
 import inspect
 import sys
+import warnings
 from collections import defaultdict
 from collections.abc import Iterable
 
 import numpy as np
 from scipy import stats
 
+from .._warnings import external_stacklevel
 from ._backend import _NUMPY as _NUMPY_BACKEND
 from ._device import (
     maybe_probe,
@@ -258,7 +260,10 @@ class ParCorr(CIT_Base):
     @data.setter
     def data(self, d):
         self._data = d
-        self._has_nan = bool(np.isnan(d).any()) if d is not None else False
+        # Per-column NaN flags, once per assignment (batch_test's OLS warning
+        # looks up only the queried columns).
+        self._nan_cols = np.isnan(d).any(axis=0) if d is not None else None
+        self._has_nan = bool(self._nan_cols.any()) if d is not None else False
         # Per-column inf flags, once per assignment like the covariance below,
         # so the per-call check stays O(k) rather than O(T * k).
         self._inf_cols = np.isinf(d).any(axis=0) if d is not None else None
@@ -726,11 +731,37 @@ class ParCorr(CIT_Base):
         if self._method == "precision":
             self._batch_test_precision(tests, groups, hashes, results, dedup_map, T)
         else:
+            if self._has_nan and self._uncached_touch_nan(tests, uncached_indices):
+                # Kept as before (NaN p-values, cached); only the warning is new.
+                # It fires when they are computed; a cache hit returns them silently.
+                # Queries whose columns are all NaN-free get finite p-values and
+                # do not warn.
+                warnings.warn(
+                    "ParCorr.batch_test with method='ols' returns NaN p-values "
+                    "for queries whose columns contain NaN. Call the test per "
+                    "query, ci_test(X, Y, Z), which uses the pairwise-complete "
+                    "rows, or impute the data.",
+                    UserWarning,
+                    stacklevel=external_stacklevel(),
+                )
             self._batch_test_ols(
                 tests, groups, hashes, results, dedup_map, T, max_batch_size
             )
 
         return results
+
+    def _uncached_touch_nan(self, tests, uncached_indices):
+        """Whether any query about to be computed uses a column with NaN."""
+        nan_cols = getattr(self, "_nan_cols", None)
+        if nan_cols is None:  # a subclass data setter that does not set it
+            nan_cols = np.isnan(np.asarray(self.data)).any(axis=0)
+        for i in uncached_indices:
+            X, Y, cond = tests[i]
+            if nan_cols[int(X)] or nan_cols[int(Y)]:
+                return True
+            if any(nan_cols[int(c)] for c in cond):
+                return True
+        return False
 
     def _batch_conditioning_guard(self, sub_cov):
         """Vectorized form of the scalar path's conditioning guard.
@@ -777,7 +808,7 @@ class ParCorr(CIT_Base):
         """Evaluate one uniform-|Z| chunk: guarded precision rho, OLS fallback.
 
         The precision estimator the scalar path guards in
-        ``_compute_parcorr_precision`` (the batched paths used to invert
+        ``_compute_parcorr_precision`` (the batched paths inverted
         unconditionally and could return a badly wrong rho for a
         rank-deficient sub-covariance, which ``_analytic_pvalue`` then clips
         toward p = 0). The guard runs first; every test it declines — or
@@ -804,6 +835,14 @@ class ParCorr(CIT_Base):
 
         Returns ``(pvals, vals)`` numpy arrays aligned with ``chunk_idx``.
         """
+        if self._cov_matrix is None:
+            # NaN data: no full-sample covariance to slice (it previously
+            # failed here with "'NoneType' object is not subscriptable").
+            raise ValueError(
+                "ParCorr.batch_test needs NaN-free data (enable_batching is "
+                "False for this data). Call the test per query, ci_test(X, Y, Z), "
+                "which uses the pairwise-complete rows, or impute the data."
+            )
         be, xp = self._be, self._be.xp
         dev = self._precision_device
         d = len(tests[chunk_idx[0]][2])

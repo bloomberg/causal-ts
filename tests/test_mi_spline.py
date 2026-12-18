@@ -59,7 +59,7 @@ def test_var_default_unchanged():
     for fa, fb in zip(a, b):
         pd.testing.assert_frame_equal(fa, fb)
         assert "mi_spline" not in fa.attrs
-    # values from the BVAR imputer before the spline option, same call
+    # values from feat/mi-ci-wrapper at 06a668e7, same call
     want = [-60.125912503339364, -54.44123301097268, -55.4931150283242]
     got = [float(f.to_numpy().sum()) for f in a]
     assert got == pytest.approx(want, rel=1e-10)
@@ -161,8 +161,8 @@ def test_forced_linear_spline_matches_var(monkeypatch):
 
 
 def test_forced_linear_spline_calibration_matches_var(monkeypatch):
-    # Small conditional-independence null (x _||_ y | z, 40% gaps in z),
-    # pooled ParCorr: the linear-only spline rejects like the VAR imputer.
+    # Small null (x _||_ y | z, 40% gaps in z), pooled ParCorr: the
+    # linear-only spline rejects like the VAR imputer.
     monkeypatch.setattr(spl, "_SPLINE_NL_MAXLAG", -1)
     rej = {"var": 0, "spline": 0}
     R = 30

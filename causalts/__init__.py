@@ -88,16 +88,18 @@ _LAZY_ATTRS = {
     "run_reap": "causalts.grace.runners",
 }
 
-# Subpackages that used to be bound as attributes of ``causalts`` as a side
-# effect of the eager imports above.  Keeps ``causalts.grace`` and
-# ``causalts.plotting`` resolving without importing them up front.
+# Subpackages resolved lazily as attributes of ``causalts``.  Keeps
+# ``causalts.grace`` and ``causalts.plotting`` resolving without importing
+# them up front.
 _LAZY_SUBMODULES = (
+    "baselines",
     "cdnots",
     "cedar",
     "ci_tests",
     "feature_selection",
     "grace",
     "inspection",
+    "lges",
     "plotting",
     "tigramite_discovery",
     "utils",

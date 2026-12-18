@@ -3,7 +3,72 @@
 
 from __future__ import annotations
 
+import functools
+import numbers
+import warnings
+
 import numpy as np
+
+
+def unresolved_marks(marks, names, present=None) -> list[dict]:
+    """Every adjacency ``marks`` leaves without a direction, once each.
+
+    ``{"a", "b", "lag", "mark"}`` per adjacency; a lag-0 one is listed from its
+    first end only. With ``present`` (a binary ``[cause, effect, lag]`` graph,
+    such as a tigramite ``cg_tig``), only the adjacencies it does not hold are listed:
+    a PAG's ``o->`` rendered as the arrow is left out, an ``o-o``, ``x-x`` or
+    ``<->`` (an adjacency a latent common cause explains, no direct edge
+    either way) is listed, and so is a mark an edit relaxed while the binary
+    graph kept nothing there.
+    """
+    marks = np.asarray(marks)
+    g = None if present is None else np.asarray(present).astype(bool)
+    out = []
+    for i, j, k in zip(*np.nonzero(~np.isin(marks, ["", "-->", "<--"]))):
+        if k == 0 and i > j:
+            continue
+        if g is not None and i < g.shape[0] and j < g.shape[1] and k < g.shape[2]:
+            if g[i, j, k] or (k == 0 and g[j, i, 0]):
+                continue
+        out.append(
+            {"a": names[i], "b": names[j], "lag": int(k), "mark": str(marks[i, j, k])}
+        )
+    return out
+
+
+def _numeric_graph(graph):
+    """An object array whose entries are all numbers (or bools) as a float
+    array (complex if any entry is); any other array as is."""
+    graph = np.asarray(graph)
+    if graph.dtype.kind != "O" or graph.size == 0:
+        return graph
+    vals = graph.ravel().tolist()
+    if not all(isinstance(v, (numbers.Number, np.bool_)) for v in vals):
+        return graph
+    if any(not isinstance(v, (numbers.Real, np.bool_)) for v in vals):
+        return graph.astype(complex)
+    return graph.astype(float)
+
+
+def edge_cells(graph):
+    """A numeric ``[cause, effect, lag]`` graph as edges: its finite, nonzero
+    cells. A plugin's ``cg_tig`` may hold weights, or NaN for an undefined
+    cell, which is not an edge. An object array of numbers counts as numeric;
+    other dtypes (marks, bool) pass through."""
+    graph = _numeric_graph(graph)
+    if graph.dtype.kind not in "iufc":
+        return graph
+    return np.isfinite(graph) & (graph != 0)
+
+
+def _binary_copy(cg_tig):
+    """A copy of ``cg_tig`` holding only its :func:`edge_cells`: same dtype,
+    or int for a numeric object or complex graph."""
+    cells = edge_cells(cg_tig)
+    dtype = np.asarray(cg_tig).dtype
+    if dtype.kind == "c" or (dtype.kind == "O" and cells.dtype == bool):
+        dtype = np.dtype(int)
+    return np.array(cells, dtype=dtype)
 
 
 def _fill_c_nodes(kwargs, n_nodes, n_c, names=None):
@@ -56,38 +121,9 @@ class CausalResult:
 
     cg_tig: np.ndarray
     var_names: list[str]
-
-    #: Which cells the algorithm's search domain held, before knowledge: a
-    #: boolean array like :attr:`cg_tig`, ``searched_mask[cause, effect, lag]``
-    #: true when its own settings (lag window, ``tau_min``, ``target_var``,
-    #: raw ``link_assumptions``, C-node rows) let it consider that cell. A cell
-    #: a test screened out counts as searched. ``None``: every cell of the
-    #: window when :attr:`searches_full_window` is true, and nothing
-    #: otherwise. Read by :meth:`check_knowledge`.
-    searched_mask = None
-
-    #: Whether the algorithm searched every cell of its lag window (CDNOTS /
-    #: CDNOTS+). Without a :attr:`searched_mask`, :meth:`check_knowledge` reads
-    #: an empty cell as absent only when this is true, and as not searched
-    #: otherwise.
-    searches_full_window = False
-
-    #: Cells whose CI query could not be run (too few complete rows, a
-    #: numerical failure): a boolean array like :attr:`cg_tig`, or ``None``.
-    #: :meth:`check_knowledge` reports constraints on them as unresolved.
-    untestable_mask = None
-
-    #: Whether the run searched lag-0 links between variables (Cedar:
-    #: ``include_lag0``; tigramite: ``tau_min == 0``). ``None``: not recorded,
-    #: and :meth:`check_knowledge` infers it from :attr:`searched_mask`.
-    searches_lag0 = None
-
-    #: Names in :attr:`var_names` that the algorithm generated rather than
-    #: read from the data (Cedar's time-index C nodes, e.g. ``C_lin``). The
-    #: run compiled ``knowledge=`` over the other names, so
-    #: :meth:`check_knowledge` does too: no constraint expands onto these
-    #: nodes, and a constraint naming one raises. Empty for most algorithms.
-    internal_var_names = ()
+    #: The producer (``"cdnots"``, ``"cdnots+"``, ``"grace"``, ``"reap"``, ...)
+    #: where the result class is shared between algorithms; ``None`` if unset.
+    algorithm = None
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -96,6 +132,9 @@ class CausalResult:
         # in their own __init__; this guard catches any that forget.
         original_init = cls.__init__
 
+        # wraps keeps the constructor's signature and docstring visible to
+        # inspect.signature, help() and Sphinx.
+        @functools.wraps(original_init)
         def _patched_init(self, *args, **kw):
             original_init(self, *args, **kw)
             if not hasattr(self, "_scm_cache"):
@@ -112,13 +151,18 @@ class CausalResult:
 
         Parameters
         ----------
+        var_names : list of str, optional
+            Node labels passed to :func:`~causalts.plotting.plot_graph`;
+            default the result's ``var_names``.
         undirected : {"keep", "bidirected", "drop"}, optional
             How to render unoriented contemporaneous (``o-o``) edges. Left
-            unset the plot uses ``cg_tig`` exactly as the engine produced it.
-            ``"keep"`` draws them as genuine ``o-o`` marks via
-            :meth:`~causalts.cdnots.result.CdnotsResult.to_marks`;
-            ``"bidirected"`` and ``"drop"`` re-render the binary graph. Only
-            available on results that carry a CPDAG (CDNOTS / CDNOTS+).
+            unset the plot uses the edges of ``cg_tig`` (its finite, nonzero cells),
+            or the marks when :attr:`graph_marks` holds the full graph.
+            ``"keep"`` draws the marks of :meth:`to_marks`, available on every
+            result: results that carry a CPDAG (CDNOTS / CDNOTS+) read it
+            directly and tell ``o-o`` from ``x-x``; the others draw a symmetric
+            lag-0 pair of ``cg_tig`` as ``o-o``. ``"bidirected"`` and
+            ``"drop"`` re-render the binary graph (see :meth:`to_binary`).
         **kwargs
             Passed to :func:`~causalts.plotting.plot_graph`. C nodes, which
             the algorithm adds, are filled with the theme's ``c_node`` colour
@@ -128,7 +172,11 @@ class CausalResult:
         from .plotting._core import plot_graph
 
         if undirected is None:
-            graph = self.cg_tig
+            # Where cg_tig is only the directed part, drawing it would hide
+            # the unresolved pairs.
+            graph = (
+                edge_cells(self.cg_tig) if self.graph_marks is None else self.to_marks()
+            )
         elif undirected == "keep":
             graph = self.to_marks()
         else:
@@ -142,6 +190,114 @@ class CausalResult:
             var_names=_resolve_var_names(var_names, getattr(self, "var_names", None)),
             **kwargs,
         )
+
+    def report(
+        self,
+        path,
+        df=None,
+        title=None,
+        settings=None,
+        interactive=False,
+        preview=False,
+    ):
+        """Write a one-file HTML report of this result.
+
+        The file is self-contained (figures embedded as base64 PNG, no
+        external CSS and, by default, no JavaScript): run settings, the
+        data-health facts of :func:`~causalts.inspection.inspect_df` when
+        ``df`` is given, the graph figure from :meth:`plot`, an edge table
+        (source, target, lag, mark, p-value) read from :meth:`to_marks`, and a
+        p-value histogram when the result holds p-values (``pvalue_matrix``,
+        tigramite's ``p_matrix`` or REAP's ``edge_pvalue``).
+
+        Parameters
+        ----------
+        path : str or path-like
+            Output file (overwritten).
+        df : pandas.DataFrame, optional
+            The data the run used, for the data summary (index span and
+            ``describe()`` per numeric column, aggregates only) and the
+            data-health section.
+        title : str, optional
+            Page title (default ``"Causal discovery report"``).
+        settings : dict, optional
+            Run settings to show, overriding what the result records. Results
+            do not all record their CI test, C preset or runtime; pass them
+            here (e.g. ``{"ci_test": "parcorr", "runtime_seconds": 12.3}``)
+            or they show as ``not recorded``.
+        interactive : bool, str or path-like, default False
+            Also embed the :meth:`plot_interactive` viewer of this result
+            below the static figure. ``True`` or ``"offline"`` inline
+            Cytoscape.js, so the report stays one file that opens without a
+            network (the pinned build is downloaded once and cached; a
+            :class:`RuntimeError` says how to pass a local copy when that
+            fails); ``"cdn"`` loads it from the pinned CDN build when the
+            page is opened; a path to a local ``cytoscape.min.js`` inlines
+            that file. See :func:`causalts.report.write_report`.
+        preview : bool, default False
+            With ``df``, also show its first and last 5 rows as pandas
+            prints them. Off by default, since it puts raw values in the file.
+
+        Returns
+        -------
+        str
+            ``path`` as a string.
+
+        See Also
+        --------
+        causalts.report.write_report
+        """
+        from .report import _pvalue_source, _report_settings, _viewer_js, write_report
+
+        js = _viewer_js(interactive)  # fail before drawing anything
+        marks, names, c_idx, lag_array = self._report_graph()
+        pv, _ = _pvalue_source(self)
+        found, line = _report_settings(self, lag_array, settings)
+
+        viewer = None
+        if js is not None:
+            try:
+                viewer = self.plot_interactive(var_names=names, title=title)
+            except Exception:
+                viewer = None  # write_report builds one from the table's graph
+        return write_report(
+            path,
+            marks,
+            names,
+            pvalue_matrix=pv,
+            settings=found,
+            df=df,
+            title=title,
+            lag_array=lag_array,
+            figure=self._report_figure(names),
+            alpha=line,
+            c_nodes=sorted(c_idx),
+            interactive=js if js is not None else False,
+            viewer=viewer,
+            preview=preview,
+        )
+
+    def _report_graph(self):
+        """``(marks, names, c_idx, lag_array)`` as :meth:`report` shows them:
+        read as :meth:`plot_interactive` reads the result."""
+        from .plotting.interactive import _from_result
+
+        marks, names, c_idx, _, lag_array = _from_result(self)
+        return marks, names, c_idx, lag_array
+
+    def _report_figure(self, names=None):
+        """The report's graph figure: :meth:`plot` of the marks of
+        :meth:`to_marks` (``undirected="keep"``), labelled with ``names``;
+        ``None`` if it cannot be drawn (the report then draws the marks)."""
+        # The resolved names, so a renamed C node matches the table.
+        kw = {"var_names": list(names)} if names else {}
+        try:
+            drawn = self.plot(undirected="keep", **kw)  # same marks as the table
+        except Exception:
+            # No retry without undirected="keep": CDNOTS+'s cg_tig would drop
+            # the o-o pairs the table lists.
+            return None
+        return drawn[0] if isinstance(drawn, tuple) else drawn
 
     def plot_interactive(self, **kwargs):
         """Interactive view of the discovered graph (HTML / notebook widget).
@@ -170,7 +326,9 @@ class CausalResult:
     def to_binary(self, undirected=None, conflict=None):
         """Binary ``[cause, effect, lag]`` rendering of the discovered graph.
 
-        With no arguments this returns :attr:`cg_tig` unchanged. With a
+        With no arguments this returns :attr:`cg_tig` unchanged (a plugin's
+        weights or NaN cells included). With a policy the result holds only the
+        edges (finite, nonzero cells, see :func:`edge_cells`) as 0/1. With a
         policy, the base implementation applies it to whatever symmetric lag-0
         pairs are present in :attr:`cg_tig` -- all it can see, since a binary
         array is the only record these engines keep.
@@ -185,13 +343,11 @@ class CausalResult:
             How to render a symmetric lag-0 pair. Defaults to leaving it in
             place.
         conflict : {"drop", "bidirected"}, optional
-            Accepted so the signature matches
-            :meth:`~causalts.cdnots.result.CdnotsResult.to_binary`, but a
-            **no-op here**: ``cg_tig`` records a conflicting ``x-x`` edge and
-            an unoriented ``o-o`` edge identically, as symmetric 1s, so there
-            is nothing for a non-CPDAG result to act on. The value is still
-            validated rather than silently ignored, so a typo surfaces
-            instead of quietly doing nothing.
+            How to render a conflicting ``x-x`` pair. With :attr:`graph_marks`
+            set it defaults to ``undirected``, so every unresolved pair is
+            rendered alike unless asked otherwise. Without it, ``cg_tig``
+            records ``x-x`` and ``o-o`` identically, as symmetric 1s, so the
+            value is only validated (a typo still surfaces).
         """
         if undirected is None and conflict is None:
             return self.cg_tig
@@ -206,7 +362,24 @@ class CausalResult:
             raise ValueError(
                 f"conflict must be 'drop' or 'bidirected', got {conflict!r}"
             )
-        cg = np.array(self.cg_tig, copy=True)
+        stored = getattr(self, "graph_marks", None)
+        if stored is not None:
+            # The marks are the full graph; cg_tig holds only its directed
+            # edges, so render the unresolved lag-0 pairs (o-o, x-x) from the
+            # marks and take every other cell from cg_tig. A PAG's o-> (a
+            # relaxed <->, say) is not a directed edge cg_tig holds, and must
+            # not come back as one here.
+            from .tigramite_discovery import tigramite_graph_to_binary
+
+            marks = np.asarray(stored)
+            rendered = tigramite_graph_to_binary(
+                marks, undirected=undirected, conflict=conflict or undirected
+            )
+            out = _binary_copy(self.cg_tig)
+            pair = np.isin(marks[:, :, 0], ("o-o", "x-x"))
+            out[:, :, 0][pair] = np.asarray(rendered)[:, :, 0][pair]
+            return out
+        cg = _binary_copy(self.cg_tig)
         if undirected == "drop":
             g0 = cg[:, :, 0].astype(bool)
             sym = g0 & g0.T
@@ -237,7 +410,12 @@ class CausalResult:
         """
         import numpy as np
 
-        cg = np.asarray(self.cg_tig).astype(bool)
+        stored = getattr(self, "graph_marks", None)
+        if stored is not None:
+            # Set where cg_tig holds only directed edges and the marks are the
+            # full graph (tigramite PAGs): o-o and x-x live only here.
+            return np.array(stored, copy=True)
+        cg = edge_cells(self.cg_tig).astype(bool)
         marks = np.full(cg.shape, "", dtype="<U3")
         marks[cg] = "-->"
         g0 = cg[:, :, 0]
@@ -246,6 +424,24 @@ class CausalResult:
         marks[:, :, 0][sym] = "o-o"
         marks[:, :, 0][rev] = "<--"
         return marks
+
+    def to(self, fmt, **kwargs):
+        """Convert the graph to another tool's format.
+
+        ``fmt`` is one of ``"networkx"``, ``"tigramite"``, ``"causallearn"``,
+        ``"dot"``, ``"graphml"``, ``"edges"`` or ``"json"``; ``kwargs`` go to
+        the matching ``causalts.convert.to_<fmt>`` function. The C node(s)
+        are left out unless ``include_c=True``. See :mod:`causalts.convert`
+        for what each format keeps.
+
+        Examples
+        --------
+        >>> result.to("edges")             # doctest: +SKIP
+        >>> result.to("dot", include_c=True)  # doctest: +SKIP
+        """
+        from .convert import to_format
+
+        return to_format(self, fmt, **kwargs)
 
     def check_knowledge(self, knowledge):
         """Audit the discovered graph against a :class:`CausalKnowledge`.
@@ -293,17 +489,341 @@ class CausalResult:
 
         Examples
         --------
-        >>> kn = CausalKnowledge().forbid_edge("X1", "X0", lags=[1])  # doctest: +SKIP
-        >>> result.check_knowledge(kn).violated                      # doctest: +SKIP
+        >>> import numpy as np
+        >>> import pandas as pd
+        >>> from causalts import CausalKnowledge, run_cdnots
+        >>> from causalts.ci_tests import ParCorr
+        >>> rng = np.random.default_rng(0)
+        >>> x = rng.standard_normal((300, 2))
+        >>> x[1:, 0] += 0.6 * x[:-1, 1]  # X1(t-1) -> X0(t)
+        >>> df = pd.DataFrame(x, columns=["X0", "X1"])
+        >>> result = run_cdnots(df, ParCorr(df.values), num_lags=2, include_C=False)
+        >>> kn = CausalKnowledge().forbid_edge("X1", "X0", lags=[1])
+        >>> result.check_knowledge(kn).violated
         [ConstraintCheck(constraint="forbid_edge('X1', 'X0', lags=[1])", ...)]
         """
         from .knowledge_check import check_knowledge
 
         return check_knowledge(self, knowledge)
 
+    def explain_edge(self, source, target, lag=None):
+        """Why an edge is in or out of the graph, and how it was oriented.
+
+        Supported by :class:`~causalts.cdnots.result.CdnotsResult` (CDNOTS,
+        CDNOTS+) and :class:`~causalts.cedar.result.CedarResult`; see
+        :meth:`CdnotsResult.explain_edge`.
+
+        Raises
+        ------
+        NotImplementedError
+            For every other result type.
+        """
+        from .explain import SUPPORTED
+
+        raise NotImplementedError(
+            f"explain_edge is supported for {SUPPORTED}, not " f"{type(self).__name__}"
+        )
+
     # ------------------------------------------------------------------
     # DoWhy bridge
     # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    # Latent-confounding corrections
+    # ------------------------------------------------------------------
+
+    def _max_lag(self):
+        return int(self.cg_tig.shape[2] - 1)
+
+    def _obs_slice(self):
+        """``(graph, d, max_lag)`` restricted to observed variables.
+
+        ``cg_tig`` carries extra C-node rows/columns when discovery ran with
+        ``include_C=True``; the deconfounding layer works on observed variables only.
+        """
+        d = self._df.shape[1]
+        max_lag = self._max_lag()
+        return self.cg_tig[:d, :d, : max_lag + 1], d, max_lag
+
+    def deconfound(self, **kwargs):
+        """Apply LUCID to this already-discovered graph, returning a ``LucidResult``.
+
+        Reuses this result's skeleton instead of re-running discovery: LUCID runs the
+        same base engine on both branches, so the routing decision never changes what
+        would be discovered, making reuse exact. Equivalent to
+        ``run_lucid(df, max_lag, discovery=self)``.
+
+        Compatibility is checked where the information is recorded -- a ``num_lags``
+        mismatch raises, differing ``alpha``/``include_C`` warn. See
+        :func:`~causalts.confounders.run_lucid`.
+        """
+        from .confounders.routed_deconf import run_lucid
+
+        self._warn_if_seams("deconfound()")
+        self._warn_if_unseen_pairs("deconfound()", kept=False)
+        graph, _d, max_lag = self._obs_slice()
+        out = run_lucid(self._df, max_lag, discovery=self, **kwargs)
+        return out
+
+    def tetrad_filter(self, threshold=0.25):
+        """Drop lag-0 edges between variable pairs that share a latent factor.
+
+        A fixed (non-adaptive) deconfounding strategy, in contrast to
+        :meth:`deconfound`'s regime-adaptive routing. Returns a **new result of the
+        same type** with the pruned graph, so it chains:
+        ``res.tetrad_filter().deconfound()``.
+        """
+        from .utils.tetrad import apply_tetrad_lag0_filter
+
+        self._warn_if_unseen_pairs("tetrad_filter()")
+        pruned = apply_tetrad_lag0_filter(
+            self.cg_tig, self._df, list(self._df.columns), threshold=threshold
+        )
+        return self._with_graph(pruned)
+
+    def pds_filter(self, alpha=1e-10):
+        """Prune edges that fail a post-double-selection test against observed controls.
+
+        Returns a **new result of the same type**. Note this conditions on *observed*
+        variables only -- it does not make an unobserved common cause observable.
+        """
+        from .confounders.routed_deconf import pds_filter as _pds
+
+        self._warn_if_seams("pds_filter()")
+        self._warn_if_unseen_pairs("pds_filter()")
+        graph, d, max_lag = self._obs_slice()
+        filtered = np.asarray(_pds(self._df, graph, max_lag, alpha=alpha))
+        # The filter tests observed variables only. Write its verdicts back into
+        # the full graph, so C-node cells it never tested are kept and the shape
+        # is unchanged -- a cropped graph would read as a reshape, and a CDNOTS
+        # result would stop rendering its CPDAG (dropping untouched o-o pairs).
+        full = np.array(self.cg_tig, copy=True)
+        full[:d, :d, : max_lag + 1] = filtered
+        return self._with_graph(full)
+
+    def _warn_if_unseen_pairs(self, what, kept=True):
+        """Warn when the full graph has adjacencies ``cg_tig`` does not hold.
+
+        With :attr:`graph_marks` set, ``cg_tig`` carries only the directed
+        edges; ``what`` reads ``cg_tig``, so it never tests the unresolved
+        pairs. ``kept``: whether its result carries them forward in the marks
+        (the filters) or drops them (``deconfound()``, whose LUCID result has
+        no marks).
+        """
+        if getattr(self, "graph_marks", None) is None:
+            return
+        unresolved = unresolved_marks(
+            self.to_marks(), list(self.var_names), present=self.cg_tig
+        )
+        if unresolved:
+            pairs = ", ".join(
+                f"{u['a']} {u['mark']} {u['b']} (lag {u['lag']})"
+                for u in unresolved[:5]
+            )
+            more = f" and {len(unresolved) - 5} more" if len(unresolved) > 5 else ""
+            fate = (
+                "are neither tested nor removed and stay in to_marks()"
+                if kept
+                else "are not tested and are absent from the returned result"
+            )
+            warnings.warn(
+                f"{what} reads cg_tig, which holds only the directed edges: the "
+                f"unresolved adjacencies {pairs}{more} {fate}.",
+                UserWarning,
+                stacklevel=3,
+            )
+
+    def _warn_if_seams(self, what, entity_id=None):
+        """Warn when discovery ran on pooled blocks that ``what`` will join.
+
+        Discovery shifted lags within ``block_id`` runs; the post-hoc methods
+        re-embed ``_df`` as one series, so their lagged rows span the seams.
+        With ``entity_id`` (panel effect estimation, whose lags never cross
+        entities) no warning is needed when runs and entities coincide (each
+        run is exactly one entity), so every seam is an entity boundary.
+        """
+        block_id = getattr(self, "block_id", None)
+        if block_id is None or len(block_id) == 0:
+            return
+        from .utils._embedding import block_run_ids
+
+        runs = block_run_ids(block_id)
+        if entity_id is not None and len(entity_id) == len(runs):
+            import pandas as pd
+
+            # list(), not np.asarray: equal-length tuple labels would become
+            # a 2-D array (as check_entity_id also avoids).
+            ent = pd.factorize(pd.Series(list(entity_id), dtype=object))[0]
+            # Silent only when runs and entities coincide: each run holds one
+            # entity and each entity one run, so every discovery seam is an
+            # entity boundary (which the panel embedding never lags across).
+            runs_arr = np.asarray(runs)
+            per_run = pd.Series(ent).groupby(runs_arr).nunique()
+            per_entity = pd.Series(runs_arr).groupby(ent).nunique()
+            if bool((per_run == 1).all()) and bool((per_entity == 1).all()):
+                return
+        if int(runs.max()) > 0:
+            warnings.warn(
+                f"{what} re-embeds the pooled data as one series and does not "
+                f"honour block_id: its lagged rows span the block seams that "
+                f"discovery kept apart. Run it on a single contiguous block.",
+                UserWarning,
+                stacklevel=3,
+            )
+
+    def _with_graph(self, graph):
+        """Shallow copy of this result carrying a *filtered* graph.
+
+        Assumes filter semantics, as from :meth:`tetrad_filter` and
+        :meth:`pds_filter`: ``graph`` only removes cells. A lag-0 direction
+        dropped from a symmetric pair is put back until both directions go,
+        and the CPDAG bookkeeping records removals only. Do not use it to
+        hand over an *oriented* graph: the orientation would be undone.
+        """
+        import copy
+
+        new = copy.copy(self)
+        new.cg_tig = np.asarray(graph)
+        new._scm_cache = {}
+        old, now = np.asarray(self.cg_tig), new.cg_tig
+        if old.ndim == 3 and now.ndim == 3 and old.shape[2] == now.shape[2]:
+            # A lag-0 pair present both ways is unresolved. A filter dropping
+            # one direction is not orientation evidence, so keep both cells
+            # until both directions are gone; otherwise the binary graph would
+            # turn the pair into an arrow while its marks still read `o-o`.
+            # Node counts may still differ (a caller passing an observed-only
+            # slice of an include_C result), so compare on the variables both
+            # graphs share.
+            d0 = min(old.shape[0], now.shape[0])
+            o0 = old[:d0, :d0, 0].astype(bool)
+            n0 = now[:d0, :d0, 0].astype(bool)
+            keep = o0 & o0.T & (n0 ^ n0.T)
+            if keep.any():
+                now = np.array(now, copy=True)
+                now[:d0, :d0, 0][keep] = old[:d0, :d0, 0][keep]
+                new.cg_tig = now
+        if old.shape == np.shape(now):
+            # Cells this and earlier filters removed (explain_edge reads it).
+            removed = old.astype(bool) & ~np.asarray(now).astype(bool)
+            prev = getattr(self, "filter_removed", None)
+            new.filter_removed = (
+                removed
+                if prev is None or prev.shape != removed.shape
+                else prev | removed
+            )
+        if hasattr(new, "cpdag_superseded"):
+            # A CDNOTS result renders from its stored CPDAG, whose `o-o` pairs
+            # CDNOTS+'s `cg_tig` drops. A filter only removes cells, so record
+            # them and keep rendering from the CPDAG with those cells zeroed:
+            # pairs the filter never touched survive. Anything else (an added
+            # cell, a reshaped graph, an earlier supersession) cannot be laid
+            # over the CPDAG, so rendering falls back to `cg_tig`.
+            old_b, now_b = old.astype(bool), now.astype(bool)
+            prev = getattr(self, "cpdag_removed", None)
+            if (
+                getattr(self, "cpdag_superseded", False)
+                or old_b.shape != now_b.shape
+                or (now_b & ~old_b).any()
+            ):
+                new.cpdag_superseded = True
+                new.cpdag_removed = None
+            else:
+                removed = old_b & ~now_b
+                new.cpdag_removed = removed if prev is None else (prev | removed)
+        stored = getattr(self, "graph_marks", None)
+        if stored is not None and old.ndim == 3 and now.ndim == 3:
+            # The full graph's marks: a directed edge the filter removed goes
+            # from them too (with its lag-0 mirror). Unresolved pairs are not
+            # in cg_tig, so a filter cannot reach them. A reshaped graph (an
+            # observed-only slice, say) gets marks of its own shape: the
+            # shared cells carried over, any cell outside them read from it.
+            src = np.asarray(stored)
+            sh = tuple(min(a, b, c) for a, b, c in zip(src.shape, old.shape, now.shape))
+            marks = np.full(now.shape, "", dtype="<U3")
+            marks[now.astype(bool)] = "-->"
+            if now.shape[2] and now.shape[0]:
+                m0 = now[:, :, 0].astype(bool)
+                marks[:, :, 0][m0.T & ~m0] = "<--"
+            marks[: sh[0], : sh[1], : sh[2]] = src[: sh[0], : sh[1], : sh[2]]
+            o_s = old[: sh[0], : sh[1], : sh[2]].astype(bool)
+            n_s = now[: sh[0], : sh[1], : sh[2]].astype(bool)
+            for i, j, k in zip(*np.nonzero(o_s & ~n_s)):
+                if marks[i, j, k] == "-->":
+                    marks[i, j, k] = ""
+                    if k == 0 and marks[j, i, 0] == "<--":
+                        marks[j, i, 0] = ""
+            new.graph_marks = marks
+        pag = getattr(self, "pag", None)
+        if pag is not None:
+            # Marks describe edges: wherever an edge's presence or direction
+            # changed, re-render the mark from the new graph. Cells whose edges
+            # did not change keep theirs -- a `<->` has no binary edge for a
+            # filter to remove, so it is left alone.
+            pag = np.array(pag, copy=True)
+            d = min(pag.shape[0], now.shape[0])
+            for i in range(d):
+                for j in range(i + 1, d):
+                    was = (bool(old[i, j, 0]), bool(old[j, i, 0]))
+                    is_ = (bool(now[i, j, 0]), bool(now[j, i, 0]))
+                    if was == is_:
+                        continue
+                    pag[i, j, 0], pag[j, i, 0] = {
+                        (False, False): ("", ""),
+                        (True, False): ("-->", "<--"),
+                        (False, True): ("<--", "-->"),
+                        (True, True): ("o-o", "o-o"),
+                    }[is_]
+            for k in range(1, min(pag.shape[2], now.shape[2])):
+                for i in range(d):
+                    for j in range(d):
+                        if bool(old[i, j, k]) != bool(now[i, j, k]):
+                            pag[i, j, k] = "-->" if now[i, j, k] else ""
+            new.pag = pag
+            if stored is not None:
+                # A PAG result's full graph is its PAG: one record, not two.
+                new.graph_marks = pag
+        if getattr(new, "unresolved_adjacencies", None) is not None:
+            new.unresolved_adjacencies = unresolved_marks(
+                new.to_marks(), list(new.var_names), present=new.cg_tig
+            )
+        return new
+
+    #: Which cells the algorithm's search domain held, before knowledge: a
+    #: boolean array like :attr:`cg_tig`, ``searched_mask[cause, effect, lag]``
+    #: true when its own settings (lag window, ``tau_min``, ``target_var``,
+    #: raw ``link_assumptions``, C-node rows) let it consider that cell. A cell
+    #: a test screened out counts as searched. ``None``: every cell of the
+    #: window when :attr:`searches_full_window` is true, and nothing
+    #: otherwise. Read by :meth:`check_knowledge`.
+    searched_mask = None
+
+    #: Whether the algorithm searched every cell of its lag window (CDNOTS /
+    #: CDNOTS+). Without a :attr:`searched_mask`, :meth:`check_knowledge` reads
+    #: an empty cell as absent only when this is true, and as not searched
+    #: otherwise.
+    searches_full_window = False
+
+    #: Cells whose CI query could not be run (too few complete rows, a
+    #: numerical failure): a boolean array like :attr:`cg_tig`, or ``None``.
+    #: :meth:`check_knowledge` reports constraints on them as unresolved.
+    untestable_mask = None
+
+    #: Whether the run searched lag-0 links between variables (Cedar:
+    #: ``include_lag0``; tigramite: ``tau_min == 0``). ``None``: not recorded,
+    #: and :meth:`check_knowledge` infers it from :attr:`searched_mask`.
+    searches_lag0 = None
+
+    #: Names in :attr:`var_names` that the algorithm generated rather than
+    #: read from the data (Cedar's time-index C nodes, e.g. ``C_lin``). The
+    #: run compiled ``knowledge=`` over the other names, so
+    #: :meth:`check_knowledge` does too: no constraint expands onto these
+    #: nodes, and a constraint naming one raises. Empty for most algorithms.
+    internal_var_names = ()
+
+    #: The full graph as tigramite marks, when :attr:`cg_tig` holds only its
+    #: directed edges (tigramite PAGs): :meth:`to_marks` returns it and
+    #: :meth:`to_binary` renders unresolved pairs from it. ``None`` elsewhere.
+    graph_marks = None
 
     def _bridge(self):
         from .effects.wrap import wrap_graph
@@ -313,9 +833,10 @@ class CausalResult:
     def _c_names_of(self, g):
         """Names of the C nodes in ``g``'s trailing dimensions, or ``None``.
 
-        ``c_node_names`` when discovery recorded them, else ``C`` (or ``C1``,
-        ``C2``, ...) when it ran with ``include_C=True``. Used by
-        :meth:`plot_interactive` to label the C nodes.
+        Labelled as :meth:`plot` labels them: ``c_node_names`` when discovery
+        recorded them, else ``C`` (or ``C1``, ``C2``, ...) when it ran with
+        ``include_C=True``. ``None`` leaves an extra dimension undeclared, so the
+        effect bridge treats it as a possibly missing column.
         """
         n_extra = np.shape(g)[0] - len(self.var_names)
         if n_extra <= 0:
@@ -843,72 +1364,3 @@ class CausalResult:
         causalts.effects.wrap.WrappedGraph.summary
         """
         return self._bridge().summary(mechanism_type=mechanism_type, top_k=top_k)
-
-    # ------------------------------------------------------------------
-    # Latent-confounding corrections
-    # ------------------------------------------------------------------
-
-    def _max_lag(self):
-        return int(self.cg_tig.shape[2] - 1)
-
-    def _obs_slice(self):
-        """``(graph, d, max_lag)`` restricted to observed variables.
-
-        ``cg_tig`` carries extra C-node rows/columns when discovery ran with
-        ``include_C=True``; the deconfounding layer works on observed variables only.
-        """
-        d = self._df.shape[1]
-        max_lag = self._max_lag()
-        return self.cg_tig[:d, :d, : max_lag + 1], d, max_lag
-
-    def deconfound(self, **kwargs):
-        """Apply LUCID to this already-discovered graph, returning a ``LucidResult``.
-
-        Reuses this result's skeleton instead of re-running discovery: LUCID runs the
-        same base engine on both branches, so the routing decision never changes what
-        would be discovered, making reuse exact. Equivalent to
-        ``run_lucid(df, max_lag, discovery=self)``.
-
-        Compatibility is checked where the information is recorded -- a ``num_lags``
-        mismatch raises, differing ``alpha``/``include_C`` warn. See
-        :func:`~causalts.confounders.run_lucid`.
-        """
-        from .confounders.routed_deconf import run_lucid
-
-        graph, _d, max_lag = self._obs_slice()
-        return run_lucid(self._df, max_lag, discovery=self, **kwargs)
-
-    def tetrad_filter(self, threshold=0.25):
-        """Drop lag-0 edges between variable pairs that share a latent factor.
-
-        A fixed (non-adaptive) deconfounding strategy, in contrast to
-        :meth:`deconfound`'s regime-adaptive routing. Returns a **new result of the
-        same type** with the pruned graph, so it chains:
-        ``res.tetrad_filter().deconfound()``.
-        """
-        from .utils.tetrad import apply_tetrad_lag0_filter
-
-        pruned = apply_tetrad_lag0_filter(
-            self.cg_tig, self._df, list(self._df.columns), threshold=threshold
-        )
-        return self._with_graph(pruned)
-
-    def pds_filter(self, alpha=1e-10):
-        """Prune edges that fail a post-double-selection test against observed controls.
-
-        Returns a **new result of the same type**. Note this conditions on *observed*
-        variables only -- it does not make an unobserved common cause observable.
-        """
-        from .confounders.routed_deconf import pds_filter as _pds
-
-        graph, _d, max_lag = self._obs_slice()
-        return self._with_graph(_pds(self._df, graph, max_lag, alpha=alpha))
-
-    def _with_graph(self, graph):
-        """Shallow copy of this result carrying a different graph."""
-        import copy
-
-        new = copy.copy(self)
-        new.cg_tig = np.asarray(graph)
-        new._scm_cache = {}
-        return new

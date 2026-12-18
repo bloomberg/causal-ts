@@ -1031,7 +1031,7 @@ def test_parcorr_batch_accepts_numpy_and_torch_indices(be, method, kind):
 def _collinear_cases():
     rng = np.random.default_rng(8)
     x, e, z = rng.normal(size=(3, 100))
-    yield "in_span", np.column_stack([x, x + 0.2 * e, z, z + 1e-6 * x]), (0, 1, [2, 3])
+    yield "codex", np.column_stack([x, x + 0.2 * e, z, z + 1e-6 * x]), (0, 1, [2, 3])
     rng = np.random.default_rng(9)
     a, b, c, d = rng.normal(size=(4, 150))
     yield "dup", np.column_stack([a, a + 0.3 * b, c, c.copy(), d]), (0, 1, [2, 3, 4])
@@ -1060,7 +1060,7 @@ def test_parcorr_near_collinear_conditioning_matches_torch(method, path):
         for b in BACKENDS:
             ci = ParCorr(data, device="cpu", method=method, backend=b)
             p, rho = ci(X, Y, Z) if path == "scalar" else ci.batch_test([(X, Y, Z)])[0]
-            if name == "in_span":
+            if name == "codex":
                 # X = 1e6 * (Z[1] - Z[0]) lies in the span of Z, so X is
                 # independent of Y given Z and every float64 rho is rounding
                 # (PartialCorr's is -2e-3); float32 kept rho = 0.98 (p 3e-72)

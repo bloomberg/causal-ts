@@ -64,7 +64,7 @@ def test_cache(independent_data):
 
 
 def test_multivariate_x_tests_x_against_y():
-    """it took the partial correlation of columns 0 and 1 of [X, Y, Z],
+    """It took the partial correlation of columns 0 and 1 of [X, Y, Z],
     so with two X columns it tested X[0] against X[1]."""
     rng = np.random.default_rng(0)
     n = 500
