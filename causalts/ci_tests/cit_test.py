@@ -36,6 +36,17 @@ def stable_seed(*parts):
     return int.from_bytes(h, "big") % (2**32)
 
 
+def _cache_float(v):
+    return float(v) if v != "" else np.nan
+
+
+def _read_cache_csv(path):
+    """Read a CI cache CSV with its p-values and statistics exactly as written:
+    pandas < 3's default float parser can be one ulp off, so a cache hit would
+    differ from the computed value."""
+    return pd.read_csv(path, converters={"pval": _cache_float, "stats": _cache_float})
+
+
 def _hash_array(data):
     """MD5 of an array's shape, dtype and contents, used as the cache key.
 
@@ -408,7 +419,7 @@ class CIT_Base(object):
             self.cache_file = os.path.join(cache_dir, f"{self.data_hash}.csv")
             if os.path.exists(self.cache_file):
                 self.pvalue_cache = (
-                    pd.read_csv(self.cache_file)
+                    _read_cache_csv(self.cache_file)
                     .drop_duplicates()
                     .set_index(["key", "param_hash"])
                     .apply(lambda row: row.values.tolist(), axis=1)
@@ -546,7 +557,7 @@ class CIT_Base(object):
         """
         if self.cache_file is not None:
             self.pvalue_cache = (
-                pd.read_csv(self.cache_file)
+                _read_cache_csv(self.cache_file)
                 .set_index(["key", "param_hash"])
                 .apply(lambda row: row.values.tolist(), axis=1)
                 .to_dict()
@@ -659,7 +670,7 @@ class CIT_Base(object):
             self.cache_file = os.path.join(self.cache_dir, f"{self.data_hash}.csv")
             if os.path.exists(self.cache_file):
                 self.pvalue_cache = (
-                    pd.read_csv(self.cache_file)
+                    _read_cache_csv(self.cache_file)
                     .drop_duplicates()
                     .set_index(["key", "param_hash"])
                     .apply(lambda row: row.values.tolist(), axis=1)

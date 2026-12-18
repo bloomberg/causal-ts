@@ -1165,7 +1165,10 @@ def test_data_preview_truncates_wide_data(tmp_path):
     )
     text, p = _parse(out)
     i = text.index("First and last rows")
-    preview = text[i:]
+    # Stop at the next section: later sections embed a base64 PNG whose text
+    # can contain "v10" by chance.
+    end = text.find("<section", i)
+    preview = text[i:] if end < 0 else text[i:end]
     assert "v0" in preview and "v19" in preview and "v10" not in preview
     assert "30 rows × 20 columns" in preview
 

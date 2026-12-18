@@ -383,6 +383,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* The on-disk CI test cache (`cache_dir=`) read p-values back up to one ulp off
+  under pandas < 3, so a cache hit could differ from the computed value; it now
+  reads them exactly.
 * Cedar lag selection: one NaN lag p-value made every BH-FDR adjusted p-value
   NaN, so no lag was selected for any pair. Untestable cells now sit outside
   the family and are never selected, with a warning that counts them.
