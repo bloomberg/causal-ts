@@ -34,7 +34,7 @@ from itertools import combinations
 import numpy as np
 import pandas as pd
 
-from .phase3_utils import _C_PRESET_LABELS, make_c_array
+from .phase3_utils import _C_PRESET_LABELS, _check_c_array_length, make_c_array
 
 
 def _prepare_embedded_data(df, num_lags, include_C, c_preset, c_array):
@@ -49,6 +49,7 @@ def _prepare_embedded_data(df, num_lags, include_C, c_preset, c_array):
             C_data = np.asarray(c_array, dtype=float)
             if C_data.ndim == 1:
                 C_data = C_data.reshape(-1, 1)
+            _check_c_array_length(C_data.shape[0], T)
             c_node_names = None
         elif c_preset is not None:
             C_data = make_c_array(T, c_preset)

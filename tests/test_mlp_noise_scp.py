@@ -21,6 +21,7 @@ from causalts.synthetic_data.synthetic_datasets import (
     DegenerateSCPError,
     IllConditionedSCPError,
     RejectedSCPError,
+    SCPGraphGenerator,
     UnstableSCPError,
     _has_interaction_target,
     _scale_edge_activity,
@@ -126,6 +127,24 @@ class TestGenerateMLPSCP:
             b = generate_mlp_scp(6, 200, seed, max_lag=3)
             assert np.isfinite(b["df"].values).all()
             assert b["meta"]["max_over_mean"] <= 30.0
+
+    def test_meta_n_links_is_realised_count(self):
+        # meta["n_links"] recorded the requested 10 while 6 were realised.
+        # Keys and meanings follow generate_scp.
+        for cf in (0.0, 0.1):
+            b = generate_mlp_scp(4, 300, 0, max_lag=2, n_links=10, contemp_fraction=cf)
+            n_cross = sum(
+                1 for j, pl in b["links"].items() for (i, _l), _c, _f in pl if i != j
+            )
+            meta = b["meta"]
+            assert meta["n_links"] == meta["n_cross_edges_realised"] == n_cross == 10
+            assert meta["n_links_requested"] == 10
+        b = generate_mlp_scp(5, 300, 0, max_lag=2)
+        n_cross = sum(
+            1 for j, pl in b["links"].items() for (i, _l), _c, _f in pl if i != j
+        )
+        assert b["meta"]["n_links_requested"] is None
+        assert b["meta"]["n_links"] == b["meta"]["n_cross_edges_realised"] == n_cross
 
     def test_self_loops_stay_linear(self):
         """Self-loops are the AR backbone and must not become MLPs."""
@@ -894,6 +913,45 @@ class TestRoundFourFixes:
             10, 300, 0, topology="erdos_renyi", mechanism="linear", n_links=45
         )
         assert b["meta"]["n_cross_edges_realised"] == 45
+
+    def test_scp_topology_keeps_n_links_with_contemp_fraction(self):
+        # contemp_fraction > 0 used to shrink n_links=10 on 4 variables to 6
+        # (the N(N-1)/2 cap applied to the whole budget, not the lag-0 share).
+        for cf in (0.0, 0.1, 0.5):
+            b = generate_scp(
+                4,
+                300,
+                0,
+                n_links=10,
+                contemp_fraction=cf,
+                max_lag=2,
+                mechanism="linear",
+            )
+            assert b["meta"]["n_cross_edges_realised"] == 10
+
+    @pytest.mark.parametrize(
+        "make",
+        [
+            lambda: generate_scp(1, 100, 0, mechanism="linear"),
+            lambda: generate_scp(1, 100, 0, mechanism="linear", density="dense"),
+            lambda: generate_mlp_scp(1, 100, 0),
+            lambda: SCPGraphGenerator(1).sample(seed=0, T=100),
+        ],
+    )
+    def test_univariate_default_budget_is_feasible(self, make):
+        # The default link count for n_vars=1 was 1, which the link-budget
+        # check rejects; one variable has no pair, so the default is now 0.
+        b = make()
+        assert b["df"].shape == (100, 1)
+        assert all(i == 0 for (i, _l), _c, _f in b["links"][0])
+
+    @pytest.mark.parametrize("n_links,max_lag", [(13, 2), (7, 0)])
+    def test_scp_topology_infeasible_n_links_raises(self, n_links, max_lag):
+        # 4 variables hold 12 cross links, or 6 acyclic lag-0 ones at max_lag=0.
+        with pytest.raises(ValueError, match="topology='scp'"):
+            generate_scp(
+                4, 300, 0, n_links=n_links, max_lag=max_lag, mechanism="linear"
+            )
 
     def test_scale_frac_reports_saturation(self):
         b = generate_scp(

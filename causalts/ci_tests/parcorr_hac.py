@@ -17,8 +17,8 @@ are autocorrelated or heteroskedastic the classic t-test is over-confident
 The statistics live in :mod:`causalts.ci_tests._hac`; this class adds the
 CI-test interface (column indices, caching, NaN handling).
 
-Calibration (1000 replicates per cell, AR(1) residuals in X and Y, 0 or 2
-conditioning variables, n in {60, 100, 250}), rejection rate at a nominal 5%:
+Calibration (1000 replicates per cell, AR(1) residuals in X and Y, ``|Z|`` in
+{0, 2}, n in {60, 100, 250}), rejection rate at a nominal 5%:
 
 ==============  ============  ============  ==============
 residual AR      parcorr       parcorr-hac   unrestricted
@@ -75,17 +75,18 @@ class ParCorrHAC(CIT_Base):
         with no autocorrelation correction). ``None`` (default) uses the
         Andrews AR(1) plug-in.
     min_resid_df : int, optional
-        Below this many residual degrees of freedom
-        (``n - rank([1, Z]) - 1``) the HAC variance is unreliable, so the test
-        falls back to the classic partial-correlation t-test (as ``parcorr``)
-        and warns once per instance. With fewer than 1 the p-value is NaN, which
-        callers treat as "not independent" (an edge is kept). Default 30.
+        Below this many residual degrees of freedom (``n - rank([1, Z]) -
+        1``) the HAC variance is unreliable, so the test falls back to the
+        classic partial-correlation t-test (as ``parcorr``) and warns once
+        per instance. With fewer than 1 the p-value is NaN, which callers
+        treat as "not independent" (an edge is kept). Default 30.
     **kwargs
         Passed to :class:`CIT_Base` (``min_samples``, ``cache_dir``, ...).
 
     Notes
     -----
-    ``__call__`` returns ``(p_value, partial_correlation)``, as ``ParCorr`` does.
+    Returns of ``__call__`` are ``(p_value, partial_correlation)``, as for
+    ``ParCorr``.
 
     Rows with a missing value in a tested column are dropped (pairwise
     complete); the long-run variance then treats the remaining rows as
@@ -102,9 +103,8 @@ class ParCorrHAC(CIT_Base):
     def variance(self):
         """``"hac"``, or ``"iid"`` once any test fell back to the t-test.
 
-        Read by :mod:`causalts.latent.exclusivity`, which skips its
-        serial-dependence warning for a HAC variance; after a fallback the
-        i.i.d. t-test answered some queries, so the warning applies again.
+        After a fallback the i.i.d. t-test answered some queries, so a
+        caller cannot treat every p-value as HAC-based.
         """
         return "iid" if self._used_ttest else "hac"
 

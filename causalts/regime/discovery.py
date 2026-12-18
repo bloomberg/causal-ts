@@ -12,6 +12,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
+from .._warnings import external_stacklevel
 from .aggregation import aggregate
 from .config import RegimeConfig, RegimeParams
 from .detection import (
@@ -58,7 +59,11 @@ def run_regime_discovery(
     regime_labels : np.ndarray, optional
         Pre-computed regime labels (T,). Overrides detector.
     verbose : bool
-        Print progress.
+        Log progress (samples, segments and edges per regime) through the
+        ``causalts.regime.discovery`` logger at ``INFO`` level, and failed
+        segments at ``WARNING``. Python's default logging shows only
+        ``WARNING`` and above, so to see the ``INFO`` lines call, e.g.,
+        ``logging.basicConfig(level=logging.INFO)`` first.
 
     Returns
     -------
@@ -88,6 +93,14 @@ def run_regime_discovery(
     UserWarning
         If ``discovery_fn`` raises on some segments but not all, once, with
         the number that failed and the first error.
+    UserWarning
+        If ``config.buffer > 0`` with a detector that returns segments itself
+        (``detect_segments``, e.g. ``PeltRegimeDetector``): its segments are
+        used as returned, so the buffer is not applied.
+    UserWarning
+        If no regime has a segment of at least the minimum length
+        (``config.min_segment_length``, or ``2 * max_lag + 30`` by default),
+        so discovery never runs and the returned graph is empty.
     """
     if config is None:
         config = RegimeConfig()
@@ -123,6 +136,16 @@ def run_regime_discovery(
     )
 
     if use_direct_segments:
+        if config.buffer:
+            warnings.warn(
+                f"RegimeConfig.buffer={config.buffer} is ignored: "
+                f"{type(detector).__name__} returns its segments itself "
+                "(detect_segments), and they are used as returned, without "
+                "lag-buffer rows. Pass regime_labels=detector.assign(df) to "
+                "apply the buffer.",
+                UserWarning,
+                stacklevel=external_stacklevel(),
+            )
         all_segments = detector.detect_segments(df)
         labels = np.zeros(len(df), dtype=np.int32)
         for seg in all_segments:
@@ -350,7 +373,20 @@ def run_regime_discovery(
     metadata = {"regime_weights": regime_weights, "failed_segments": failed_segments}
 
     if not regime_graphs:
-        # No regimes produced results — return empty graph
+        # No regime had a segment long enough to run discovery on (a regime
+        # whose segments all failed raised above): warn, then return an empty
+        # graph, which would otherwise look like a real "no edges found".
+        min_lens = sorted(
+            {config.min_segment_length or (2 * p.max_lag + 30) for p in regime_params}
+        )
+        min_len_str = " or ".join(str(m) for m in min_lens)
+        warnings.warn(
+            f"No regime has a segment of at least {min_len_str} rows, so "
+            "discovery ran on no segment and the returned graph is empty. Lower "
+            "RegimeConfig(min_segment_length=...) or use fewer regimes.",
+            UserWarning,
+            stacklevel=2,
+        )
         max_lag_global = max(p.max_lag for p in regime_params) + 1
         return RegimeResult(
             cg_tig=np.zeros((d, d, max_lag_global), dtype=np.int8),

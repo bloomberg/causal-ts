@@ -260,7 +260,8 @@ def test_cropped_cdnots_graph_with_context_metadata_keeps_observed_variables():
     )
     tab = lead_lag_profile(res).table
     assert list(zip(tab.cause, tab.effect)) == [("a", "b")]
-    # a context-node-sized tail that is NOT a data column is still dropped (Cedar layout)
+    # a context-node-sized tail that is not a data column is still dropped
+    # (Cedar layout)
     cedar = SimpleNamespace(
         cg_tig=np.zeros((3, 3, 4), dtype=int),
         var_names=["a", "b", "C"],

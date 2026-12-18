@@ -31,7 +31,7 @@
 # |---|---|---|
 # | `partial_dcor` | Unbiased dcor on Y(t) residualised on Y(t-1) | **Default** — removes AR-mediated lag inflation; best for hub-heavy graphs |
 # | `dcor` | Unbiased U-centered dcor | General nonlinear |
-# | `dcor_biased` | Biased distance correlation | Comparison with the unbiased estimator; no speed advantage |
+# | `dcor_biased` | Biased distance correlation | No asymptotic null: needs `lag_pvalue_method="circular_shift"` (not compared below) |
 # | `pearson` | Pearson correlation | Confirmed linear data; fastest |
 #
 # | `lag_pvalue_method` | Type | Best when |
@@ -59,7 +59,6 @@ from causalts.ci_tests import ParCorr
 from causalts.cedar import run_cedar
 from causalts.utils import evaluate_graph
 
-
 # %% [markdown]
 # ## Dataset: Cascade Network (ex3, d=11)
 #
@@ -73,16 +72,18 @@ ground_truth = result["ground_truth"]
 print(f"Dataset: {df.shape[0]} × {df.shape[1]} variables")
 print(f"Variables: {list(df.columns)}")
 
-
 # %% [markdown]
 # ## 1. Compare `lag_method`
 #
 # Timings are wall-clock for a single run. The first dcor-based method in the loop
-# (`dcor_biased`) also pays a one-off setup cost, so its time is inflated; run warm,
-# `dcor_biased` is still slower than `dcor` (about 0.11 s vs 0.07 s on this data).
+# (`dcor`) also pays a one-off setup cost, so its time is inflated.
+#
+# `dcor_biased` is left out: the biased distance correlation has no asymptotic null, so
+# the default `lag_pvalue_method="t_test"` refuses it, and `circular_shift` cannot pass
+# the BH correction at this size (see section 2).
 
 # %%
-lag_methods = ["pearson", "dcor_biased", "dcor", "partial_dcor"]
+lag_methods = ["pearson", "dcor", "partial_dcor"]
 records = []
 results_by_method = {}
 
@@ -115,10 +116,9 @@ for lag_method in lag_methods:
 results_by_method["partial_dcor"].plot_lag_importance(figsize=(10, 8))
 plt.show()
 
-
-# %%
+# %% stale_check={"timing_columns": ["Time"]}
 df_res = pd.DataFrame(records)
-colors = ["#6b7280", "#00B5AD", "#4B44B8", "#B8860B"]
+colors = ["#6b7280", "#4B44B8", "#B8860B"]
 x = np.arange(len(lag_methods))
 
 fig, axes = plt.subplots(1, 3, figsize=(13, 4))
@@ -136,15 +136,14 @@ plt.show()
 
 print(df_res[["lag_method", "F1", "Precision", "Recall", "SHD", "n_tests", "Time"]].to_string(index=False))
 
-
 # %% [markdown]
 # ## 2. Compare `lag_pvalue_method`
 #
 # `t_test` is analytic. `circular_shift` runs permutations that preserve the target's
 # autocorrelation, which gives better-calibrated p-values for a single test, but it is
 # slow and interacts poorly with the Benjamini-Hochberg (BH) FDR correction that
-# Phase 0 applies across all lag hypotheses. This section uses `lag_method="dcor"`
-# because the permutation test compares raw (not residualised) distance correlations.
+# Phase 0 applies across all lag hypotheses. This section uses `lag_method="dcor"`;
+# both tests test that score (the circular shift recomputes it on each shifted target).
 #
 # > **Why `circular_shift` can find no cross-variable edges here:** With 200
 # > permutations the smallest achievable p-value is 1/201 ≈ 0.005. Phase 0 tests
@@ -163,7 +162,7 @@ print(df_res[["lag_method", "F1", "Precision", "Recall", "SHD", "n_tests", "Time
 # > `n_permutations` so that 1/(n_permutations+1) is below α/m (more than ≈6,600 here;
 # > the cost grows linearly with `n_permutations`).
 
-# %%
+# %% stale_check={"timing_columns": ["Time"]}
 pvalue_methods = ["t_test", "circular_shift"]
 records_pv = []
 edge_split = {}   # method -> (cross-variable edges, AR self-loops)
@@ -215,7 +214,6 @@ print(f"Hypotheses at the permutation floor 1/201: {int(np.isclose(cs_pvals, p_f
 t_ratio = records_pv[1]["Time"] / records_pv[0]["Time"]
 print(f"circular_shift / t_test runtime: {t_ratio:.0f}x")
 
-
 # %% [markdown]
 # ## Recommendations
 #
@@ -225,8 +223,8 @@ print(f"circular_shift / t_test runtime: {t_ratio:.0f}x")
 # |---|---|
 # | `partial_dcor` | **Default** — removes AR-mediated lag inflation; best overall, especially hub-heavy graphs |
 # | `dcor` | Alternative for general nonlinear data |
-# | `dcor_biased` | Comparison only; slower and less accurate than `dcor` on this dataset |
-# | `pearson` | Data is confirmed linear (see Ramsey RESET below); fastest |
+# | `dcor_biased` | Comparison only; no asymptotic null, so it needs `lag_pvalue_method="circular_shift"` |
+# | `pearson` | Data is confirmed linear (see Ramsey RESET below); cheapest lag score, though below `partial_dcor` on this dataset (F1 0.873 vs 1.000, with 83 vs 76 CI tests) |
 #
 # **`lag_pvalue_method`:**
 #

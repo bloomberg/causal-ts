@@ -20,6 +20,12 @@ from causalts.plotting import (
     pairs_panel,
     plot_lag_dependence,
     compute_lag_dependence,
+    plot_lag_path,
+    plot_lag_probability,
+    plot_phase_links,
+    phase_links_from_lags,
+    phase_links_from_table,
+    plot_imputation,
     extract_subgraph,
     build_pvalue_matrix,
     set_theme,
@@ -114,7 +120,9 @@ and the links between them. Pass `node_size=0.2` for the old fixed size.
 
 ### `plot_time_series_graph`
 
-Time-unrolled DAG — variables are columns, time is the horizontal axis, lagged edges are arrows.
+Time-unrolled graph: one row per variable and one column per time slice, from
+`t-tau_max` on the left to `t` on the right. Lagged links run between columns and
+contemporaneous links within a column.
 
 ```{eval-rst}
 .. autofunction:: causalts.plotting._core.plot_time_series_graph
@@ -294,7 +302,9 @@ fig.legend(handles=list({h.get_label(): h for h in handles}.values()), loc="lowe
 
 ### `plot_metrics_summary`
 
-Bar chart of Precision, Recall, F1, and SHD for one or more results.
+Horizontal bar chart of evaluation metrics (default Precision, Recall, F1 and SHD) for
+one discovered graph against the true graph; `metrics=` picks other keys of
+`evaluate_graph`, and `level="pair"` scores pairs instead of lags.
 
 ```{eval-rst}
 .. autofunction:: causalts.plotting.compare.plot_metrics_summary
@@ -393,6 +403,14 @@ The `(d, d, max_lag+1)` score array behind `plot_lag_dependence`.
 .. autofunction:: causalts.plotting.lagplot.compute_lag_dependence
 ```
 
+## Lead-Lag Plots
+
+`plot_lag_path` (the lag of a source-target pair over time), `plot_lag_probability`
+(the probability of each lag over time) and `plot_phase_links` (seasonal phase-to-phase
+links, built with `phase_links_from_lags` or `phase_links_from_table`) draw the output
+of `causalts.experimental.leadlag`. They are documented, with examples, on the
+[lead-lag API page](leadlag.md).
+
 ## Imputation
 
 ### `plot_imputation`
@@ -408,25 +426,37 @@ optional overlay of the true values for synthetic data. See the
 
 ## Quick Examples
 
+`run_cdnots` adds the C node(s) (the time index used for nonstationarity) as the last
+row(s) of its graph unless you pass `include_C=False`. Below, `res` is a
+`run_cdnots(...)` result over the columns of `df`, and `ground_truth` covers those
+columns only.
+
 **Network plot from CDNOTS output:**
 ```python
 from causalts.plotting import plot_graph
 
 fig, ax = plot_graph(
-    graph=graph,                      # shape (d, d, max_lag+1)
-    val_matrix=val_matrix,            # optional: signed strengths in [-1, 1] → edge colour
-    var_names=list(df.columns) + ["C"],
+    graph=res.cg_tig,                       # shape (d + 1, d + 1, max_lag+1) with C
+    var_names=list(df.columns) + ["C"],     # drop "C" for include_C=False
 )
 fig.savefig("causal_graph.pdf", bbox_inches="tight")
 ```
 
-**TP/FP/FN comparison:**
+`res.plot()` does the same and labels and colours the C node(s) for you. A CDNOTS
+result has no `val_matrix`; pass one only when your method returns signed strengths
+in [-1, 1] (the tigramite runners' `res.val_matrix`, for example) to colour the edges.
+
+**TP/FP/FN comparison:** the two graphs need the same variables, so drop the C rows
+first (or run with `include_C=False`).
 ```python
 from causalts.plotting import compare_graphs, plot_metrics_summary
 
+d = df.shape[1]
+discovered = res.cg_tig[:d, :d]            # observed variables only
+
 fig, ax = compare_graphs(ground_truth, discovered, var_names=list(df.columns))
 
-fig2, ax2 = plot_metrics_summary(ground_truth, discovered)   # F1, precision, recall, …
+fig2, ax2 = plot_metrics_summary(ground_truth, discovered)   # F1, precision, recall, SHD
 ```
 
 **P-value diagnostic:**
@@ -434,7 +464,7 @@ fig2, ax2 = plot_metrics_summary(ground_truth, discovered)   # F1, precision, re
 from causalts.plotting import plot_pvalue_distribution
 
 fig, ax = plot_pvalue_distribution(
-    pvalue_matrix=res.pvalue_matrix,   # run_cdnots(..., return_pvals=True)
+    pvalue_matrix=res.pvalue_matrix[:d, :d],   # run_cdnots(..., return_pvals=True)
     graph_true=ground_truth,
     alpha_line=0.05,
 )

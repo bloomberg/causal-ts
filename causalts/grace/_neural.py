@@ -516,9 +516,6 @@ class GatedCausalDiscovery(LightningModule):
         # Optional [d, L] mask of the AR head's own-lag inputs (None = all used)
         self._ar_keep: Optional[torch.Tensor] = None
 
-        # Store gate values for get_estimated_graph
-        self._gate_values: Optional[np.ndarray] = None
-
     def _build_masks(self):
         """Build mask for self-loops at lag 0 and optionally all instantaneous."""
         m, Lp1 = self.num_vars, self.max_lag + 1
@@ -600,9 +597,6 @@ class GatedCausalDiscovery(LightningModule):
         gates = gates * self.gate_mask.float()
         if self._skeleton_mask is not None:
             gates = gates * self._skeleton_mask.float().to(gates.device)
-
-        # Store for get_estimated_graph
-        self._gate_values = gates.detach().cpu().numpy()
 
         # Encode: x -> [batch, cause, lag, hidden]
         if self.nonlinear_encoder:
@@ -950,7 +944,9 @@ class StabilitySelector:
         self._selections: List[np.ndarray] = (
             []
         )  # list of binary arrays [cause, lag, effect]
-        self._models: List[GatedCausalDiscovery] = []
+        # Last trained model, the warm start of the next run (earlier ones are
+        # not kept: only their gate selections are needed).
+        self._last_model: Optional[GatedCausalDiscovery] = None
         self._lambda_values: List[float] = []
         self._stability_scores: Optional[np.ndarray] = None
 
@@ -1034,7 +1030,7 @@ class StabilitySelector:
             accelerator = device
 
         self._selections = []
-        self._models = []
+        self._last_model = None
         self._lambda_values = []
 
         if self.seed is not None:
@@ -1107,8 +1103,8 @@ class StabilitySelector:
 
                 # Warm-start: copy encoder + decoders + gates from previous model
                 is_warm = False
-                if self.warm_start and self._models:
-                    prev = self._models[-1]
+                if self.warm_start and self._last_model is not None:
+                    prev = self._last_model
                     with torch.no_grad():
                         if hasattr(model, "encoder"):
                             model.encoder.load_state_dict(prev.encoder.state_dict())
@@ -1155,9 +1151,8 @@ class StabilitySelector:
                 if n_active > 0:
                     all_zero_this_lambda = False
 
-                # Store model on CPU
-                model = model.cpu()
-                self._models.append(model)
+                # Keep the model on CPU for the next warm start
+                self._last_model = model.cpu()
 
                 runs_done += 1
                 if verbose:

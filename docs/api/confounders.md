@@ -42,6 +42,24 @@ tutorial for a worked example.
    :members: top_factor_variables
 ```
 
+### Routes
+
+The router assigns each dataset one of three routes, read back as `res.regime`:
+
+| Route | What the residual spectrum shows | Correction (default `profile="adaptive"`) |
+| --- | --- | --- |
+| `"sparse"` | no factor above the Marchenko-Pastur no-factor null: confounders, if any, touch a few series (local latent forks) | post-double-selection (PDS) filter over observed controls on the base graph, at every lag |
+| `"sf"` | an intermediate share of the spectrum: a low-rank, hub-like (scale-free) confounder | as `"pervasive"`: lagged edges kept as discovered, lag-0 slice reconstructed by S-L |
+| `"pervasive"` | one or more dominant factors loading on most series | lagged edges kept as discovered (or re-found with `pervasive_lagged="factor_adjusted"`, below), lag-0 slice reconstructed by S-L |
+
+With `router="auto"` (default) the sparse boundary is derived from the
+Marchenko-Pastur null for the data's `d` and `T`, and the `"sf"`/`"pervasive"`
+boundary is a fixed threshold; `router="mp"` splits them by a volatility-clustering
+test instead. The `"sf"` and `"pervasive"` routes differ by default only in that
+`pervasive_lagged="factor_adjusted"` applies to `"pervasive"` alone; they get
+different filters with `profile="unconditional"` or `pervasive_filters=True` (see
+{func}`~causalts.confounders.routed_deconf.routed_deconfound`).
+
 ---
 
 ## Factor-adjusted lagged edges
@@ -54,7 +72,7 @@ benchmarks the gain is recall: adjusting recovers many true lagged edges but als
 some false ones (false positives rose in almost every benchmark cell), so expect more
 lagged edges, not fewer.
 `pervasive_lagged="factor_adjusted"` re-runs the lagged search with
-LUCID's private `FactorParCorr`, a partial correlation that
+LUCID's internal `FactorParCorr`, a partial correlation that
 also partials out principal-component factor scores:
 
 ```python
@@ -83,8 +101,8 @@ was chosen after seeing seeds 0–9 of the held-out families; seeds 10–19 alon
 
 | Suite | Units | ΔF1 | ΔSHD | Better / worse (F1) |
 |---|---|---|---|---|
-| Synthetic factor panel, network among the idiosyncratic parts | 53 | +0.233 | −7.5 | 53 / 0 |
-| LUCID out-of-distribution suite | 110 | +0.114 | −0.9 | 83 / 8 |
+| Factor panel, network among the idiosyncratic parts (`generate_factor_panel`) | 53 | +0.233 | −7.5 | 53 / 0 |
+| LUCID OOD suite (sparse confounders, pervasive factors, GARCH) | 110 | +0.114 | −0.9 | 83 / 8 |
 | Expanded LUCID benchmark, 8 held-out families (20 seeds) | 754 | +0.073 | −1.0 | 400 / 123 |
 
 Three held-out families lose even on the pervasive route, though only on a few units:
@@ -110,10 +128,13 @@ factor_adjusted, so there is no automatic switch.
 
 Limitations. The factor proxies are estimated, so confounding through a persistent
 factor is removed only approximately. The leftover is largest when a factor loads on few
-series and is persistent, and it grows with `T`: at α = 0.05 with an AR(0.8) factor, the
-null rejection rate is 0.25 / 0.13 / 0.07 at 4 / 8 / 16 series per factor (plain partial
-correlation: 0.33–0.36); with white factors it is 0.05. Read α here as a graph-tuning
-parameter rather than a calibrated error rate. Calibrated alternatives (a two-proxy IV
+series and is persistent, and with few series per factor it grows with `T`: at α = 0.05
+with an AR(0.8) factor and T = 1000, the null rejection rate is 0.23 / 0.12 / 0.07 at
+4 / 8 / 16 series per factor, against 0.09 / 0.07 / 0.10 at T = 250 (plain partial
+correlation: 0.30–0.32 at T = 1000, 0.23–0.30 at T = 250); with white factors it is
+0.03–0.06. These are 200 datasets per cell, so the Monte Carlo error (95%) is about
+±0.03 at rates near 0.05 and ±0.06 near 0.3. Read α
+here as a graph-tuning parameter rather than a calibrated error rate. Calibrated alternatives (a two-proxy IV
 test, an errors-in-variables correction) were tried and lost too much power: the graph
 F1 gain over default LUCID disappeared. The test is linear, treats every column as
 continuous, and rejects missing values. It makes LUCID about 1.5–3× slower on pervasive
@@ -128,13 +149,18 @@ graph you already discovered — with any engine — without re-running the skel
 search:
 
 ```python
-res = run_cdnots(df, ci, num_lags=2)
+from causalts import run_cdnots
+from causalts.ci_tests import ParCorr
+
+res = run_cdnots(df, ParCorr(df.values), num_lags=2)
 res.deconfound()                      # -> LucidResult
 res.tetrad_filter()                   # -> same result type, pruned
 res.tetrad_filter().deconfound()      # filters chain
 ```
 
-See {meth}`causalts.result.CausalResult.deconfound`.
+`res.deconfound()` is `run_lucid(df, max_lag, discovery=res)`: it routes the data and
+applies the route's default correction above. See
+{meth}`causalts.result.CausalResult.deconfound`.
 
 ---
 
@@ -146,7 +172,11 @@ See {meth}`causalts.result.CausalResult.deconfound`.
 
 ## Post-hoc deconfounding layer
 
-Applies the regime-appropriate edge filter to an already-discovered graph.
+Applies a route's edge filters to an already-discovered graph, for a `regime` you
+pass (it does not route the data). These are the `profile="unconditional"` filters:
+`"sparse"` gets PDS, `"sf"` PDS then lead-lag asymmetry (LLCCA), `"pervasive"` PDS then
+volatility invariance. It does no S-L lag-0 recovery, so it is **not** the correction
+`res.deconfound()` or `run_lucid` applies by default; use those for LUCID itself.
 
 ```{eval-rst}
 .. autofunction:: causalts.confounders.routed_deconf.deconfound

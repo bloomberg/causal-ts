@@ -84,6 +84,15 @@ _LAZY_ALGO_REGISTRY: dict[str, tuple[str, str]] = {
     "lpcmci": ("causalts.tigramite_result", "run_lpcmci_result"),
 }
 
+# Built-ins that predate the ``fn(df, ci_test, max_lag, ...)`` convention above and
+# spell those two parameters differently. Renaming them on the functions themselves
+# would break `run_cdnots`'s widely-used public signature, so :func:`run_algorithm`
+# translates at the call instead: name -> (ci-test parameter, max-lag parameter).
+_CALLING_CONVENTION: dict[str, tuple[str, str]] = {
+    "cdnots": ("indep_test", "num_lags"),
+    "cdnots+": ("indep_test", "num_lags"),
+}
+
 
 def _resolve_lazy(name: str):
     """Import a lazily-registered algorithm and cache it in the registry."""
@@ -189,6 +198,18 @@ def list_algorithms() -> list[str]:
     )
 
 
+def _ensure_registered(name: str) -> None:
+    """Import the lazy built-in or entry-point plugin behind *name*, if any."""
+    if name in _ALGO_REGISTRY:
+        return
+    if name in _LAZY_ALGO_REGISTRY:
+        _resolve_lazy(name)
+        return
+    _load_entry_point_algorithms()
+    if name in _ENTRY_POINT_REGISTRY:
+        _resolve_entry_point(name)
+
+
 def run_algorithm(name: str, df, ci_test, max_lag, **kwargs):
     """Invoke a registered algorithm by name.
 
@@ -209,13 +230,12 @@ def run_algorithm(name: str, df, ci_test, max_lag, **kwargs):
     -------
     CausalResult
     """
-    if name not in _ALGO_REGISTRY:
-        if name in _LAZY_ALGO_REGISTRY:
-            _resolve_lazy(name)
-        else:
-            _load_entry_point_algorithms()
-            if name in _ENTRY_POINT_REGISTRY:
-                _resolve_entry_point(name)
+    _ensure_registered(name)
     if name not in _ALGO_REGISTRY:
         raise ValueError(f"Unknown algorithm {name!r}. Available: {list_algorithms()}")
-    return _ALGO_REGISTRY[name](df=df, ci_test=ci_test, max_lag=max_lag, **kwargs)
+    fn = _ALGO_REGISTRY[name]
+    rename = _CALLING_CONVENTION.get(name)
+    if rename is not None:
+        ci_key, lag_key = rename
+        return fn(df=df, **{ci_key: ci_test, lag_key: max_lag}, **kwargs)
+    return fn(df=df, ci_test=ci_test, max_lag=max_lag, **kwargs)

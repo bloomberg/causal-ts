@@ -242,7 +242,7 @@ def test_run_reap_defaults_are_the_experiment_configuration(small_df):
     "kw,msg",
     [
         ({"prune_alpha": 0}, "prune_alpha must be in"),
-        ({"basis": "poly"}, "basis must be 'spline' or 'rff'"),
+        ({"basis": "poly"}, "basis must be 'rff', 'spline' or 'linear'"),
         ({"effect_floor": "auto"}, "effect_floor must be None, 'adaptive'"),
         ({"interactions": True, "effect_floor": "adaptive"}, "interactions=True"),
     ],

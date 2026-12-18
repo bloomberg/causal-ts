@@ -12,6 +12,7 @@ Functions:
   - ``plot_pvalue_distribution`` — histogram of p-values split by true vs non-edges
 """
 
+import warnings
 from functools import partial
 
 import matplotlib.patches as mpatches
@@ -22,6 +23,7 @@ from matplotlib.collections import PatchCollection
 from matplotlib.colors import Normalize, is_color_like, to_rgba
 from matplotlib.patches import Circle, Ellipse, FancyArrowPatch, Rectangle
 
+from .._warnings import external_stacklevel
 from ._core import (
     _GRAPHVIZ_LAYOUTS,
     _draw_link_label,
@@ -156,6 +158,34 @@ def _resolve_graph(
             else:
                 adjacency[:, :, tau] |= cells
     return directed, adjacency
+
+
+def _check_shape(func, name, shape, ref_name, ref_shape):
+    """Compare an input's shape with the reference input's.
+
+    A shape that NumPy cannot broadcast to ``ref_shape`` made the plot fail
+    with an IndexError or a broadcasting error: raise a ValueError that names
+    both inputs. One that broadcasts (an axis of length 1) is drawn as before,
+    with a warning.
+    """
+    shape, ref_shape = tuple(shape), tuple(ref_shape)
+    if shape == ref_shape:
+        return
+    try:
+        fits = np.broadcast_shapes(shape, ref_shape) == ref_shape
+    except ValueError:
+        fits = False
+    if not fits:
+        raise ValueError(
+            f"{func}: {name} has shape {shape} but {ref_name} has shape "
+            f"{ref_shape}; pass graphs over the same variables and lags."
+        )
+    warnings.warn(
+        f"{func}: {name} has shape {shape} but {ref_name} has shape {ref_shape}; "
+        "it is broadcast along the length-1 axes.",
+        UserWarning,
+        stacklevel=external_stacklevel(),
+    )
 
 
 def _to_bool(graph, ground_truth=False):
@@ -866,6 +896,11 @@ def compare_graphs(
 
     if var_names is None:
         var_names = [str(i) for i in range(N)]
+    elif len(var_names) < N:
+        raise ValueError(
+            f"var_names has {len(var_names)} entries but graph_true has {N} "
+            f"variables"
+        )
 
     latent = sorted(
         {resolve_node(n, var_names, "latent_nodes entry") for n in latent_nodes or ()}
@@ -1617,10 +1652,16 @@ def plot_metrics_summary(
         Metric names to show. Default ``["Precision", "Recall", "F1", "SHD"]``.
         Valid names: any key returned by ``evaluate_graph`` — e.g.
         ``"TPR"``, ``"FPR"``, ``"Precision"``, ``"Recall"``, ``"F1"``, ``"SHD"``,
-        ``"TP"``, ``"FP"``, ``"FN"``, ``"TN"`` (per-lag) or their ``_pair``
-        variants when *level="pair"*.
+        ``"TP"``, ``"FP"``, ``"FN"``, ``"TN"`` (per-lag), or the pair-level
+        ``"Precision_pair"``, ``"TPR_pair"``, ``"FPR_pair"``, ``"F1_pair"`` and
+        ``"SHD_pair"``.
     level : str, optional
         ``"lag"`` for per-lag metrics, ``"pair"`` for pair-level. Default ``"lag"``.
+        ``"pair"`` maps ``"Precision"``, ``"Recall"``, ``"F1"``, ``"SHD"``,
+        ``"TPR"`` and ``"FPR"`` to their pair-level values; ``"TP"``, ``"FP"``,
+        ``"FN"`` and ``"TN"`` have no pair-level version and still show the
+        per-lag counts. Any value other than ``"pair"`` is read as ``"lag"``
+        (with a warning).
     exclude_self_loops : bool, optional
         If *True*, exclude autodependencies (self-loops at all lags) from
         per-lag evaluation. Makes per-lag metrics directly comparable with
@@ -1649,6 +1690,12 @@ def plot_metrics_summary(
     if metrics is None:
         metrics = ["Precision", "Recall", "F1", "SHD"]
 
+    if level not in ("lag", "pair"):
+        warnings.warn(
+            f"level={level!r} is not 'lag' or 'pair'; showing per-lag metrics",
+            UserWarning,
+            stacklevel=2,
+        )
     if level == "pair":
         suffix_map = {
             "Precision": "Precision_pair",
@@ -1818,6 +1865,21 @@ def plot_lag_metrics(
 
     N = gt.shape[0]
     tau_max = gt.shape[2] - 1
+    if disc.shape[:2] != gt.shape[:2] or disc.shape[2] < gt.shape[2]:
+        # These used to fail with an IndexError.
+        raise ValueError(
+            f"plot_lag_metrics: graph_discovered has shape {disc.shape} but "
+            f"graph_true has shape {gt.shape}; pass graphs over the same "
+            "variables and lags."
+        )
+    if disc.shape[2] > gt.shape[2]:
+        warnings.warn(
+            f"plot_lag_metrics: graph_discovered has lags up to "
+            f"{disc.shape[2] - 1} but graph_true only up to {tau_max}; the "
+            "discovered edges at the extra lags are not scored or shown.",
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
 
     if metrics is None:
         metrics = ["Precision", "Recall", "F1"]
@@ -2144,7 +2206,9 @@ def plot_pvalue_distribution(
     non_edge_color : str, optional
         Histogram color for non-edges / FP. Default: the theme's ``pvalue_nonedge`` colour (``'grey'`` in the light theme).
     log_scale : bool, optional
-        Use log10 scale for x-axis. Default *False*.
+        Use log10 scale for x-axis. Default *False*. P-values of exactly 0
+        are drawn at 1e-300 (with a warning), which stretches the bins down
+        to 1e-300.
     title : str, optional
         Plot title.
 
@@ -2165,8 +2229,20 @@ def plot_pvalue_distribution(
     else:
         disc = np.zeros(gt.shape, dtype=bool)
         adjacency = np.zeros(gt.shape, dtype=bool)
+    func = "plot_pvalue_distribution"
+    _check_shape(func, "graph_true", gt.shape, "pvalue_matrix", pvals.shape)
+    if graph_discovered is not None:
+        _check_shape(func, "graph_discovered", disc.shape, "pvalue_matrix", pvals.shape)
 
     N = gt.shape[0]
+    # The masks below combine pvals- and gt-shaped arrays element-wise, so any
+    # other mismatch fails later with a broadcast or indexing error. A lag-0-only
+    # truth (N, N, 1) broadcasts over every lag and works today, so it stays.
+    if pvals.shape[:2] != gt.shape[:2] or gt.shape[2] not in (1, pvals.shape[2]):
+        raise ValueError(
+            f"pvalue_matrix has shape {pvals.shape}, but graph_true has "
+            f"{gt.shape}; they need the same (N, N, tau_max + 1) shape"
+        )
 
     # Mask: valid (not NaN) and not self-loop at lag 0
     valid = ~np.isnan(pvals)
@@ -2206,6 +2282,15 @@ def plot_pvalue_distribution(
         fig, ax = fig_ax
 
     if log_scale:
+        n_zero = int((pvals_true == 0).sum() + (pvals_non == 0).sum())
+        if n_zero:
+            warnings.warn(
+                f"{n_zero} p-value(s) are exactly 0; log_scale draws them at "
+                f"1e-300, so the bins span down to 1e-300 and the other "
+                f"p-values fall into a few bins.",
+                UserWarning,
+                stacklevel=external_stacklevel(),
+            )
         # Replace zeros with small value for log
         pvals_true = np.where(pvals_true == 0, 1e-300, pvals_true)
         pvals_non = np.where(pvals_non == 0, 1e-300, pvals_non)

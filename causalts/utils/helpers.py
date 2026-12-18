@@ -602,3 +602,61 @@ def set_up_logging(
 
     # Success
     return logger
+
+
+def pair_auroc(score_3d, gt_3d, exclude_self_loops=True):
+    """Threshold-free pair-level AUROC of an edge-score matrix vs ground truth.
+
+    This is the metric neural SDE structure learners (e.g. SCOTCH, Wang et al.
+    ICLR 2024) report, so it lets a constraint-based CI-test-in-a-pipeline result
+    be compared head-to-head with them. For a constraint-based method, pass a
+    continuous edge score where **higher = more likely a true edge** -- e.g.
+    ``1 - pvalue_matrix`` from ``run_cdnots_plus`` (``res.pvalue_matrix``).
+    That is a heuristic score, most comparable when every cell comes from the
+    same CI procedure and cutoff (CDNOTS+ lag-refinement cells hold their
+    latest refinement p-value instead).
+
+    Both inputs are ``(cause, effect, lag)``. Lags are collapsed to a summary
+    graph via the max over lags (an edge exists at *any* lag), matching how these
+    benchmarks score the summary adjacency. Self-loops are excluded by default.
+
+    Parameters
+    ----------
+    score_3d : np.ndarray, shape (d, d, max_lag+1)
+        Continuous edge scores, higher = more confident an edge exists.
+    gt_3d : np.ndarray, shape (d, d, max_lag+1)
+        Binary ground-truth graph.
+    exclude_self_loops : bool, optional
+        Exclude the diagonal (auto-dependencies) from the AUROC. Default True.
+
+    Returns
+    -------
+    float or None
+        Pair-level AUROC, or ``None`` when ground truth has only one class among
+        the scored pairs (AUROC undefined).
+    """
+    from sklearn.metrics import roc_auc_score
+
+    score = np.nan_to_num(np.asarray(score_3d, dtype=float), nan=0.0)
+    gt = np.asarray(gt_3d)
+    if score.ndim < 3 or gt.ndim < 3 or score.shape[:2] != gt.shape[:2]:
+        raise ValueError(
+            f"score_3d and gt_3d must both be (d, d, max_lag+1) over the same "
+            f"variables, got shapes {score.shape} and {gt.shape}"
+        )
+    d = gt.shape[0]
+
+    score_pairs = score.max(axis=2)
+    gt_pairs = (gt.max(axis=2) > 0).astype(np.int8)
+
+    if exclude_self_loops:
+        mask = ~np.eye(d, dtype=bool)
+    else:
+        mask = np.ones((d, d), dtype=bool)
+
+    y_true = gt_pairs[mask].ravel()
+    y_score = score_pairs[mask].ravel()
+
+    if y_true.sum() == 0 or y_true.sum() == len(y_true):
+        return None
+    return float(roc_auc_score(y_true, y_score))

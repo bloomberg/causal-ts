@@ -1,6 +1,8 @@
 # Copyright 2025 Bloomberg Finance L.P.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import warnings
+
 import numpy as np
 from scipy.stats import gamma
 
@@ -1311,12 +1313,29 @@ def kci_cind(
         p_val = 1 - gamma.cdf(x, a=k, scale=2)
         return p_val, be.item(stat)
     else:
-        raise Exception(f"{approx} for KCIT Has not bben implemented")
+        raise ValueError(
+            f"KCI: approx={approx!r} is not supported; use one of "
+            f"{', '.join(map(repr, KCI_APPROX))}"
+        )
+
+
+#: The ``approx`` values KCI's conditional test implements.
+KCI_APPROX = ("perm", "bootstrap", "sw", "hbe")
 
 
 class KCI(CIT_Base):
     """
     GPU-accelerated implementation of the Kernel-based Conditional Independence Test (KCI).
+
+    ``approx`` (default ``"hbe"``) picks the null distribution: ``"perm"``
+    (permutations), ``"bootstrap"`` (draws from the product eigenvalues),
+    ``"sw"`` (Satterthwaite-Welch two-moment gamma) or ``"hbe"``
+    (Hall-Buckley-Eagleson three-moment gamma). It applies as named to
+    conditional tests. Unconditional tests (empty conditioning set) only have a
+    permutation null and the two-moment gamma: ``"perm"`` permutes, every other
+    value (including the default ``"hbe"`` and ``"bootstrap"``) uses the gamma.
+    Any other value warns at construction and raises ``ValueError`` at the first
+    conditional test.
     """
 
     rejects_inf = True  # an infinite tested value raises ValueError
@@ -1345,11 +1364,17 @@ class KCI(CIT_Base):
         """
         Initialize the KCI class.
 
-        Args:
-            data (numpy.ndarray): Input data matrix.
-            device (str, optional): Device to use ('cuda' or 'cpu'). Defaults to None.
-            backend (str, optional): ``"auto"`` (default), ``"torch"`` or ``"numpy"``.
-            kwargs: Additional parameters for KCI.
+        Parameters
+        ----------
+        data : numpy.ndarray
+            Input data matrix.
+        device : str, optional
+            Device to use ('cuda' or 'cpu'). Defaults to None.
+        backend : str, optional
+            ``"auto"`` (NumPy on the CPU, torch on other devices), ``"torch"``
+            or ``"numpy"``.
+        **kwargs
+            Additional parameters for KCI.
         """
         device = resolve_device(self, device, locals())
         self._be = resolve_backend(self, kwargs.pop("backend", "auto"), device)
@@ -1380,6 +1405,14 @@ class KCI(CIT_Base):
         self.n_tests = 0
         self.nperms = kwargs.get("nperms", 200)
         self.approx = kwargs.get("approx", "hbe")
+        if self.approx not in KCI_APPROX:
+            warnings.warn(
+                f"KCI: approx={self.approx!r} is not one of "
+                f"{', '.join(map(repr, KCI_APPROX))}; unconditional tests use the "
+                "gamma null and conditional tests raise ValueError.",
+                UserWarning,
+                stacklevel=self._caller_stacklevel(),
+            )
         self.width_xz = kwargs.get("width_xz", "median")
         self.width_z = kwargs.get("width_z", "median")
         self.width_x = kwargs.get("width_x", "median")

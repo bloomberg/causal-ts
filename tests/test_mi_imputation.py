@@ -254,6 +254,9 @@ def test_cdnots_mi_rejects_bad_options():
         run_cdnots(df, _parcorr(), num_lags=1, impute="mi", impute_kwargs={"p": 2})
     with pytest.raises(NotImplementedError, match="discrete"):
         run_cdnots(df, _parcorr(), num_lags=1, impute="mi", discrete_cols=["a"])
+    block = np.repeat([0, 1], 60)
+    with pytest.raises(ValueError, match="block_id"):
+        run_cdnots(df, _parcorr(), num_lags=1, impute="mi", block_id=block)
 
 
 def test_cedar_mi_deterministic_under_seed():
@@ -941,6 +944,36 @@ def test_joint_draw_is_the_dense_gaussian_conditional():
         cols.append(Wi.ravel()[u] - mean_ref)
     Uinv = np.array(cols).T
     assert np.allclose(Uinv @ Uinv.T, cov_ref, atol=1e-10)
+
+
+def test_single_unknown_cell_draws_from_its_conditional():
+    # One unknown cell: a 1x1 banded system, which SciPy 1.14 and older could
+    # not solve (IndexError in solve_banded). Mean h'/q, variance 1/q.
+    from causalts.imputation import _draw_unknowns, _precision_bands
+
+    B, Sigma = np.array([[0.1], [0.5]]), np.array([[2.0]])
+    T = 6
+    W = np.arange(T + 1, dtype=float).reshape(-1, 1)
+    unk = np.zeros_like(W, bool)
+    unk[3] = True
+    Qb, hb = _precision_bands(B, Sigma, 1, 0, None, T + 1, 1e6)
+    # x_3 enters residuals 3 and 4: q = (1 + 0.5**2) / 2
+    q = (1 + 0.5**2) / 2.0
+    mean = ((0.1 + 0.5 * W[2, 0]) + 0.5 * (W[4, 0] - 0.1)) / 2.0 / q
+
+    class Fixed:
+        def __init__(self, z):
+            self.z = np.array([z])
+
+        def standard_normal(self, size):
+            assert size == 1
+            return self.z
+
+    for z in (0.0, 1.0):
+        Wi = W.copy()
+        _draw_unknowns(Wi, unk, Qb, hb, Fixed(z))
+        assert Wi[3, 0] == pytest.approx(mean + z / np.sqrt(q), rel=1e-12)
+        assert np.array_equal(np.delete(Wi, 3), np.delete(W, 3))
 
 
 def test_unidentified_correlation_stays_bounded():

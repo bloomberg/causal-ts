@@ -429,8 +429,14 @@ def _as_marks(graph):
                     f"{marks[i, j, 0]!r} and graph[{j},{i},0]={marks[j, i, 0]!r}"
                 )
         return marks
-    # Binary graph: the same reconstruction as CausalResult.to_marks.
-    cg = np.nan_to_num(g.astype(float)) != 0
+    return _binary_marks(g)
+
+
+def _binary_marks(graph):
+    """Marks of a binary ``(n, n, L)`` graph, read as ``CausalResult.to_marks``
+    reads ``cg_tig``: a one-way lag-0 pair is ``-->`` / ``<--``, a symmetric
+    one ``o-o``, a lagged edge ``-->``; zero and NaN are no edge."""
+    cg = np.nan_to_num(np.asarray(graph).astype(float)) != 0
     marks = np.full(cg.shape, "", dtype="<U3")
     marks[cg] = "-->"
     g0 = cg[:, :, 0]
@@ -911,7 +917,9 @@ def _build_data(
     stat_names = list(stats)
     return {
         "mode": mode,
-        "title": title,
+        # One rule for the heading, the PNG band and the page <title>: text,
+        # stripped; blank means no title.
+        "title": None if title is None else (str(title).strip() or None),
         "layout": layout_name,
         "scale": scale,
         "lags": sorted({int(r["lag"]) for edge in edges for r in edge["lags"]}),
@@ -1122,6 +1130,13 @@ class InteractiveGraph:
         }
         return _PLACEHOLDER.sub(lambda m: values[m.group(1)], _PAGE)
 
+    def _fragment(self, js_source=None):
+        """The viewer for embedding in another HTML page: the ``lib-<uid>``
+        script that :meth:`_page` puts in the head, then the viewer ``<div>``."""
+        uid = uuid.uuid4().hex[:8]
+        lib = _script_tag(self.js_source if js_source is None else js_source, uid)
+        return lib + "\n" + self._root(uid)
+
     def save(self, path, offline=False):
         """Write :meth:`to_html` to ``path`` (one file) and return the path.
 
@@ -1307,7 +1322,8 @@ def plot_interactive(
         ``lag_list=[1, 3]``: 0 first, then distinct whole lags >= 1 (in any
         order); anything else raises.
     title : str, optional
-        Page title.
+        Shown above the graph, in the PNG export, and as the HTML page's
+        ``<title>``.
     theme : {"light", "dark", "auto"}, optional
         Colour theme; ``"auto"`` follows ``prefers-color-scheme`` and, inline
         in JupyterLab or VS Code, the notebook's theme where it can be
@@ -1348,6 +1364,8 @@ def plot_interactive(
 
     Examples
     --------
+    Not run as a doctest, as it renders a figure and writes a file:
+
     >>> view = plot_interactive(result, mode="summary")        # doctest: +SKIP
     >>> view.save("graph.html")                                 # doctest: +SKIP
     """
@@ -1566,7 +1584,11 @@ _ROOT = r"""<div class="causalts-viewer" id="root-__UID__" data-width="__WIDTH__
   #root-__UID__ .lg-node { fill: var(--node); stroke: var(--node-line); }
   #root-__UID__ .lg-cnode { fill: var(--cnode); stroke: var(--cnode-line); }
   #err-__UID__ { color: #d33; padding: 8px; display: none; }
+  #title-__UID__ { margin: 0; padding: 4px 6px 6px; font-size: 15px; font-weight: 600;
+          line-height: 1.3; color: var(--fg); overflow-wrap: anywhere; }
+  #title-__UID__[hidden] { display: none; }
 </style>
+<div id="title-__UID__" hidden></div>
 <div id="err-__UID__">Cytoscape.js could not be loaded. Check the network
   connection, or build the page with <code>js_source=</code> a local copy.</div>
 <div id="wrap-__UID__" tabindex="-1">
@@ -1681,6 +1703,10 @@ _ROOT = r"""<div class="causalts-viewer" id="root-__UID__" data-width="__WIDTH__
   // The data is in this script, not an element of its own: Colab drops
   // the ids of output scripts. "Download HTML" swaps it between the markers.
   var DATA = JSON.parse(/*data-__UID__*/__DATA__/*end-data-__UID__*/);
+  // The title above the graph (also the page's <title>). Set as text, after
+  // PRISTINE, so a downloaded page fills it in the same way.
+  var TITLE = DATA.title === null || DATA.title === undefined ? "" : String(DATA.title);
+  if (TITLE) { el("title").textContent = TITLE; el("title").hidden = false; }
   function failed() { el("err").style.display = "block"; }
   // In a page the library loaded before this script; inline in a notebook
   // the loader shares one promise for it across viewers.
@@ -2357,10 +2383,56 @@ _ROOT = r"""<div class="causalts-viewer" id="root-__UID__" data-width="__WIDTH__
     a.download = name; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
   }
-  el("png").addEventListener("click", function () {
+  function savePng(url) {
     var a = document.createElement("a");
-    a.href = cy.png({ full: true, scale: 2, bg: T().bg });
+    a.href = url;
     a.download = "causal_graph.png"; document.body.appendChild(a); a.click(); a.remove();
+  }
+  // Greedy word wrap to maxW; a word wider than maxW is cut where it fits.
+  function wrapTitle(ctx, text, maxW) {
+    var lines = [], line = "";
+    function fits(s) { return ctx.measureText(s).width <= maxW; }
+    text.split(/\s+/).forEach(function (word) {
+      while (word.length > 1 && !fits(word)) {
+        var lo = 1, hi = word.length - 1;
+        while (lo < hi) {
+          var mid = (lo + hi + 1) >> 1;
+          if (fits(word.slice(0, mid))) { lo = mid; } else { hi = mid - 1; }
+        }
+        if (line) { lines.push(line); line = ""; }
+        lines.push(word.slice(0, lo)); word = word.slice(lo);
+      }
+      var trial = line ? line + " " + word : word;
+      if (line && !fits(trial)) { lines.push(line); line = word; } else { line = trial; }
+    });
+    if (line) { lines.push(line); }
+    return lines;
+  }
+  // The PNG carries the title as a band above the graph, as plot() does,
+  // wrapped to the graph's width (at least 320 px) so a long title cannot
+  // widen the image past what browsers will export.
+  el("png").addEventListener("click", function () {
+    var url = cy.png({ full: true, scale: 2, bg: T().bg });
+    if (!TITLE) { savePng(url); return; }
+    var img = new Image();
+    img.onload = function () {
+      var k = 2, fs = 15 * k, pad = 8 * k, lh = Math.round(fs * 1.3);
+      var c = document.createElement("canvas"), ctx = c.getContext("2d");
+      var font = "600 " + fs + "px " + FONT;
+      ctx.font = font;
+      var w = Math.max(img.width, 320 * k);
+      var lines = wrapTitle(ctx, TITLE, w - 2 * pad);
+      var band = lines.length * lh + 2 * pad;
+      c.width = w;
+      c.height = img.height + band;
+      ctx.fillStyle = T().bg; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.fillStyle = T().fg; ctx.font = font; ctx.textBaseline = "top";
+      lines.forEach(function (ln, i) { ctx.fillText(ln, pad, pad + i * lh); });
+      ctx.drawImage(img, Math.round((c.width - img.width) / 2), band);
+      savePng(c.toDataURL("image/png"));
+    };
+    img.onerror = function () { savePng(url); };
+    img.src = url;
   });
   // {name: [x, y]} with y up, shifted and scaled (one factor) into the unit
   // square: the layout= format of plot_interactive. A null-prototype map:

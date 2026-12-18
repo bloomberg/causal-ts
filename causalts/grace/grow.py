@@ -60,12 +60,7 @@ def spline_basis(
     if len(levels) < 2:
         return np.zeros((len(x), 0))
     if len(levels) <= n_knots:  # discrete: level indicators, sparse levels merged
-        groups = _merge_sparse_levels(counts, 5)
-        if groups.max() == 0:
-            return np.zeros((len(x), 0))
-        g = groups[np.searchsorted(levels, x)]
-        A = (g[:, None] == np.arange(1, groups.max() + 1)[None, :]).astype(float)
-        return (A - A.mean(0)) / A.std(0)
+        return _merged_level_indicators(x, levels, counts)
     k = np.unique(np.quantile(x, np.linspace(lo, hi, n_knots)))
     if len(k) < 3:  # continuous but concentrated: linear term only
         A = x[:, None]
@@ -81,6 +76,36 @@ def spline_basis(
     sd = A.std(0)
     keep = sd > 1e-12 * max(sd.max(), 1e-300)
     return (A[:, keep] - A[:, keep].mean(0)) / sd[keep]
+
+
+def linear_basis(x: np.ndarray, max_levels: int = 8) -> np.ndarray:
+    """One column per lagged variable: ``x`` itself, for linear lagged effects.
+
+    Callers pass standardized ``x`` (as every feature block does), so the column is
+    returned as is. Discrete and constant variables are handled as in
+    :func:`spline_basis`: a variable with at most ``max_levels`` distinct values
+    gets one indicator per level but the first, after levels seen in fewer than 5
+    rows are merged into a neighbour (no columns when they all merge into one),
+    and a constant variable gets no columns.
+    """
+    levels, counts = np.unique(x, return_counts=True)
+    if len(levels) < 2:
+        return np.zeros((len(x), 0))
+    if len(levels) <= max_levels:
+        return _merged_level_indicators(x, levels, counts)
+    return x[:, None]
+
+
+def _merged_level_indicators(x, levels, counts) -> np.ndarray:
+    """Standardized indicators of every merged level group of ``x`` but the first;
+    no columns when all levels merge into one group (:func:`_merge_sparse_levels`
+    with 5 rows)."""
+    groups = _merge_sparse_levels(counts, 5)
+    if groups.max() == 0:
+        return np.zeros((len(x), 0))
+    g = groups[np.searchsorted(levels, x)]
+    A = (g[:, None] == np.arange(1, groups.max() + 1)[None, :]).astype(float)
+    return (A - A.mean(0)) / A.std(0)
 
 
 def _merge_sparse_levels(counts: np.ndarray, min_count: int) -> np.ndarray:
@@ -111,12 +136,29 @@ def feature_block(x: np.ndarray, basis: str = "rff") -> np.ndarray:
     """Additive feature block of one (standardized) lagged variable.
 
     ``"rff"``: :func:`_rff_basis`. ``"spline"``: :func:`spline_basis`.
+    ``"linear"``: :func:`linear_basis` (``x`` itself, one column).
     """
     if basis == "rff":
         return _rff_basis(x)
     if basis == "spline":
         return spline_basis(x)
-    raise ValueError(f"basis must be 'rff' or 'spline', got {basis!r}")
+    if basis == "linear":
+        return linear_basis(x)
+    _check_basis(basis)
+
+
+_BASES = ("rff", "spline", "linear")  # the single list of feature-block bases
+
+
+def _choices(values) -> str:
+    """``"'a', 'b' or 'c'"`` (``None`` unquoted), for error messages."""
+    words = ["None" if v is None else repr(v) for v in values]
+    return ", ".join(words[:-1]) + " or " + words[-1] if len(words) > 1 else words[0]
+
+
+def _check_basis(basis, name: str = "basis"):
+    if basis not in _BASES:
+        raise ValueError(f"{name} must be {_choices(_BASES)}, got {basis!r}")
 
 
 def _parent_block(Z: np.ndarray, c: int, lag: int, basis: str) -> np.ndarray:
@@ -136,13 +178,13 @@ def _parent_block(Z: np.ndarray, c: int, lag: int, basis: str) -> np.ndarray:
     return phi
 
 
-_NUISANCE_BASES = (None, "rff", "spline")
+_NUISANCE_BASES = (None,) + _BASES
 
 
-def _check_nuisance(nuisance_basis):
+def _check_nuisance(nuisance_basis, name: str = "nuisance_basis"):
     if nuisance_basis not in _NUISANCE_BASES:
         raise ValueError(
-            f"nuisance_basis must be None, 'rff' or 'spline', got {nuisance_basis!r}"
+            f"{name} must be {_choices(_NUISANCE_BASES)}, got {nuisance_basis!r}"
         )
 
 
@@ -157,17 +199,23 @@ def _nuisance_block(x: np.ndarray, nuisance_basis: Optional[str], basis: str):
     (T=1000, driver autocorrelation 0.9) the tests rejected up to 32% of true nulls
     at level 0.001, with the full-range spline about 2% or less.
 
-    Under ``"spline"`` a discrete variable (at most 8 levels) gets one indicator
-    per level but the first, without :func:`spline_basis`'s merging of rare
-    levels: as a tested block a rare level's leverage matters, as nuisance every
-    level's effect has to be removed.
+    ``"linear"``: ``x`` itself (one column; no columns when ``x`` is constant).
+
+    Under ``"spline"`` and ``"linear"`` a discrete variable (at most 8 levels) gets
+    one indicator per level but the first, without :func:`spline_basis`'s merging
+    of rare levels: as a tested block a rare level's leverage matters, as nuisance
+    every level's effect has to be removed.
     """
     if nuisance_basis is None:
         return feature_block(x, basis)
     if nuisance_basis == "rff":
         return _rff_basis(x)
+    if nuisance_basis not in ("spline", "linear"):
+        _check_nuisance(nuisance_basis)
     if _is_discrete(x):
         return _level_indicators(x)
+    if nuisance_basis == "linear":
+        return x[:, None]
     return spline_basis(x)
 
 
@@ -187,8 +235,9 @@ def _nuisance_features(Z, feats, nuisance_basis, basis):
 
     ``None``: ``feats`` itself (the old behaviour). The tested basis named
     explicitly: ``feats`` too (same features, no duplicate warnings), except that
-    under ``"spline"`` discrete variables get :func:`_nuisance_block`'s unmerged
-    level indicators. Another basis: :func:`_nuisance_block` for every variable.
+    under ``"spline"`` and ``"linear"`` discrete variables get
+    :func:`_nuisance_block`'s unmerged level indicators. Another basis:
+    :func:`_nuisance_block` for every variable.
     """
     if nuisance_basis is None:
         return feats
@@ -196,7 +245,7 @@ def _nuisance_features(Z, feats, nuisance_basis, basis):
         return {
             cl: (
                 _nuisance_block(Z[:, cl[0], cl[1]], nuisance_basis, basis)
-                if basis == "spline" and _is_discrete(Z[:, cl[0], cl[1]])
+                if basis in ("spline", "linear") and _is_discrete(Z[:, cl[0], cl[1]])
                 else phi
             )
             for cl, phi in feats.items()
@@ -334,10 +383,12 @@ def grow_candidates(
     exog : numpy.ndarray or None
         Extra regressors, shape (T, k), aligned with ``X`` (e.g. the C
         nonstationarity basis). Every regression and test conditions on them.
-    basis : {"rff", "spline"}
+    basis : {"rff", "spline", "linear"}
         Feature block per lagged variable (:func:`feature_block`). ``"rff"``
         (default) is the original basis; ``"spline"`` is used by
-        ``run_cdnots_gated(refine="shrink")``.
+        ``run_cdnots_gated(refine="shrink")``. ``"linear"`` tests one column per
+        candidate (linear partial F-tests): it assumes linear lagged effects and
+        misses effects with no linear partial signal.
     interactions : bool
         Also condition on the pairwise products of the target's current parents,
         so a candidate correlated with interacting parents is not added for the
@@ -345,12 +396,16 @@ def grow_candidates(
         additions only: a candidate is still tested by its own block, so a
         missing parent that acts purely through an interaction is not recovered.
         Default False (unchanged).
-    nuisance_basis : {None, "rff", "spline"}
+    nuisance_basis : {None, "rff", "spline", "linear"}
         Basis of the current parents (the nuisance). ``None`` (default): the same
         as ``basis`` (kept lag-0 parents enter the nuisance in any case).
         ``"spline"``: full-range natural cubic spline
         (:func:`_nuisance_block`), which keeps the test near its level at large T
-        when parents are persistent. The tested block always uses ``basis``.
+        when parents are persistent. ``"linear"``: each parent itself. A
+        conditioning basis that cannot fit a parent's effect (e.g. ``"linear"``
+        when it is curved) leaves part of it in the residual, which a candidate
+        correlated with that parent can pick up, so the tests over-reject. The
+        tested block always uses ``basis``.
     effect_floor : float
         Minimum adjusted partial R^2 of the tested block (:func:`_adjusted_r2`): a
         candidate is added only if BH rejects it AND its effect reaches the floor, so at
@@ -374,8 +429,7 @@ def grow_candidates(
         tested: they enter no BH family and change nothing else, so a caller
         can ask about cells it left out (e.g. knowledge-forbidden ones).
     """
-    if basis not in ("rff", "spline"):
-        raise ValueError(f"basis must be 'rff' or 'spline', got {basis!r}")
+    _check_basis(basis)
     _check_nuisance(nuisance_basis)
     if transform == "rank":
         X = norm.ppf((np.apply_along_axis(rankdata, 0, X) - 0.5) / len(X))
@@ -501,9 +555,9 @@ def grow_variance_candidates(
         Benjamini-Hochberg level across all tests.
     transform : {"rank", None}
         ``"rank"`` (default) maps each variable to normal scores of its ranks first.
-    basis : {"rff", "spline"}
+    basis : {"rff", "spline", "linear"}
         Feature block of the tested candidate (:func:`feature_block`).
-    nuisance_basis : {"spline", "rff", None}
+    nuisance_basis : {"spline", "rff", "linear", None}
         Basis of the parents, as in :func:`grow_candidates` (default ``"spline"``).
     exog : numpy.ndarray or None
         Extra regressors, shape (T, k), aligned with ``X`` (e.g. the C
@@ -611,7 +665,7 @@ def self_loop_test(
         autoregressive systems, where most self-loops are real.
     transform : {"rank", None}
         ``"rank"`` maps each variable to normal scores of its ranks first.
-    nuisance_basis : {"spline", "rff", None}
+    nuisance_basis : {"spline", "rff", "linear", None}
         Basis of the conditioning terms (cross parents and the other own lags);
         ``None`` and ``"rff"`` use the RFF block. See :func:`grow_candidates` for
         why ``"spline"`` is the default.

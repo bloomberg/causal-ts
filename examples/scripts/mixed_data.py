@@ -111,7 +111,7 @@ fig, axes = plt.subplots(1, 3, figsize=(13, 4))
 _, _, pos = tp.plot_graph(
     graph=gt_mixed, var_names=var_names,
     arrow_linewidth=3, show_colorbar=False,
-    fig_ax=(fig, axes[0]), return_pos=True, node_layout='fdp'
+    fig_ax=(fig, axes[0]), return_pos=True, node_layout='auto'
 )
 axes[0].set_title('True Graph', fontsize=12)
 

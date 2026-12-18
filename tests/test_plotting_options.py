@@ -1656,8 +1656,9 @@ def test_axes_size_points_matches_for_figure_and_subfigure():
 
 
 def test_latent_links_render_without_zero_width_dashes():
-    # Drawing the figure, not only building it: a dashed zero-width helper
-    # arrow raises "dash list must be positive" on matplotlib < 3.11.
+    # Drawing the figure, not only building it: plot_graph's dashed zero-width
+    # helper arrow raised "dash list must be positive" on matplotlib < 3.11.
+    # compare_graphs draws its own arrows; it is checked so it doesn't regress.
     from causalts.plotting import compare_graphs, plot_graph
 
     gt, found = _hidden3()
@@ -1672,4 +1673,6 @@ def test_latent_links_render_without_zero_width_dashes():
         gt, found, var_names=["X", "Y", "H"], node_pos=HIDDEN_POS, latent_nodes=["H"]
     )
     fig.canvas.draw()
-    plt.close("all")
+    for a in ax.patches + ax.artists:
+        if a.get_linewidth() == 0:
+            assert a.get_linestyle() in ("solid", "-")

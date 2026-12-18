@@ -190,7 +190,7 @@ def test_meek_r3_skips_ambiguous_triple():
 
 def test_meek_r1_conflict_leaves_edge_undirected():
     # x0(t-1) -> x0(t) - x1(t) <- x1(t-1): R1 implies both 0 -> 1 and 1 -> 0.
-    # The result used to depend on which triple was visited first.
+    # The result must not depend on which triple is visited first.
     cg = meek(_graph([(2, 0), (3, 1), (0, 1), (2, 3)]), num_lags=1)
     assert _undirected(cg, 0, 1)
 
@@ -275,8 +275,8 @@ def _run_recorded(fn, include_C):
 @pytest.mark.parametrize("fn", [run_cdnots, run_cdnots_plus])
 def test_discrete_indices_skip_the_c_columns_once(fn, include_C):
     # Slice width is 2 without C and 3 with it; X0 is column 0 of each slice.
-    # compute_discrete_indices used to add a second C to a df that already
-    # had one, giving X0 at [0, 4] instead of [0, 3].
+    # compute_discrete_indices must not add a second C to a df that already
+    # has one, which would give X0 at [0, 4] instead of [0, 3].
     width = 3 if include_C else 2
     t = _run_recorded(fn, include_C)
     assert sorted(t.discrete_cols) == [0, width]
@@ -392,8 +392,8 @@ def test_pc_majority_finds_separator_that_a_forced_set_would_miss():
 )
 def test_meek_reaches_closure_on_a_chain(chain):
     # a -> b - c - d - e: R1 must propagate all the way along. The loop's
-    # bookkeeping used to end the search early; the reverse chain (sources
-    # with high indices) stopped before the last edge.
+    # bookkeeping must not end the search early; the reverse chain (sources
+    # with high indices) checks that the last edge is reached.
     edges = list(zip(chain, chain[1:]))
     cg = _graph(edges, n_nodes=5, num_lags=0)
     a, b = edges[0]
@@ -555,9 +555,9 @@ def test_phase_three_does_not_orient_a_conflict_edge(monkeypatch):
 
 
 def test_meek_has_no_fixed_pass_ceiling():
-    # Closure of a 520-edge chain takes more passes than the old cap of 500.
-    # The chain runs from high to low node index, which also defeats the old
-    # loop bookkeeping.
+    # Closure of a 520-edge chain takes more than 500 passes, so a fixed cap
+    # of 500 would stop short. The chain runs from high to low node index,
+    # which also exercises the loop bookkeeping.
     n = 521
     cg = _graph([(a, a - 1) for a in range(n - 1, 0, -1)], n_nodes=n, num_lags=0)
     cg.G.graph[n - 1, n - 2], cg.G.graph[n - 2, n - 1] = -1, 1

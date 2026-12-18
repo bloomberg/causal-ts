@@ -12,6 +12,7 @@ from __future__ import print_function
 import copy
 import itertools
 import math
+import warnings
 from collections import defaultdict
 
 import numpy as np
@@ -34,7 +35,7 @@ def _generate_noise(covar_matrix, time=1000, use_inverse=False):
         Negate the off-diagonal elements and invert the covariance matrix
         before use
 
-    return_eigenvectors
+    Returns
     -------
     noise : array
         Random noise generated according to covar_matrix
@@ -104,14 +105,16 @@ def _check_stability(graph):
 
 def _check_initial_values(initial_values, shape):
     """
-    Raises a AssertionError if the input initial values:
+    Raises an AssertionError if the input initial values:
         * Are not a numpy array OR
         * Do not have the shape (n_nodes, max_delay+1)
 
     Parameters
     ----------
-    graph : array
-        Lagged connectivity matrices. Shape is (n_nodes, n_nodes, max_delay+1)
+    initial_values : numpy.ndarray
+        Initial values for each node.
+    shape : tuple
+        Required shape, (n_nodes, max_delay+1).
     """
     # Ensure it is a numpy array
     assert isinstance(
@@ -501,6 +504,12 @@ def var_process(
     true_parent_neighbor : dict
         Dictionary of lists of tuples.  The dictionary is keyed by node ID, the
         list stores the tuple values (parent_node_id, time_lag)
+
+    Raises
+    ------
+    AssertionError
+        If the lagged coefficients give a non-stationary process. The check is
+        an ``assert`` statement, so ``python -O`` skips it.
     """
     # Check the input parents_neighbors_coeffs dictionary for sanity
     _check_parent_neighbor(parents_neighbors_coeffs)
@@ -647,10 +656,10 @@ def structural_causal_process(
               c^i_{\\tau} f^i_{\\tau}(X^i_{t-\\tau})
 
     Links have the format ``{0:[((i, -tau), coeff, func),...], 1:[...],
-    ...}`` where ``func`` can be an arbitrary (nonlinear) function provided
-    as a python callable with one argument and coeff is the multiplication
-    factor. The noise distributions of :math:`\\eta^j` can be specified in
-    ``noises``.
+    ...}`` where ``func`` is a key into ``func_map``, whose value is the
+    (possibly nonlinear) Python callable of one argument, and ``coeff`` is the
+    multiplication factor. The noise distributions of :math:`\\eta^j` can be
+    specified in ``noises``.
 
     Through the parameters ``intervention`` and ``intervention_type`` the model
     can also be generated with intervened variables.
@@ -659,35 +668,49 @@ def structural_causal_process(
     ----------
     links : dict
         Dictionary of format: {0:[((i, -tau), coeff, func),...], 1:[...],
-        ...} for all variables where i must be in [0..N-1] and tau >= 0 with
-        number of variables N. coeff must be a float and func a python
-        callable of one argument.
+        ...} with one key per variable ``0..N-1``, where ``i`` must be in
+        [0..N-1] and ``-tau`` is a non-positive Python ``int`` (``tau >= 0``).
+        ``coeff`` must be a float (a Python or NumPy float; an ``int`` such as
+        ``1`` is rejected) and ``func`` a key of ``func_map``, not the
+        callable itself.
     T : int
         Sample size.
-    noises : list of callables or array, optional (default: 'np.random.randn')
-        Random distribution function that is called with noises[j](T). If an array,
-        it must be of shape ((transient_fraction + 1)*T, N).
-    intervention : dict
+    noises : list of callables or array, optional
+        One callable per variable, called as ``noises[j](n)`` with
+        ``n = T + floor(transient_fraction * T)`` and returning ``n`` draws.
+        If an array, it must have shape ``(T + floor(transient_fraction * T),
+        N)``. Default: standard normal draws from a
+        ``np.random.RandomState(seed)``.
+    func_map : dict
+        Required (``None`` raises ``ValueError``). Maps each ``func`` key used
+        in ``links`` to a callable of one argument, e.g.
+        ``{"linear": lambda x: x}``.
+    intervention : dict, optional
         Dictionary of format: {1:np.array, ...} containing only keys of intervened
         variables with the value being the array of length T with interventional values.
         Set values to np.nan to leave specific time points of a variable un-intervened.
+        The first ``max_lag`` rows of the full series (transient included) are
+        initial conditions, left as pure noise, so an intervention value that
+        falls on them is not applied (with a ``UserWarning``); this concerns
+        the first ``max_lag - floor(transient_fraction * T)`` returned rows,
+        if any.
     intervention_type : str or dict
         Dictionary of format: {1:'hard',  3:'soft', ...} to specify whether intervention is
         hard (set value) or soft (add value) for variable j. If str, all interventions have
         the same type.
     transient_fraction : float
-        Added percentage of T used as a transient. In total a realization of length
-        (transient_fraction + 1)*T will be generated, but then transient_fraction*T will be
-        cut off.
+        Added fraction of T used as a transient. In total a realization of length
+        ``T + floor(transient_fraction * T)`` is generated, and the first
+        ``floor(transient_fraction * T)`` rows are cut off.
     seed : int, optional (default: None)
         Random seed.
 
     Returns
     -------
-    data : array-like
-        Data generated from this process, shape (T, N).
+    data : numpy.ndarray
+        Data generated from this process, ``float32``, shape (T, N).
     nonvalid : bool
-        Indicates whether data has NaNs or infinities.
+        True if data has NaNs or infinities.
 
     """
     random_state = np.random.RandomState(seed)
@@ -752,6 +775,26 @@ def structural_causal_process(
                 )
 
     transient = int(math.floor(transient_fraction * T))
+
+    if intervention is not None and max_lag > transient:
+        # Rows before max_lag are initial conditions and never visited by the
+        # loop below, so intervention values there are not applied.
+        n_skip = min(max_lag - transient, T)
+        skipped = sorted(
+            j
+            for j in intervention
+            if not np.all(np.isnan(np.asarray(intervention[j][:n_skip], dtype=float)))
+        )
+        if skipped:
+            warnings.warn(
+                f"Intervention values in the first {n_skip} returned row(s) are "
+                f"not applied (variables {skipped}): rows before max_lag="
+                f"{max_lag} of the full series are initial conditions, and the "
+                f"transient ({transient} rows) does not cover them. Raise "
+                "transient_fraction, or set those entries to np.nan.",
+                UserWarning,
+                stacklevel=2,
+            )
 
     data = np.zeros((T + transient, N), dtype="float32")
     for j in range(N):
@@ -890,6 +933,11 @@ def simulate_scp_with_noise(
     each timestep. Skipping them puts lag-0 edges in the ground truth and not in
     the sample -- an edge no method can find, scored against every method. A
     cyclic lag-0 subgraph raises.
+
+    ``max_lag`` must be at least the largest link lag: the first
+    ``max(max_lag, 1)`` rows are initial conditions, and a longer link lag
+    reads rows before the start, which wrap around to the end of the buffer
+    (still zeros) instead of the intended past values. Such links warn.
     """
     resolved = {}
     for j in range(N):
@@ -900,6 +948,17 @@ def simulate_scp_with_noise(
             fn = f if callable(f) else func_map[str(f)]
             rp.append((int(i), lag, float(coeff), fn))
         resolved[j] = rp
+
+    longest = max((lag for rp in resolved.values() for _, lag, _, _ in rp), default=0)
+    if longest > max(max_lag, 1):
+        warnings.warn(
+            f"a link has lag {longest} > max_lag={max_lag}: the first rows of the "
+            "simulation read values before the start of the series (wrapped "
+            "around to the end of the buffer) instead of their true past. "
+            f"Pass max_lag={longest} or more.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     order = contemporaneous_order(links, N)
 
@@ -1290,7 +1349,7 @@ def links_to_graph(links, tau_max=None):
     """Helper function to convert dictionary of links to graph array format.
 
     Parameters
-    ---------
+    ----------
     links : dict
         Dictionary of form {0:[((0, -1), coeff, func), ...], 1:[...], ...}.
         Also format {0:[(0, -1), ...], 1:[...], ...} is allowed.
@@ -1341,7 +1400,7 @@ def dag_to_links(dag):
     """Helper function to convert DAG graph to dictionary of parents.
 
     Parameters
-    ---------
+    ----------
     dag : array of shape (N, N, tau_max+1)
         Matrix format of graph in string format. Must be DAG.
 
@@ -1363,6 +1422,31 @@ def dag_to_links(dag):
     return parents
 
 
+def check_link_budget(N, L, max_lag, n_name="N", l_name="L", default_note=""):
+    """Raise ``ValueError`` unless ``N`` variables can hold ``L`` cross links.
+
+    The limit of :func:`generate_structural_causal_process`: ``N(N-1)`` links
+    (one per ordered pair), or ``N(N-1)/2`` acyclic lag-0 links when
+    ``max_lag=0``, whatever ``contemp_fraction`` is. ``n_name`` and ``l_name``
+    name the two counts in the message, so a wrapper can report its own
+    parameter names; ``default_note`` is appended to the too-many-links message
+    only (for example, to say the count came from a default).
+    """
+    if L < 0:
+        raise ValueError(f"{l_name} must be >= 0, got {L}.")
+    if max_lag == 0:
+        max_links = N * (N - 1) // 2
+        detail = f"at most {max_links} acyclic lag-0 links with max_lag=0"
+    else:
+        max_links = N * (N - 1)
+        detail = f"at most {max_links} cross links"
+    if L > max_links:
+        raise ValueError(
+            f"{l_name}={L} cross links requested, but {n_name}={N} variables "
+            f"allow {detail}.{default_note}"
+        )
+
+
 def generate_structural_causal_process(
     N=2,
     L=1,
@@ -1377,7 +1461,7 @@ def generate_structural_causal_process(
     noise_seed=None,
     seed=None,
 ):
-    """ "Randomly generates a structural causal process based on input characteristics.
+    """Randomly generates a structural causal process based on input characteristics.
 
     The process has the form
 
@@ -1385,7 +1469,7 @@ def generate_structural_causal_process(
               c^i_{\\tau} f^i_{\\tau}(X^i_{t-\\tau})
 
     where ``j = 1, ..., N``. Here the properties of :math:`\\eta^j_t` are
-    randomly frawn from the noise parameters (see below), :math:`pa
+    randomly drawn from the noise parameters (see below), :math:`pa
     (X^j_t)` are the causal parents drawn randomly such that in total ``L``
     links occur out of which ``contemp_fraction`` are contemporaneous and
     their time lags are drawn from ``[0 or 1..max_lag]``, the
@@ -1406,20 +1490,28 @@ def generate_structural_causal_process(
     and test for np.inf.
 
     Parameters
-    ---------
+    ----------
     N : int
         Number of variables.
     L : int
-        Number of cross-links between two different variables.
+        Number of cross-links between two different variables, whatever
+        ``contemp_fraction`` is. Raises ``ValueError`` if ``N`` variables
+        cannot hold ``L`` distinct links (``N(N-1)`` ordered pairs, or
+        ``N(N-1)/2`` acyclic lag-0 links when ``max_lag=0``). Links whose
+        drawn coefficient is zero are dropped.
     dependency_funcs : list
-        List of callables or strings 'linear' or 'nonlinear' for a linear and a specific nonlinear function
-        that is asymptotically linear.
+        Mechanisms a cross-link draws from, uniformly (repeat an entry to
+        weight it). Each entry is stored as given in the link's ``func`` slot,
+        so use mechanism names that ``structural_causal_process``'s
+        ``func_map`` defines (e.g. ``"lin"``).
     dependency_coeffs : list
         List of floats from which the coupling coefficients are randomly drawn.
     auto_coeffs : list
         List of floats from which the lag-1 autodependencies are randomly drawn.
     contemp_fraction : float [0., 1]
-        Fraction of the L links that are contemporaneous (lag zero).
+        Fraction of the L links that are contemporaneous (lag zero),
+        rounded down and capped at ``N(N-1)/2``; the remaining links are
+        lagged. Set to 1 when ``max_lag=0``.
     max_lag : int
         Maximum lag from which the time lags of links are drawn.
     noise_dists : list
@@ -1451,17 +1543,22 @@ def generate_structural_causal_process(
     # def linear_func(x): return x
     # def nonlinear(x): return (x + 5. * x**2 * np.exp(-x**2 / 20.))
 
+    # Outside [0, 1] the lag-0 or lagged share goes negative and slices from
+    # the end, selecting nearly every pair (N=4, L=3, 1.5 gave 11 links).
+    if not 0.0 <= contemp_fraction <= 1.0:
+        raise ValueError(f"contemp_fraction must be in [0, 1], got {contemp_fraction}.")
     if max_lag == 0:
         contemp_fraction = 1.0
 
-    if contemp_fraction > 0.0:
-        ordered_pairs = list(itertools.combinations(range(N), 2))
-        max_poss_links = min(L, len(ordered_pairs))
-        L_contemp = int(contemp_fraction * max_poss_links)
-        L_lagged = max_poss_links - L_contemp
-    else:
-        L_lagged = L
-        L_contemp = 0
+    # The total cross-link budget is L whatever contemp_fraction is. Only the
+    # contemporaneous share is capped, at one acyclic lag-0 edge per unordered
+    # pair; the rest are lagged links over the ordered pairs not already used
+    # contemporaneously. A negative L would slice from the end and select
+    # nearly every pair.
+    check_link_budget(N, L, max_lag)
+    n_unordered = N * (N - 1) // 2
+    L_contemp = min(int(contemp_fraction * L), n_unordered)
+    L_lagged = L - L_contemp
 
     # Random order
     causal_order = list(random_state.permutation(N))
@@ -1565,16 +1662,18 @@ def generate_structural_causal_process(
 
 
 def check_stationarity(links):
-    """Returns stationarity according to a unit root test.
+    """Returns whether the linear part of the process is stationary.
 
-    Assumes an at least asymptotically linear vector autoregressive process
-    without contemporaneous links.
+    True if every eigenvalue of the VAR companion matrix built from the
+    lagged coefficients has modulus below 1. Assumes an at least
+    asymptotically linear vector autoregressive process without
+    contemporaneous links (lag-0 links are ignored).
 
     Parameters
-    ---------
+    ----------
     links : dict
         Dictionary of form {0:[((0, -1), coeff, func), ...], 1:[...], ...}.
-        Also format {0:[(0, -1), ...], 1:[...], ...} is allowed.
+        The ``coeff`` and ``func`` entries are required.
 
     Returns
     -------

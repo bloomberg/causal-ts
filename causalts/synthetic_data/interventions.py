@@ -992,7 +992,7 @@ def simulate_intervention_blocks(
                 "spectral_radius": float(sr),
                 "targets_intended": [names[t] for t in declared],
                 "targets": [r["var"] for r in realised],
-                # Per realised target: the
+                # Per realised target, ready for Intervention(...): the
                 # block-level "type" describes the declared targets only, and
                 # an off-target leak or an edges_off effect is not severed.
                 # Only a severed, randomised target is hard and randomized.

@@ -309,9 +309,11 @@ def rcot(
         Approximation method ('hbe', 'sw', or 'perm'). Default is 'hbe'.
     nperm : int, optional
         Number of permutations for permutation testing. Default is 200.
+        Not passed on to `RIT` when ``z`` is empty, which then uses 200.
     max_sample_4_std_est : int, optional
         Maximum sample size for standard deviation estimation.
-        Default is 500.
+        Default is 500. Not passed on to `RIT` when ``z`` is empty, which
+        then uses 500.
     backend : str, optional
         ``"torch"`` or ``"numpy"``; None follows ``x`` (``"auto"`` for NumPy
         input: NumPy on the CPU, torch on a GPU ``device``). Pass ``"torch"``
@@ -452,8 +454,11 @@ class RCoT(CIT_Base):
             Approximation method ('hbe', 'sw', or 'perm'). Default is 'hbe'.
         nperm : int, optional
             Number of permutations for permutation testing. Default is 200.
+            Currently used only on conditional tests: an unconditional test
+            (empty conditioning set) always uses 200.
         max_sample_4_std_es : int, optional
-            Sample size for std estimation. Default is 500.
+            Sample size for std estimation. Default is 500. Currently used
+            only on conditional tests: an unconditional test always uses 500.
         seed : int or None, optional
             Seed for the Fourier features and, with ``approx="perm"``, the
             permutations. Each test derives its own seed from this value and its

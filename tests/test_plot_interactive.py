@@ -309,6 +309,51 @@ def test_hostile_names_cannot_break_out_of_the_page():
     assert names == EVIL  # read back exactly
 
 
+def test_title_is_shown_above_the_graph_as_text():
+    # The title heads the viewer (inline too, where there is no <title>):
+    # an empty element the script fills with textContent from the data.
+    title = "</div><b>x</b> & more"
+    for out in (
+        plot_interactive(empty(), title=title)._repr_html_(),
+        plot_interactive(empty(), title=title).to_html(),
+    ):
+        uid = ROOT_RE.search(out).group(1)
+        assert f'<div id="title-{uid}" hidden></div>' in out
+        assert 'el("title").textContent = TITLE' in out
+        assert "<b>x</b>" not in out
+        assert parsed(DATA_RE.findall(out)[0])["title"] == title
+        css = re.search(rf"#title-{uid} \{{(.*?)\}}", out, re.S).group(1)
+        assert "color: var(--fg)" in css  # follows the light/dark theme
+    # Without a title the heading stays hidden.
+    assert parsed(DATA_RE.findall(plot_interactive(empty()).to_html())[0])["title"] in (
+        None,
+        "",
+    )
+
+
+def test_title_has_one_rule_for_heading_png_and_page_title():
+    # Stripped text; blank is no title, so the heading, the PNG band and the
+    # page <title> agree (a 0 title is the text "0", spaces are no title).
+    def data_title(view):
+        return parsed(DATA_RE.findall(view.to_html())[0])["title"]
+
+    assert data_title(plot_interactive(empty(), title=0)) == "0"
+    assert data_title(plot_interactive(empty(), title="  Graph  ")) == "Graph"
+    for blank in (None, "", "   "):
+        view = plot_interactive(empty(), title=blank)
+        assert data_title(view) is None
+        assert "<title>Causal graph</title>" in view.to_html()
+    assert "<title>0</title>" in plot_interactive(empty(), title=0).to_html()
+
+
+def test_png_title_is_wrapped_to_the_graph_width():
+    # A long title wraps instead of widening the canvas past browser limits.
+    out = plot_interactive(empty(), title="x" * 50).to_html()
+    assert "function wrapTitle(ctx, text, maxW)" in out
+    assert "c.width = w;" in out
+    assert "measureText(TITLE).width + 2 * pad" not in out
+
+
 def test_notebook_repr_is_inline_and_scoped():
     # Inline, not in an iframe: VS Code swallows the wheel over nested frames.
     g = empty()

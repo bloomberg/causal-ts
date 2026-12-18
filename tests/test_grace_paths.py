@@ -334,6 +334,17 @@ def test_run_stability_selection_with_ci_skeleton(capsys):
     assert res.cg_tig[0, 1, 1] == 1
 
 
+@pytest.mark.parametrize("fn", [run_cdnots_gated, run_stability_selection])
+@pytest.mark.parametrize("impute", ["mi", "var-em"])
+def test_unsupported_impute_raises_early(fn, impute):
+    # Raises up front rather than skipping silently and failing later in
+    # prepare_data() on the NaNs.
+    df = _planted(T=30, nan_at=[4, 11])
+    with pytest.raises(ValueError, match=f"unsupported impute='{impute}'") as exc:
+        fn(df, max_lag=1, impute=impute, device="cpu", verbose=False)
+    assert "'var_em'" in str(exc.value) and "'causal_iterative'" in str(exc.value)
+
+
 def test_run_stability_selection_impute_underdetermined_and_early_stop(capsys):
     df = _planted(T=30, nan_at=[4, 11])
     with pytest.warns(UserWarning, match="causal_iterative"):

@@ -472,3 +472,21 @@ def test_profile_surface_accepts_a_constant_true_lag():
     fig, ax = lead_lag_profile(res).plot_surface("x", "y", true=2)
     assert np.all(ax.lines[-1].get_ydata() == 2)
     plt.close(fig)
+
+
+def test_plot_phase_links_scalar_links_is_value_error():
+    """A 0-d ``links`` raised IndexError before the shape check."""
+    with pytest.raises(ValueError, match="got 0 dimension"):
+        plot_phase_links(3.0)
+
+
+@pytest.mark.parametrize("layout", ["rows", "ring"])
+def test_plot_phase_links_short_labels_is_value_error(layout):
+    """Too few labels raised IndexError while drawing."""
+    with pytest.raises(ValueError, match="labels has 2 entries"):
+        plot_phase_links(np.ones((12, 12)), labels=["a", "b"], layout=layout)
+
+
+def test_plot_phase_links_labels_for_shown_phases_suffice():
+    """Unchanged: with label_every, labels only need to reach the shown phases."""
+    plot_phase_links(np.ones((12, 12)), labels=list("abcdefg"), label_every=6)

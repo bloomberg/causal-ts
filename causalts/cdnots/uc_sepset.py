@@ -9,15 +9,12 @@ Original License: MIT License
 from __future__ import annotations
 
 import warnings
-from copy import deepcopy
 from itertools import combinations
+from typing import TYPE_CHECKING
 
 import numpy as np
 from causallearn.graph.Edge import Edge
 from causallearn.graph.Endpoint import Endpoint
-from causallearn.graph.GraphClass import CausalGraph
-from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
-from causallearn.utils.PCUtils.Helper import sort_dict_ascending
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
@@ -28,6 +25,20 @@ from causalts.cdnots.meek import (
 )
 from causalts.cdnots.skeleton_discovery import LazySepset
 from causalts.ci_tests.abstain import last_outcome
+
+from ._graph_copy import copy_graph
+
+if TYPE_CHECKING:  # pragma: no cover - annotations only
+    # GraphClass imports matplotlib and scikit-learn; keep it off the import path.
+    from causallearn.graph.GraphClass import CausalGraph
+    from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
+
+
+def sort_dict_ascending(d, descending=False):
+    """causal-learn's ``Helper.sort_dict_ascending``, imported on first use."""
+    from causallearn.utils.PCUtils.Helper import sort_dict_ascending as impl
+
+    return impl(d, descending)
 
 
 def validate_priority(priority: int) -> None:
@@ -187,7 +198,12 @@ def uc_sepset(
         because both arms already pointed into the middle (unless a cycle
         redo re-voted them); colliders the redo dropped stay in it and are
         also in ``ambiguous_triples``. An unshielded triple in neither set
-        was ruled a non-collider.
+        was ruled a non-collider. For :meth:`CdnotsResult.explain_edge`,
+        ``cg_new.ambiguous_origin`` maps each ambiguous triple to why
+        (``"majority"``, ``"unknown votes"``, ``"no separating set"``,
+        ``"knowledge"`` or ``"cycle"``), and, at ``priority`` 0 to 2,
+        ``cg_new.collider_applied`` holds the colliders that oriented their
+        arms (both orders).
 
     Notes
     -----
@@ -228,12 +244,17 @@ def uc_sepset(
         slice_lag = list(lags)
         lag_slice = {lag: s for s, lag in enumerate(slice_lag)}
 
-    cg_new = deepcopy(cg)
+    cg_new = copy_graph(cg)
     ambiguous = set()
+    # (x, y, z) -> why it is ambiguous ("majority", "no separating set",
+    # "unknown votes", "knowledge", "cycle"), both orders, for explain
+    amb_why = {}
+    applied = set()  # colliders that oriented their arms, for explain
     undecided = set()  # triples left ambiguous only because of unknown votes
 
     R0 = []  # Records of possible orientations
     evidence = {}  # Full-vote collider evidence, filled on demand
+    votes = {}  # (x, y, z) -> (separating sets with y, separating sets), for explain
     UC_dict = {}
     adj = _build_adj_dict(cg_new)
     parentless = frozenset(parentless)
@@ -245,6 +266,10 @@ def uc_sepset(
 
     # C - X pairs removed by background knowledge (see c_lag_cnst).
     knowledge_removed = getattr(cg_new, "knowledge_removed", ())
+
+    def _ambiguous(x, y, z, why):
+        ambiguous.update({(x, y, z), (z, y, x)})
+        amb_why[(x, y, z)] = amb_why[(z, y, x)] = why
 
     def naive_add_edge(x, y):
         edge1 = cg_new.G.get_edge(cg_new.G.nodes[x], cg_new.G.nodes[y])
@@ -619,13 +644,17 @@ def uc_sepset(
             # open for good.
             hi_y = sep_y + rest_y + unk_y
             if sep_n and _band(hi_y, hi_y + sep_n) == 1:
+                votes[(x, y, z)] = (sep_y, sep_y + sep_n)  # so far
                 return True  # a collider, whatever remains
             # y stays in a y-subset's tested set (_vote protects it), so the
             # subsets to come cannot add votes without y beyond rest_n.
             if sep_y and _band(sep_y, sep_y + sep_n + rest_n + unk_n) == -1:
+                votes[(x, y, z)] = (sep_y, sep_y + sep_n)  # so far
                 return False  # a non-collider, whatever remains
 
         n_y, n_sep = sep_y, sep_y + sep_n
+        if not full:
+            votes[(x, y, z)] = (n_y, n_sep)
         if unk_y or unk_n:
             verdicts = {
                 None if n_sep + a + b == 0 else _band(n_y + a, n_sep + a + b)
@@ -635,7 +664,8 @@ def uc_sepset(
             if full and n_sep:
                 evidence[(x, y, z)] = (n_y / n_sep, max_p_y)
             if len(verdicts) > 1 or verdicts == {0}:
-                ambiguous.update({(x, y, z), (z, y, x)})
+                why = "unknown votes" if len(verdicts) > 1 else "majority"
+                _ambiguous(x, y, z, why)
                 if len(verdicts) > 1 and not full:
                     undecided.add((x, y, z) if x < z else (z, y, x))
                 return False
@@ -643,7 +673,7 @@ def uc_sepset(
 
         if n_sep == 0:
             # no separating set found → ambiguous, do NOT orient
-            ambiguous.update({(x, y, z), (z, y, x)})
+            _ambiguous(x, y, z, "no separating set")
             return False
 
         fraction = n_y / n_sep
@@ -653,7 +683,7 @@ def uc_sepset(
         # a tie (or inside the majority_gamma band) → ambiguous, do NOT orient
         verdict = _band(n_y, n_sep)
         if verdict == 0:
-            ambiguous.update({(x, y, z), (z, y, x)})
+            _ambiguous(x, y, z, "majority")
         return verdict == 1
 
     def _vote_evidence(t):
@@ -664,10 +694,12 @@ def uc_sepset(
         if t not in evidence:
             # Evidence only: a CI test whose p-values vary between calls must
             # not change the recorded decisions.
-            saved = set(ambiguous)
+            saved, saved_why = set(ambiguous), dict(amb_why)
             _majority_check(*t, full=True)
             ambiguous.clear()
             ambiguous.update(saved)
+            amb_why.clear()
+            amb_why.update(saved_why)
         return evidence.get(t)
 
     def _classify(x, y, z):
@@ -682,7 +714,7 @@ def uc_sepset(
         if (x, z) in knowledge_removed:
             # Removed by background knowledge, not by a CI test: the empty
             # sepset is no evidence either way, so leave the triple ambiguous.
-            ambiguous.update({(x, y, z), (z, y, x)})
+            _ambiguous(x, y, z, "knowledge")
             return False
         # Standard check: collider if y not in any separating set
         return all(y not in S for S in get_sepset(x, z))
@@ -692,6 +724,7 @@ def uc_sepset(
             # Fully orient the edge irrespective of what have been oriented
             add_edge(x, y)
             add_edge(z, y)
+            applied.add((x, y, z))
 
         elif priority == 1:  # 1: orient bi-directed
             # Conflicting collider orientations become x <-> y
@@ -699,6 +732,7 @@ def uc_sepset(
             # propagated across time-shifted copies.
             orient_or_bidirect(x, y)
             orient_or_bidirect(z, y)
+            applied.add((x, y, z))
 
         elif priority == 2:  # 2: prioritize existing
             if (not cg_new.is_fully_directed(y, x)) and (
@@ -710,6 +744,7 @@ def uc_sepset(
                 # Orient if edges are not already oriented oppositely
                 add_edge(x, y)
                 add_edge(z, y)
+                applied.add((x, y, z))
         else:
             R0.append((x, y, z))
 
@@ -784,8 +819,9 @@ def uc_sepset(
                 break
             rejected |= dropped
             for x, y, z in dropped:
-                ambiguous.update({(x, y, z), (z, y, x)})
-            cg_new = deepcopy(cg)
+                _ambiguous(x, y, z, "cycle")
+            cg_new = copy_graph(cg)
+            applied.clear()
             kept = set(colliders) - rejected
             for t in UT:
                 if t in kept:
@@ -833,6 +869,8 @@ def uc_sepset(
     if resolved:
         _resolve_collider_cycles(colliders, skipped)
     cg_new.ambiguous_triples = ambiguous
+    cg_new.ambiguous_origin = amb_why
+    cg_new.majority_votes = votes
     if undecided:
         # Majority votes the unknown (reduced-dependent / untestable) answers
         # left open; set only then, so complete-data graphs are unchanged.
@@ -846,6 +884,11 @@ def uc_sepset(
         t for x, y, z in declared for t in ((x, y, z), (z, y, x))
     }
     if priority in [0, 1, 2]:
+        # The colliders that oriented their arms (at priority 2 one whose arm
+        # already pointed out of the middle orients nothing), both orders.
+        cg_new.collider_applied = {
+            t for x, y, z in applied for t in ((x, y, z), (z, y, x))
+        }
         return cg_new
 
     else:
@@ -1039,7 +1082,7 @@ def maxp(
 
     assert priority in [0, 1, 2, 3, 4]
 
-    cg_new = deepcopy(cg)
+    cg_new = copy_graph(cg)
     UC_dict = {}
     UT = [
         (i, j, k) for (i, j, k) in cg_new.find_unshielded_triples() if i < k
@@ -1292,7 +1335,7 @@ def definite_maxp(
     assert 1 > alpha >= 0
     assert priority in [2, 3, 4]
 
-    cg_new = deepcopy(cg)
+    cg_new = copy_graph(cg)
     UC_dict = {}
     UT = [
         (i, j, k) for (i, j, k) in cg_new.find_unshielded_triples() if i < k

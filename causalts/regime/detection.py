@@ -11,9 +11,9 @@ import numpy as np
 import pandas as pd
 
 #: Label for a row that carries no regime because its indicator is missing.
-#: ``run_regime_discovery`` already ignores labels outside ``[0, n_regimes)``
-#: and reports how many rows it ignored, so the sentinel needs no special
-#: case downstream.
+#: ``run_regime_discovery`` ignores labels outside ``[0, n_regimes)`` and
+#: reports how many rows it ignored. Other callers of ``assign`` must skip
+#: labels below 0 themselves.
 REGIME_UNASSIGNED = -1
 
 _INT32 = np.iinfo(np.int32)
@@ -76,6 +76,16 @@ class QuantileRegimeDetector:
 
     Rows whose indicator is missing get ``REGIME_UNASSIGNED`` (-1) instead
     of the regime that ``np.digitize`` would give a NaN (the top one).
+
+    Parameters
+    ----------
+    n_regimes : int, default 3
+        Number of regimes; the thresholds are the ``1/n_regimes, ...,
+        (n_regimes-1)/n_regimes`` quantiles of the indicator.
+    columns : list of int or str, optional
+        Columns of ``df`` the indicator is computed from (default: all).
+    stat : {"mean", "max", "sum"}, default "mean"
+        Row-wise statistic of those columns used as the indicator.
     """
 
     def __init__(
@@ -122,6 +132,18 @@ class ColumnRegimeDetector:
 
     Missing values become ``REGIME_UNASSIGNED`` (-1); fractional, infinite
     and out-of-``int32`` values raise ``ValueError`` instead of being cast.
+
+    Parameters
+    ----------
+    indicator : numpy.ndarray or str
+        Regime label per row, or the name of the column of ``df`` that holds
+        them. Labels are used as given: they are not remapped or checked
+        against ``n_regimes``.
+    n_regimes : int or None
+        Stored for reference only; :meth:`assign` does not use it. The number
+        of regimes discovery fits comes from ``RegimeConfig(n_regimes=...)``,
+        and ``run_regime_discovery`` warns about (and ignores) labels outside
+        ``[0, n_regimes)``.
     """
 
     def __init__(self, indicator: np.ndarray | str, n_regimes: int | None = None):
@@ -137,7 +159,15 @@ class ColumnRegimeDetector:
 
 
 class SeasonalRegimeDetector:
-    """Assign regimes based on calendar season or month grouping."""
+    """Assign regimes based on calendar season or month grouping.
+
+    Parameters
+    ----------
+    grouping : {"season", "month", "quarter"}, default "season"
+        ``"season"`` gives labels 0-3 (Dec-Feb, Mar-May, Jun-Aug, Sep-Nov),
+        ``"quarter"`` 0-3 and ``"month"`` 0-11. ``df`` needs a
+        ``DatetimeIndex``.
+    """
 
     _SEASON_MAP = {
         12: 0,
@@ -174,7 +204,24 @@ class SeasonalRegimeDetector:
 
 
 class ChangePointRegimeDetector:
-    """Detect regimes via rolling statistic changepoints."""
+    """Detect regimes via rolling statistic changepoints.
+
+    The indicator is the row-wise mean, across columns, of a rolling statistic
+    of each column, cut at its quantiles as in :class:`QuantileRegimeDetector`.
+    Missing indicator values are back-filled, including interior gaps (a block
+    of all-NaN rows takes the label of the next defined row); rows after the
+    last defined value get the top regime. This detector therefore never
+    returns ``REGIME_UNASSIGNED``.
+
+    Parameters
+    ----------
+    n_regimes : int, default 3
+        Number of regimes.
+    window : int, default 50
+        Rolling window length in rows (``min_periods`` is ``window // 2``).
+    stat : {"variance", "mean"}, default "variance"
+        Rolling statistic.
+    """
 
     def __init__(
         self,

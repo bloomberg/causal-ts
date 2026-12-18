@@ -365,7 +365,15 @@ class CIT_Base(object):
         # allow delayed data assignment
         if data is not None:
             if not isinstance(data, np.ndarray):
-                raise TypeError("Input data must be a numpy array.")
+                hint = (
+                    " Pass df.to_numpy() (the test addresses columns by position)."
+                    if hasattr(data, "to_numpy")
+                    else ""
+                )
+                raise TypeError(
+                    f"Input data must be a numpy array, got "
+                    f"{type(data).__name__}.{hint}"
+                )
         self.data = data
         self.method = method
         self.random_state = np.random.default_rng(seed)
@@ -583,9 +591,13 @@ class CIT_Base(object):
         assert (
             allow_nan or not np.isnan(self.data).any()
         ), "Input data contains NaN. Please check."
-        assert (
-            allow_inf or not np.isinf(self.data).any()
-        ), "Input data contains Inf. Please check."
+        assert allow_inf or not np.isinf(self.data).any(), (
+            f"Input data contains Inf in column(s) "
+            f"{np.flatnonzero(np.isinf(self.data).any(axis=0)).tolist()}. "
+            f"{type(self).__name__} checks every column when it is built, "
+            f"including columns no test will read; drop or fix those columns "
+            f"(most other CI tests reject Inf only in the tested columns)."
+        )
 
     def save_incremental_cache(self, key, param_hash, pval, stat):
         """

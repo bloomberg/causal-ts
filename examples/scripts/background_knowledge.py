@@ -94,7 +94,7 @@ groups = {
     "PCMCI / PCMCI+": ["PCMCI", "PCMCI+"],
     "LGES / TGES / GES": ["LGES / TGES / GES"],
     "GRACE / REAP": ["GRACE", "REAP"],
-    "LPCMCI / RPCMCI": ["LPCMCI", "RPCMCI"],
+    "LPCMCI / J-PCMCI+ / RPCMCI": ["LPCMCI", "J-PCMCI+", "RPCMCI"],
 }
 cols = [
     ("Exact edge (incl. tiers / exogenous / sink)", KIND_LAG_EDGE),

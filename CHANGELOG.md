@@ -11,6 +11,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+* One-file HTML report of a discovery run: `result.report(path, df=None, ...)`
+  and `causal-ts discover --report` (optionally with the interactive viewer,
+  `--report-interactive`). Settings, data-health facts, the graph, an edge table
+  and a p-value histogram, with no external CSS or JavaScript by default.
+* `result.explain_edge(source, target, lag=None)` on CDNOTS, CDNOTS+ and Cedar
+  results: why an edge is present or absent and how it was oriented, read from
+  what each stage recorded (nothing is re-tested).
+* Graph converters: `result.to(fmt)` and `causalts.convert` export a result or a
+  bare graph to networkx, tigramite, causal-learn, DOT, GraphML, an edge table
+  or JSON, with `from_*` importers.
+* `result.algorithm` records the producing algorithm by its CLI name.
+* `causalts.utils.pag_metrics.evaluate_pag`: score a PAG endpoint by endpoint.
+* `run_jpcmciplus`: a wrapper for tigramite's J-PCMCI+, and `run_lpcmci` exposes
+  LPCMCI's cost options (`max_pds_set`, ...).
+* `block_id=` on `run_cdnots` and `run_cdnots_plus` for pooled multi-dataset
+  input: the lag embedding shifts within blocks, so no row spans a seam.
+* `run_cdnots_plus(c_condition="always")` conditions every CI test between
+  observed variables on the lag-0 C columns.
+* Synthetic stochastic-process datasets where value-based CI tests fail
+  (`causalts.synthetic_data.process_datasets`).
+* Docs: an *Extending causal-ts* guide (`docs/extending.md`) with runnable
+  plugin examples in `examples/extending/` (a custom algorithm, a custom CI
+  test, a small benchmark), and a *Converting graphs* page (`docs/convert.md`).
+* Docs tooling: `docs/scripts/run_notebooks.py` executes the example notebooks
+  (a fast set by default), `check_version.py` checks the version the docs show,
+  and `check_internal_links.py` checks links between pages. A strict docs-build
+  workflow (`sphinx-build -W`) runs on pull requests.
 * `load_dataset("tutorial")` (`tutorial_system`): the six-variable system
   behind the rebuilt tutorial, with one lag-0 link, one nonlinear link, a time
   trend in one variable and a planted lagged effect whose true value is
@@ -181,6 +208,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+* `CausalResult.to_marks()`, `plot()` and `to_binary(undirected=...)` read a
+  numeric `cg_tig` (e.g. a plugin's weights; float, int, complex, or an object
+  array of numbers) as its finite, nonzero cells, so a NaN cell is no longer an
+  edge; `to_binary()` with no arguments still returns `cg_tig` unchanged.
+* A custom `c_array` whose length differs from the data's rows now raises
+  `ValueError` in Cedar and the local skeleton search instead of being padded
+  or cut, as CDNOTS already did.
+* CDNOTS / CDNOTS+ `pvalue_matrix` (and `plot_pvalues`, the CLI's `pvalues.npy`)
+  holds each link's largest p-value over the conditioning sets tested, the one
+  that decides whether the link is kept (it held the smallest).
+* The `dowhy` extra needs `dowhy>=0.13`.
+* The test suite runs in parallel by default (`pytest -n auto`); `-n 0` runs it
+  serially. The `dev` extra adds `nbformat` and `nbclient`.
+* Docs: the API reference covers the new discovery, data, plotting, lead-lag
+  and confounders functions; `llms.txt` is rewritten against the current API;
+  `CONTRIBUTING.md` gains *Adding a CI test* and *Docs CI* sections.
+* Example notebooks refreshed against this release: Graphviz-free `"auto"`
+  layouts, the current CI-test names and options, and re-run outputs (the
+  tutorial's p-value column now shows each link's largest p-value). The
+  example notebooks marked `slow` or `skip_ci` in their metadata are left out
+  of the per-PR notebook run.
 * `result.plot()` fills C nodes with a colour of their own (theme key
   `c_node`, the interactive viewer's C-node yellow), since the algorithm adds
   them. Passing `special_nodes` or `val_matrix` keeps the previous look, as
@@ -335,6 +383,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* Cedar lag selection: one NaN lag p-value made every BH-FDR adjusted p-value
+  NaN, so no lag was selected for any pair. Untestable cells now sit outside
+  the family and are never selected, with a warning that counts them.
+* `refute_effect` returns a no-verdict result with a `reason` instead of a
+  DoWhy error when the graph has no directed path from the lagged treatment to
+  the outcome.
+* The `dowhy` subcommands refuse a graph from `discover --lag-list` with gaps,
+  whose lag axis holds window slots rather than lags.
+* Many smaller fixes across CDNOTS, Cedar, GRACE / REAP, LUCID, the CI tests,
+  the CLI and plotting: clearer errors for invalid inputs, knowledge
+  constraints enforced at the real lags of a gapped `lag_list`, and CI-test
+  edge cases (constant or redundant columns, ties, CUDA numerics).
 * `plot_interactive` now renders in Google Colab. Colab rebuilds each output
   `<script>` without its attributes, so the viewer found neither its graph
   data nor the Cytoscape.js URL and showed "could not be loaded". Notebook

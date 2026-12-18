@@ -15,14 +15,38 @@ from causallearn.graph.Edge import Edge
 from causallearn.graph.Endpoint import Endpoint
 
 from causalts.cdnots.meek import meek
+from causalts.cdnots.phase3_utils import run_cdnots, run_cdnots_plus
 from causalts.cdnots.skeleton_discovery import initialize_graph
 from causalts.cdnots.uc_sepset import _select_colliders, uc_sepset
+from causalts.ci_tests.parcorr import ParCorr
+from causalts.synthetic_data.synthetic_datasets import generate_scp
 
 
 def _lag0_cyclic(cg_tig):
     a = cg_tig[:, :, 0] != 0
     a = a & ~a.T
     return bool(list(nx.simple_cycles(nx.DiGraph(a.astype(int)))))
+
+
+SPLINE_8 = dict(contemp_fraction=0.8, density="dense", mechanism="spline")
+
+
+@pytest.mark.parametrize(
+    "run, d, seed, kw",
+    [
+        (run_cdnots_plus, 8, 34, {}),
+        (run_cdnots_plus, 12, 2, {}),
+        (run_cdnots_plus, 8, 8, SPLINE_8),
+        (run_cdnots, 8, 8, SPLINE_8),
+    ],
+)
+def test_known_collider_cycles_are_broken(run, d, seed, kw):
+    # Each used to come out with a lag-0 cycle.
+    kw = {"contemp_fraction": 0.6, **kw}
+    df = generate_scp(d, 300, seed, max_lag=2, **kw)["df"]
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
+    res = run(df, ci, num_lags=2, alpha=0.05, include_C=False, show_progress=False)
+    assert not _lag0_cyclic(res.cg_tig)
 
 
 # Triangle 0 - 1 - 2 - 0 with one pendant per corner (3 on 1, 4 on 2, 5 on 0).
@@ -203,6 +227,20 @@ def test_select_colliders_priority_0_overwrites():
     kw = dict(order=[e, c], fixed=fixed)
     assert _select_colliders([c], w, set(), 6, priority=0, **kw) == set()
     assert _select_colliders([c], w, set(), 6, priority=2, **kw) == {c}
+
+
+def test_priority_2_cycle_resolution_keeps_true_lag0_edges():
+    """CDNOTS (priority 2) on a dense contemporaneous SCP: the cycle step kept
+    every collider and then dropped the cycle's true lag-0 edges (14 -> 11)."""
+    o = generate_scp(8, 2000, 110, contemp_fraction=0.7, density="dense", max_lag=1)
+    gt = np.asarray(o["ground_truth"]) != 0
+    res = run_cdnots(
+        o["df"], ParCorr(np.zeros((2, 2)), device="cpu"), num_lags=1, include_C=False
+    )
+    g = np.asarray(res.cg_tig) != 0
+    adj, true_adj = g[:, :, 0] | g[:, :, 0].T, gt[:, :, 0] | gt[:, :, 0].T
+    assert (adj & true_adj).sum() // 2 >= 14  # 11 before the fix
+    assert not _lag0_cyclic(res.cg_tig)
 
 
 def test_a_cycle_oriented_before_the_collider_step_warns():

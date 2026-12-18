@@ -162,11 +162,14 @@ def test_runs_inside_cedar():
     assert res.cg_tig.shape == (3, 3, 3)
 
 
-def test_runs_inside_cdnots_plus():
+@pytest.mark.parametrize("c_condition", ["selected", "always"])
+def test_runs_inside_cdnots_plus(c_condition):
     from causalts import run_cdnots_plus
 
     ci = ParCorrHAC(np.zeros((2, 2)))
-    g = run_cdnots_plus(df=_chain_frame(), indep_test=ci, num_lags=2).cg_tig
+    g = run_cdnots_plus(
+        df=_chain_frame(), indep_test=ci, num_lags=2, c_condition=c_condition
+    ).cg_tig
     edges = {(int(i), int(j), int(lag)) for i, j, lag in zip(*np.nonzero(g))}
     assert {(0, 1, 1), (1, 2, 1)} <= edges
 

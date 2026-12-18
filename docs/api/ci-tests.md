@@ -26,6 +26,14 @@ Class reference for every registered test. For choosing a test, see the
    :show-inheritance:
 ```
 
+## ParCorrHAC
+
+```{eval-rst}
+.. autoclass:: causalts.ci_tests.parcorr_hac.ParCorrHAC
+   :members:
+   :show-inheritance:
+```
+
 ## GCMI
 
 ```{eval-rst}

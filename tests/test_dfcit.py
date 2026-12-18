@@ -87,7 +87,7 @@ def _independent_ar1(T=400, phi=0.7, seed=0):
 
 
 def test_auto_block_length_follows_data_assigned_later():
-    """the CLI assigns .data after building on a placeholder."""
+    """The CLI assigns .data after building on a placeholder."""
     data = _independent_ar1()
     late = DFCIT(np.zeros((2, 2)), device=DEVICE, n_perm=200)
     late.data = data
@@ -221,7 +221,7 @@ def test_auto_block_length_calibrated_on_short_ar_series():
 
 
 def test_multivariate_bandwidth_rule():
-    """the automatic bandwidth must grow with the dimension of Z."""
+    """The automatic bandwidth must grow with the dimension of Z."""
     from causalts.ci_tests.dfcit import _multivariate_silverman_bandwidth as bw
 
     # d = 1 is the familiar 1-D rule, 1.06 n^(-1/5).
@@ -245,7 +245,7 @@ def test_leave_one_out_cdf_handles_an_isolated_point():
 
 @pytest.mark.slow
 def test_conditional_calibration_with_three_conditioning_variables():
-    """with the 1-D bandwidth rule FPR was 0.76 at |Z| = 3, T = 200."""
+    """With the 1-D bandwidth rule FPR was 0.76 at |Z| = 3, T = 200."""
     rng = np.random.default_rng(0)
     reps, rejections = 60, 0
     for r in range(reps):
@@ -257,7 +257,7 @@ def test_conditional_calibration_with_three_conditioning_variables():
 
 @pytest.mark.slow
 def test_numeric_bandwidth_also_leaves_one_out():
-    """leave-one-out is not tied to the automatic rule. At bandwidth 0.5
+    """Leave-one-out is not tied to the automatic rule. At bandwidth 0.5
     and |Z| = 3 the self-included estimator gave FPR 0.41 (0.085 without)."""
     rng = np.random.default_rng(0)
     reps, rejections = 60, {True: 0, False: 0}

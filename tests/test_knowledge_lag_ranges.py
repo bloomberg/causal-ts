@@ -671,8 +671,8 @@ def test_lges_any_lag0_picks_never_form_a_cycle(chain_df):
 
 
 def test_pcmciplus_rescue_never_fixes_a_lag0_cycle():
-    # noise data: all three priors are rescued; seed 6 used to pick lag 0 for
-    # each, and tigramite raised on the cyclic link assumptions
+    # noise data: all three priors are rescued; picking lag 0 for each on seed 6
+    # would make tigramite raise on the cyclic link assumptions
     rng = np.random.default_rng(6)
     df = pd.DataFrame(rng.standard_normal((400, 4)), columns=["A", "B", "C", "D"])
     k = (
@@ -706,7 +706,7 @@ def test_legacy_required_edge_outside_search_raises(chain_df):
 @pytest.mark.parametrize("fn", [run_cdnots, run_cdnots_plus])
 def test_cdnots_any_pins_never_form_a_lag0_cycle(fn):
     # noise data: all three priors are kept by the veto; pinning each one's
-    # lag-0 copy used to orient a directed lag-0 cycle
+    # lag-0 copy would orient a directed lag-0 cycle
     df = pd.DataFrame(
         np.random.default_rng(0).standard_normal((400, 3)), columns=list("ABC")
     )
@@ -806,7 +806,7 @@ def test_cdnots_plus_any_with_lag0_is_not_always_kept_at_lag0():
         G = _quiet(_cd, run_cdnots_plus, df, knowledge=k).cg_tig
         assert G[3, 1].sum() == 1
         kept.add(int(np.flatnonzero(G[3, 1])[0]))
-    assert kept - {0}  # lagged copies compete; it used to be lag 0 every time
+    assert kept - {0}  # lagged copies compete; not lag 0 every time
 
 
 def test_require_all_without_positive_lags_raises():

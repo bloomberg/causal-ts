@@ -142,10 +142,15 @@ def shrink_parents(
         Huber-clip the residual before each test (see :func:`block_test`).
         Limits the influence of heavy-tailed and ARCH-type noise at no cost
         under Gaussian noise.
-    basis : {"spline", "rff"}
+    basis : {"spline", "rff", "linear"}
         Feature block per parent. ``"spline"`` (natural cubic spline, knots from
         the sample minimum to maximum), on rank-transformed data, gives extreme rows much lower leverage than ``"rff"`` (the grow
-        step's original random-Fourier basis).
+        step's original random-Fourier basis). ``"linear"``: one column per
+        continuous parent (its standardized value), so each test is a linear
+        partial F-test; with ``robust=False`` and no ``interactions`` this is
+        classical OLS backward elimination. It assumes linear lagged effects and
+        misses effects with no linear partial signal. Discrete parents (at most 8
+        levels) get level indicators under ``"spline"`` and ``"linear"`` alike.
     exog : numpy.ndarray or None
         Extra regressors, shape (T, k), aligned with ``X`` (e.g. the C
         nonstationarity basis), kept in every regression.

@@ -95,3 +95,20 @@ def test_gated_lag_survives_the_familywise_correction():
     assert t.n_null == 300 - 2 * 2 + 1
     for s in range(6):
         assert t.pvalue_fwer[s, 5 - s] < 0.05
+
+
+def test_phase_links_from_table_with_min_lag_needs_padding():
+    # phase_links_from_table reads column k as lag k. With min_lag > 0 the documented
+    # NaN padding puts every link where a min_lag=0 table puts it.
+    from causalts.plotting import phase_links_from_table
+
+    x, y = _gated()
+    full = phase_lag_table(x, y, period=12, max_lag=8, n_perm=0)
+    tab = phase_lag_table(x, y, period=12, max_lag=8, min_lag=2, n_perm=0)
+    np.testing.assert_array_equal(tab.corr, full.corr[:, 2:])
+    pad = np.full((tab.period, int(tab.lags[0])), np.nan)
+    padded = phase_links_from_table(np.hstack([pad, tab.corr]))
+    expected = phase_links_from_table(np.where(full.lags >= 2, full.corr, np.nan))
+    np.testing.assert_allclose(padded, expected)
+    # Unpadded, each link lands min_lag phases too early (the documented limitation).
+    assert not np.allclose(phase_links_from_table(tab.corr), expected)

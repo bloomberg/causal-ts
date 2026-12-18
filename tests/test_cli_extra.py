@@ -304,6 +304,79 @@ def test_plot_rejects_a_bad_figsize(tmp_path, files):
     assert "figsize must be two numbers" in res.output
 
 
+@pytest.mark.parametrize("value", ["10,x", "0,8", "-1,4", "nan,4", "5,inf"])
+def test_plot_rejects_non_numeric_or_non_positive_figsize(tmp_path, files, value):
+    # These used to end in a traceback (float() or matplotlib); now a usage error.
+    res = _invoke(tmp_path, ["plot", files["graph"], "--figsize", value])
+    assert res.exit_code == 2, res.output
+    assert "figsize must be two" in res.output
+    assert "Traceback" not in res.output
+
+
+def test_verbose_help_does_not_promise_more_for_repeats():
+    res = CliRunner().invoke(main, ["--help"])
+    assert res.exit_code == 0
+    assert "repeat for more" not in res.output
+
+
+_UNPICKLED = []
+
+
+def _mark_unpickled():
+    _UNPICKLED.append(True)
+
+
+class _RunsOnUnpickle:
+    """Runs code when unpickled, as a malicious .npy could."""
+
+    def __reduce__(self):
+        return (_mark_unpickled, ())
+
+
+@pytest.mark.parametrize("command", ["plot", "deconfound"])
+def test_graph_loading_refuses_pickled_object_arrays(tmp_path, files, command):
+    _UNPICKLED.clear()
+    g = np.empty((3, 3, 2), dtype=object)
+    g[...] = 0
+    g[0, 1, 1] = _RunsOnUnpickle()
+    path = tmp_path / "evil.npy"
+    np.save(path, g, allow_pickle=True)
+    args = [command, str(path)]
+    if command == "deconfound":
+        args += ["--data", files["csv"]]
+    res = _invoke(tmp_path, args)
+    assert res.exit_code != 0
+    assert "object array" in res.output
+    assert not _UNPICKLED
+
+
+def test_plot_names_a_non_npy_graph_file(tmp_path, files):
+    res = _invoke(tmp_path, ["plot", files["csv"]])
+    assert res.exit_code != 0
+    assert "could not read" in res.output
+    assert "object array" not in res.output
+
+
+def test_plot_refuses_empty_and_npz_graph_files(tmp_path):
+    empty = tmp_path / "empty.npy"
+    empty.write_bytes(b"")
+    res = _invoke(tmp_path, ["plot", str(empty)])
+    assert res.exit_code != 0 and "the file is empty" in res.output
+    archive = tmp_path / "g.npz"
+    np.savez(archive, graph=np.zeros((3, 3, 2), dtype=int))
+    res = _invoke(tmp_path, ["plot", str(archive)])
+    assert res.exit_code != 0 and ".npz archive" in res.output
+
+
+def test_plot_loads_a_string_mark_array(tmp_path):
+    marks = np.full((3, 3, 2), "", dtype="<U3")
+    marks[0, 1, 1] = "-->"
+    marks[1, 2, 0] = marks[2, 1, 0] = "o-o"
+    np.save(tmp_path / "marks.npy", marks)
+    res = _invoke(tmp_path, ["plot", str(tmp_path / "marks.npy")])
+    assert res.exit_code == 0, res.output
+
+
 def _spy_plot_graph(monkeypatch):
     """Record plot_graph's kwargs while still drawing the figure."""
     import causalts.plotting._core as core
@@ -455,7 +528,16 @@ def test_plot_labels_a_discovered_graph_with_the_saved_names(
 ):
     res = _invoke(tmp_path, ["plot", discovered_graph, *names])
     assert res.exit_code == 0, res.output
-    assert plotted_labels["var_names"] == ["X0", "X1", "X2", "C"]
+    # Internal summaries record the C node name, so plot matches discover.
+    assert plotted_labels["var_names"] == ["X0", "X1", "X2", "C_lin"]
+
+
+def test_plot_keeps_the_c_node_names_discover_recorded(tmp_path, plotted_labels):
+    summary = dict(_summary(), c_node_names=["C_step", "C_lin"])
+    graph = _saved_run(tmp_path, 5, summary)
+    res = _invoke(tmp_path, ["plot", graph])
+    assert res.exit_code == 0, res.output
+    assert plotted_labels["var_names"] == ["X0", "X1", "X2", "C_step", "C_lin"]
 
 
 def test_plot_rejects_a_wrong_name_count_with_a_c_node_hint(

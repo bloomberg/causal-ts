@@ -6,9 +6,12 @@
 # Conditional Independence", arXiv:2402.13196, 2024.
 # Reference implementation: https://github.com/romanpogodin/kernel-ci-testing
 
+import warnings
+
 import numpy as np
 from scipy.stats import gamma as gamma_distr
 
+from .._warnings import external_stacklevel
 from . import kci
 from ._backend import backend_of, no_grad
 from ._device import maybe_probe, resolve_backend, resolve_device
@@ -587,6 +590,9 @@ def splitkci_cind(
     all data using cross-predictions (no double-dipping). More powerful
     but ~4x slower due to full n×n kernel matrices. ``seed`` seeds the split,
     ``boot_seed`` the wild-bootstrap signs (None leaves either unseeded).
+    ``split_ratio`` and ``ridge_lambda`` are not used: the split is always into
+    two halves of ``T // 2`` rows, and the ridge is chosen by leave-one-out
+    cross-validation over ``lambda_values``.
     """
     be = backend_of(x)
     xp = be.xp
@@ -735,6 +741,12 @@ class SplitKCI(CIT_Base):
 
     Uses train-test data splitting to control bias from kernel ridge
     regression, following Pogodin et al. (2024).
+
+    ``split_ratio`` and ``ridge_lambda`` are accepted but not used: the data
+    are always split into two halves of ``T // 2`` rows, and each kernel ridge
+    regression picks its ridge by leave-one-out cross-validation over a fixed
+    grid (1e-4 to 1). Both values still enter the cache key, and a value other
+    than the default warns.
     """
 
     rejects_inf = True  # an infinite tested value raises ValueError
@@ -767,6 +779,22 @@ class SplitKCI(CIT_Base):
         )
         self.split_ratio = split_ratio
         self.ridge_lambda = ridge_lambda
+        ignored = [
+            f"{name}={value!r}"
+            for name, value, default in (
+                ("split_ratio", split_ratio, 0.5),
+                ("ridge_lambda", ridge_lambda, 1e-3),
+            )
+            if value != default
+        ]
+        if ignored:
+            warnings.warn(
+                f"SplitKCI ignores {' and '.join(ignored)}: the split is always "
+                "into two halves and the ridge is chosen by leave-one-out "
+                "cross-validation",
+                UserWarning,
+                stacklevel=external_stacklevel(),
+            )
         self.pval_method = pval_method
         self.n_bootstrap = n_bootstrap
         self.bandwidth = bandwidth

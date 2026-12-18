@@ -181,7 +181,8 @@ def refine_lagged(
         if kind == "full":
             return p, Z
         if kind == "reduced_indep" and not adding:
-            # Keep Z's own nodes the test kept.
+            # The tested set can hold columns a proxy added (e.g. the lag-0 C
+            # columns of c_condition): keep Z's own nodes the test kept.
             kept = {int(v) for v in oc.tested}
             return p, [z for z in Z if int(z) in kept]
         return None, Z

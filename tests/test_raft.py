@@ -1132,7 +1132,7 @@ def test_rift_cauchy_falls_back_when_a_direction_is_explained():
 
 # ----- z_ridge, hc2, linear_channel ---------------------------------------------
 
-# an earlier candidate (linear channel up to 250 rows); the default uses 512
+# the first fleet candidate (linear channel up to 250 rows); the default uses 512
 R1 = {"z_ridge": True, "hc2": True, "linear_channel": 250}
 
 

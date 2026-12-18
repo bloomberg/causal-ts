@@ -31,7 +31,7 @@ html[data-theme="dark"] {
 
 /* ── Layout ──────────────────────────────────────────────────── */
 :root {
-  --pst-sidebar-secondary: 12rem;   /* right "On this page" sidebar */
+  --pst-sidebar-secondary: 17rem;   /* right "On this page" sidebar */
 }
 
 .bd-sidebar-primary {
@@ -415,9 +415,18 @@ table.docutils tr:nth-child(even) td {
   background: var(--ct-surface);
 }
 
-/* ── Article: cap line length for readability (like sklearn/pandas) ──── */
+/* ── Article: wide layout; the page cap and the sidebars set line length, and
+   80rem applies only when the right sidebar is hidden ─────────────────── */
+/* The theme also caps the whole layout (header + sidebars + article) at
+   .bd-page-width (88rem, hard-coded); widen it so wide monitors are used. */
+@media (min-width: 960px) {
+  .bd-page-width {
+    max-width: 110rem;
+  }
+}
+
 .bd-main .bd-content .bd-article-container {
-  max-width: 52rem;
+  max-width: 80rem;
   flex: 1 1 0;
   padding-inline: 2rem;
 }

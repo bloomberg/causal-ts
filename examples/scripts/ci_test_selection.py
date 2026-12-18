@@ -57,7 +57,7 @@
 # 7. Caveats
 
 # %% [markdown]
-# ### What "linear", "MLP" and "spline" mean here
+# ## What "linear", "MLP" and "spline" mean here
 #
 # The recommendations below depend on the kind of nonlinearity, so it helps to see the three
 # mechanism families the benchmark simulates. Every edge contributes an additive function of
@@ -339,9 +339,9 @@ warnings.filterwarnings("ignore")
 # F1 and SHD we report **cross-variable F1**, which ignores self-loops, and a trivial
 # reference graph that puts a lag-1 self-loop on every variable and nothing else.
 #
-# With 5 seeds per dataset the cell takes about 6 minutes on a laptop CPU, almost all of it
+# With 5 seeds per dataset the cell takes about 9 minutes on a laptop CPU, almost all of it
 # `kci` and `rcot`; set `SLOW_TESTS = False` to skip them, or lower `N_SEEDS` (each seed
-# costs a little over a minute).
+# costs about 1.5 minutes).
 
 # %%
 from causalts import run_cdnots
@@ -438,7 +438,7 @@ summary
 # * **`ex2` (linear VAR):** the tests essentially tie (only `kci` is a little worse), so the cheapest
 #   one wins on cost.
 # * **`ex3` (weak linear edges):** `parcorr` has the lowest SHD (3.4) and `raft` is
-#   close (4.6); `rcot` (5.8) and `kci` (9.8) have higher SHD on this
+#   close (4.6); `rcot` (8.0) and `kci` (9.6) have higher SHD on this
 #   weak-edge linear system at $T=300$.
 # * **`parcorr` at $\alpha=0.01$** matches $\alpha=0.05$ on `ex2` but has higher SHD on
 #   `ex3` (5.4 against 3.4) and lower cross-variable F1 (0.85 against 0.92), consistent with

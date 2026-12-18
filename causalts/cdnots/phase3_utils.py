@@ -6,9 +6,11 @@ Original License: MIT License
 
 # SPDX-License-Identifier: MIT
 
+import contextlib
 import functools
+import numbers
+import threading
 import warnings
-from copy import deepcopy
 from dataclasses import dataclass
 
 import numpy as np
@@ -18,8 +20,16 @@ from .._warnings import external_stacklevel
 from ..ci_tests._backend import get_backend
 from ..ci_tests.abstain import last_outcome
 from ..ci_tests.kci import apply_H, rbf_kernel_gpu
+from ..utils._embedding import build_lagged_array
 from ..utils.helpers import normalize_nullable_numeric
+from ._graph_copy import copy_graph
 from .ancestral import count_c_cols, strict_lag_window
+from .context_condition import (
+    C_CONDITION_MODES,
+    C_GATE_ALPHA,
+    ContextConditionedTest,
+    trend_gate,
+)
 from .meek import completes_forbidden_path, meek, reaches
 from .result import CdnotsResult
 from .skeleton_discovery import (
@@ -32,6 +42,7 @@ from .skeleton_discovery import (
     skeleton_discovery,
     skeleton_discovery_pervar,
 )
+from .trace import own_record, snapshot, trace_stage
 from .uc_sepset import uc_sepset, validate_majority_gamma, validate_priority
 
 _C_PRESETS = {
@@ -61,6 +72,19 @@ _C_PRESET_LABELS = {
 }
 
 
+def _check_c_array_length(n_rows: int, T: int) -> None:
+    """Raise when a custom ``c_array`` does not have one row per row of the data.
+
+    It is aligned by position, so a short array would leave NaN C values in
+    the last rows and a long one would add rows of NaN data.
+    """
+    if n_rows != T:
+        raise ValueError(
+            f"c_array has {n_rows} rows but df has {T}; it must have one row "
+            "per row of df"
+        )
+
+
 def make_c_array(T: int, preset: str = "linear") -> np.ndarray:
     """Build a C nonstationarity indicator array for use with run_cdnots.
 
@@ -84,6 +108,88 @@ def make_c_array(T: int, preset: str = "linear") -> np.ndarray:
     return _C_PRESETS[preset](T)
 
 
+#: Fewest embedded rows a CI test can use: a correlation needs at least three.
+_MIN_EMBEDDED_ROWS = 3
+
+
+def _check_embedded_rows(data, lags, block_id):
+    """Refuse an embedding that left too few rows to test anything.
+
+    With ``block_id`` every run loses its first ``2 * max_lag`` rows, so short
+    runs can leave nothing at all -- after which CDNOTS failed with a singular
+    matrix and CDNOTS+ returned every lagged edge, having tested none.
+    """
+    n = len(data)
+    if n >= _MIN_EMBEDDED_ROWS:
+        return
+    where = (
+        "each block's first 2 * max_lag rows are dropped"
+        if block_id is not None
+        else "the first 2 * max_lag rows are dropped"
+    )
+    raise ValueError(
+        f"the lag embedding left {n} usable row(s) once {where} "
+        f"(max_lag={max(lags) if lags else 0}); at least "
+        f"{_MIN_EMBEDDED_ROWS} are needed. Use longer runs or lower num_lags."
+    )
+
+
+def _check_embedded_contexts(data, lags, n_cols, num_c_cols, block_id=None):
+    """Refuse a context column the lag embedding left constant or redundant.
+
+    The pre-embedding check sees every row; with ``block_id`` the embedding
+    then drops the first ``2 * max_lag`` rows of each run, so an indicator
+    whose only nonzero rows sit in short runs can come out all zero -- and
+    surface later as an opaque ``LinAlgError`` in the CI test.
+    """
+    if not num_c_cols or 0 not in lags or not len(data):
+        return
+    base = list(lags).index(0) * n_cols
+    c = data[:, base + n_cols - num_c_cols : base + n_cols]
+    with np.errstate(invalid="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        sd = np.nanstd(np.asarray(c, dtype=float), axis=0)
+    dead = np.where(~(sd >= 1e-12))[0]
+    if len(dead):
+        if block_id is None:
+            where = (
+                "the frame's first 2 * max_lag rows are dropped for the lag "
+                "embedding: the rows where they vary all sit there. Drop those "
+                "columns, or lower num_lags."
+            )
+        else:
+            where = (
+                "each block's first 2 * max_lag rows are dropped for the lag "
+                "embedding: the rows where they vary all sit in runs that "
+                "short. Drop those blocks or columns, or lower num_lags."
+            )
+        raise ValueError(f"context column(s) {dead.tolist()} are constant once {where}")
+    # And linearly dependent columns (an exact duplicate, say): the CI tests
+    # invert their covariance, so they either fail on a singular matrix or
+    # condition each duplicate on the other. Judged on the rows where the
+    # columns involved are all finite, since a block without a context frame
+    # contributes NaN rows.
+    c = np.asarray(c, dtype=float)
+    kept, dependent = [], []
+    for i in range(c.shape[1]):
+        cols = kept + [i]
+        rows = np.isfinite(c[:, cols]).all(axis=1)
+        if rows.sum() <= len(cols):
+            kept.append(i)
+            continue
+        design = np.hstack([np.ones((int(rows.sum()), 1)), c[rows][:, cols]])
+        if np.linalg.matrix_rank(design) == len(cols) + 1:
+            kept.append(i)
+        else:
+            dependent.append(i)
+    if dependent:
+        raise ValueError(
+            f"context column(s) {dependent} are linear combinations of the "
+            f"other context columns (and the intercept) on the rows the lag "
+            f"embedding keeps; drop them."
+        )
+
+
 def _build_result(
     cg_obj,
     cg_tig,
@@ -102,9 +208,10 @@ def _build_result(
     num_c_cols=1,
     c_node_names=None,
     undirected_policy="bidirected",
+    block_id=None,
 ):
     """Package discovery outputs into a CdnotsResult, replacing method-patching."""
-    return CdnotsResult(
+    result = CdnotsResult(
         graph=cg_obj,
         cg_tig=cg_tig,
         pvalue_matrix=pvalue_matrix,
@@ -122,6 +229,90 @@ def _build_result(
         c_node_names=c_node_names,
         undirected_policy=undirected_policy,
     )
+    # Where discovery kept the seams; the post-hoc methods warn on it.
+    result.block_id = block_id
+    return result
+
+
+# Phase three scores every candidate edge (both directions) against the same C,
+# so the C-only part of the statistic -- the C kernel and the T x T
+# pseudo-inverse of (K_C + lambda I) -- is the same in every call. Keep the last
+# one (keyed on the backend, the resolved device -- with its CUDA index --, dtype
+# and the exact C values) instead of rebuilding it per candidate; the values are
+# computed exactly as before. Caching is on only while ``phase_three`` runs, and
+# the cache is emptied on every exit, so a direct ``infer_nonsta_dir`` call
+# behaves as before and leaves nothing behind.
+# The state is per thread, so fits run concurrently in threads neither share
+# (and evict) one entry nor race on the depth counter.
+_C_TERMS = threading.local()  # .depth (> 0 while phase three runs), .cache
+
+
+def _c_state():
+    """This thread's C-terms state (created on first use)."""
+    st = _C_TERMS
+    if not hasattr(st, "depth"):
+        st.depth = 0
+        st.cache = {}
+    return st
+
+
+@contextlib.contextmanager
+def _caching_c_terms():
+    """Cache the C terms inside the block; empty the cache when it exits
+    (return or raise), so its T x T arrays (possibly on a GPU) do not outlive
+    the call. Nesting-safe, and per thread."""
+    st = _c_state()
+    st.depth += 1
+    try:
+        yield
+    finally:
+        st.depth -= 1
+        if st.depth == 0:
+            st.cache.clear()
+
+
+def _clears_c_terms(fn):
+    """Run ``fn`` with C-terms caching on (see ``_caching_c_terms``)."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _caching_c_terms():
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def _c_terms(be, tensor_C, c_values, device, fdt, lambd):
+    """``(ktt, invK2)`` for this C, from the one-entry cache when it matches.
+
+    Outside ``_caching_c_terms`` (e.g. a direct ``infer_nonsta_dir`` call) the
+    terms are computed and not stored."""
+    st = _c_state()
+    if not st.depth:
+        return _build_c_terms(be, tensor_C, device, fdt, lambd)
+    # The float32 values are what tensor_C holds (and all the kernel sees).
+    c32 = np.ascontiguousarray(c_values, dtype=np.float32)
+    # The device tensor_C is on, e.g. "cuda:1" (the caller's "cuda" is an alias
+    # for whichever GPU is current).
+    on = str(be.device_of(tensor_C))
+    key = (be.name, on, str(fdt), lambd, c32.shape, c32.tobytes())
+    hit = st.cache.get(key)
+    if hit is not None:
+        return hit
+    ktt, invK2 = _build_c_terms(be, tensor_C, device, fdt, lambd)
+    st.cache.clear()
+    st.cache[key] = (ktt, invK2)
+    return ktt, invK2
+
+
+def _build_c_terms(be, tensor_C, device, fdt, lambd):
+    """The C kernel and pinv(K_C + lambda I), computed fresh."""
+    xp = be.xp
+    T = tensor_C.shape[0]
+    eye = xp.eye(T, dtype=fdt, device=device)
+    ktt = xp.astype(rbf_kernel_gpu(tensor_C, 1), xp.float32)
+    invK2 = be.pinv_hermitian_safe(ktt + lambd * eye)
+    return ktt, invK2
 
 
 # Like torch, give a silent inf/NaN on degenerate input (a constant column, an
@@ -175,7 +366,8 @@ def infer_nonsta_dir(X, Y, c_indx, width="empirical", backend=None):
     tensor_X = be.asarray(np.array(X.values), dtype=xp.float32, device=device)
     tensor_Y = be.asarray(np.array(Y.values), dtype=xp.float32, device=device)
     c_indx = c_indx.tail(X.shape[0])
-    tensor_C = be.asarray(np.array(c_indx.values), dtype=xp.float32, device=device)
+    c_values = np.array(c_indx.values)
+    tensor_C = be.asarray(c_values, dtype=xp.float32, device=device)
     fdt = be.default_float()  # torch.eye / torch.ones used the default dtype
 
     def _centred_std(t):
@@ -226,7 +418,7 @@ def infer_nonsta_dir(X, Y, c_indx, width="empirical", backend=None):
 
     # P(Y|X)
     kxx = rbf_kernel_gpu(tensor_X, width)
-    ktt = xp.astype(rbf_kernel_gpu(tensor_C, 1), xp.float32)
+    ktt, invK2 = _c_terms(be, tensor_C, c_values, device, fdt, lambd)
 
     invK = be.pinv_hermitian_safe(kxx * ktt + lambd * eye)  # symmetric matrix
     kxx3 = kxx**3
@@ -237,7 +429,6 @@ def infer_nonsta_dir(X, Y, c_indx, width="empirical", backend=None):
     Mg = xp.exp(-D / sigma2_square / 2)
 
     # P(X)
-    invK2 = be.pinv_hermitian_safe(ktt + lambd * eye)
     Ml2 = ktt @ invK2 @ kxx @ invK2 @ ktt  # linear kernel
     D2 = _sq_dist(Ml2)
     sigma2_square2 = _median_lower_tri(D2)
@@ -249,6 +440,30 @@ def infer_nonsta_dir(X, Y, c_indx, width="empirical", backend=None):
     testStat = (1 / T**2) * summ
 
     return testStat
+
+
+def _ci_test_name(indep_test):
+    """Class name of the CI test, through the wrappers discovery adds."""
+    # _base first: ContextConditionedTest keeps its test there and forwards
+    # other attribute lookups to it.
+    for attr in ("_base", "inner", "inner_cit", "base", "_inner"):
+        inner = getattr(indep_test, attr, None)
+        if inner is not None and not isinstance(inner, (str, int, float)):
+            return _ci_test_name(inner)
+    return type(indep_test).__name__
+
+
+def _knowledge_decisions(cg, earlier=None):
+    """Take the skeleton's ``knowledge_decisions`` record off ``cg`` (merged
+    with an ``earlier`` phase's) for ``explain_meta``: window keys of the pairs
+    knowledge removed (``"forbidden"``; ``"forbidden_tested"`` those still
+    CI-tested) or kept untested (``"required"``)."""
+    rec = cg.__dict__.pop("knowledge_decisions", None) or {}
+    earlier = earlier or {}
+    return {
+        k: frozenset(rec.get(k, ())) | frozenset(earlier.get(k, ()))
+        for k in ("required", "forbidden", "forbidden_tested")
+    }
 
 
 def _phase3_backend(indep_test):
@@ -294,6 +509,7 @@ def _can_orient(cg, x, y, background_knowledge, forbidden_ancestor_pairs):
     return not completes_forbidden_path(graph, x, y, forbidden_ancestor_pairs)
 
 
+@_clears_c_terms
 def phase_three(
     g,
     data,
@@ -361,7 +577,9 @@ def phase_three(
 
     if not include_C:
         # No C variable — skip nonstationarity-based orientation, just apply Meek
-        return _meek(deepcopy(g))
+        g0 = copy_graph(g)
+        g0.c_node_info = {"ran": False}
+        return _meek(g0)
 
     no_of_var = g.G.num_vars
     assert no_of_var % (num_lags + 1) == 0
@@ -397,7 +615,10 @@ def phase_three(
         ):  # nonstationary undirected nodes
             Vns_un.append(Vns[i])
     Vns = Vns_un
-    gns = deepcopy(g)
+    gns = copy_graph(g)
+    # What the step decided, read by explain_edge.
+    c_orient = own_record(gns, "c_node_orient")
+    c_info = gns.c_node_info = {"ran": True, "candidates": list(Vns), "stopped": None}
     conflicts = getattr(g, "conflict_edges", set())
     forb_pairs = forbidden_ancestor_pairs or ()
 
@@ -410,6 +631,16 @@ def phase_three(
                 _orient(gns.G.graph, cx, cy)
 
     data = pd.DataFrame(data)
+    # A continuous context is NaN on blocks that carry no context frame. The
+    # CI tests drop those rows; the kernel score cannot (one NaN row makes
+    # every score NaN), so score on the rows where every column is finite.
+    if len(c_indx) == len(data):
+        finite = np.isfinite(data.to_numpy(dtype=float)).all(axis=1) & np.isfinite(
+            c_indx.to_numpy(dtype=float)
+        ).all(axis=1)
+        if not finite.all():
+            data = data.loc[finite].reset_index(drop=True)
+            c_indx = c_indx.loc[finite].reset_index(drop=True)
     while len(Vns) > 1:
         score = []
         hypo_eff = []
@@ -445,13 +676,17 @@ def phase_three(
         if not np.isfinite(_s).all():
             # A non-finite score (e.g. from missing values) gives no ordering:
             # argmin would return the first NaN, a guessed sink. Abstain.
+            c_info.update(stopped="nonfinite", left=list(Vns))
             break
         idd = int(np.argmin(_s))
+        _rest = np.sort(_s)
+        _runner = float(_rest[1]) if _rest.size > 1 else None
 
         if orient_margin > 0.0:
             if _s.size > 1:
                 _finite = np.sort(_s[np.isfinite(_s)])
                 if _finite.size < 2:
+                    c_info.update(stopped="nonfinite", left=list(Vns))
                     break
                 best, runner_up = _finite[0], _finite[1]
                 scale = max(abs(best), abs(runner_up), 1e-300)
@@ -459,6 +694,13 @@ def phase_three(
                     # The next sink is not identifiable at the requested
                     # confidence. Stop rather than commit: continuing would
                     # compound this guess into every later orientation.
+                    c_info.update(
+                        stopped="margin",
+                        left=list(Vns),
+                        best=float(best),
+                        runner_up=float(runner_up),
+                        orient_margin=float(orient_margin),
+                    )
                     break
 
         sink = Vns[idd]
@@ -474,9 +716,16 @@ def phase_three(
                 if not _can_orient(gns, c, sink, background_knowledge, forb_pairs):
                     continue
                 _orient(gns.G.graph, c, sink)
+                c_orient[(c, sink)] = {
+                    "score": float(_s[idd]),
+                    "runner_up": _runner,
+                    "n_candidates": len(Vns),
+                }
             _orient_copies(c, sink)
 
         Vns = [i for i in Vns if i != sink]
+    # The candidates never chosen as a sink (the last one, when the loop ran out).
+    c_info.setdefault("left", list(Vns))
 
     # The loop stops before the last candidate (or early, at the margin), so
     # those never get their lag copies above. Copy the directions they
@@ -489,7 +738,7 @@ def phase_three(
     return _meek(gns)
 
 
-def build_pvalue_matrix(pvals, num_vars, max_lag, aggregation="min"):
+def build_pvalue_matrix(pvals, num_vars, max_lag, aggregation="max", num_observed=None):
     """Build a ``(num_vars, num_vars, max_lag+1)`` p-value matrix from skeleton pvals.
 
     Parameters
@@ -500,22 +749,66 @@ def build_pvalue_matrix(pvals, num_vars, max_lag, aggregation="min"):
         Node indices follow the CDNOTS expanded layout:
         ``node = var + lag * num_vars``.
     num_vars : int
-        Number of original (lag-0) variables.
+        Number of original (lag-0) variables, including any C-node columns.
     max_lag : int
         Maximum lag.
-    aggregation : str, optional
-        How to aggregate multiple p-values for the same ``(i, j, tau)``.
-        ``"min"`` (default) keeps the minimum (strongest evidence of
-        dependence).  ``"max"`` keeps the maximum (most conservative —
-        the conditioning set that best explains away the relationship).
+    aggregation : {"max", "min"}, optional
+        How to combine the p-values of the several conditioning sets tested
+        for the same link.
+
+        - ``"max"`` (default): the largest raw p-value, the weakest observed
+          evidence against conditional independence. When the tests share
+          one cutoff (plain CDNOTS), it is also the test closest to removing
+          the link: the skeleton search keeps a link only if every test it
+          got rejects independence, so for a link that passed every test
+          this value is at most ``alpha``, and how close it is to ``alpha``
+          shows how narrowly it survived. For a link the skeleton removed it
+          is at least the p-value of the set that separated it. With
+          different cutoffs per phase (CDNOTS+ with ``alpha_mci != alpha``)
+          it is still a raw-evidence score but not a margin to either cutoff.
+        - The graph is not ``pvalue_matrix <= alpha``. A CDNOTS+ link that
+          passed every phase-1 and MCI test is at most
+          ``max(alpha, alpha_mci)``. Exceptions: the copy a
+          ``require_edge(..., quantifier="any")`` group keeps may have failed
+          a skeleton or MCI test, so its value has no such bound; required
+          links are never tested (``NaN``); and some links below the cutoff
+          are removed after the skeleton, by ``lag_verify``, orientation or
+          ancestral cleanup (CDNOTS and CDNOTS+), or by CDNOTS+'s MCI phase
+          when ``alpha_mci < alpha``.
+        - ``"min"``: the smallest p-value, often from a marginal or small
+          conditioning set: the strongest observed evidence against
+          conditional independence among the sets tested. It helps explain a
+          removed link (a dependence that a conditioning set later explained
+          away), but it is close to zero for almost every kept link.
+
+        Either value is the maximum or minimum over the sets *actually
+        tested*, which the search chooses from the data, so it is evidence,
+        not a calibrated p-value for the link.
+    num_observed : int or None, optional
+        Number of observed variables, which come first; the remaining
+        ``num_vars - num_observed`` columns are C nodes. A lag-0 adjacency
+        between two observed variables is tested in either direction, so
+        its records are aggregated over both and the result is written to
+        both ``M[i, j, 0]`` and ``M[j, i, 0]`` (also when only one direction
+        was tested). Lag-0 cells involving a C node are not mirrored.
+        ``None`` (default) treats every variable as observed.
 
     Returns
     -------
     M : numpy.ndarray
         P-value matrix of shape ``(num_vars, num_vars, max_lag + 1)``.  ``M[i, j, tau]`` is the aggregated p-value for
         the test of edge *i(t-tau) → j(t)* (same convention as the
-        causal graph arrays).  Untested entries are ``NaN``.
+        causal graph arrays); lag-0 cells between observed variables are
+        symmetric.  Untested entries are ``NaN``.
     """
+    if aggregation not in ("max", "min"):
+        raise ValueError(f"aggregation must be 'max' or 'min', got {aggregation!r}")
+    n_obs = num_vars if num_observed is None else int(num_observed)
+    if not 0 <= n_obs <= num_vars:
+        raise ValueError(
+            f"num_observed must be between 0 and num_vars={num_vars}, "
+            f"got {num_observed!r}"
+        )
     M = np.full((num_vars, num_vars, max_lag + 1), np.nan, dtype=float)
     agg_fn = np.fmax if aggregation == "max" else np.fmin
 
@@ -542,6 +835,11 @@ def build_pvalue_matrix(pvals, num_vars, max_lag, aggregation="min"):
         else:
             M[c_var, e_var, c_lag] = agg_fn(M[c_var, e_var, c_lag], p)
 
+    # A lag-0 adjacency is one link whichever direction a test was recorded
+    # in: combine both directions (fmax/fmin ignore a NaN side).
+    obs = M[:n_obs, :n_obs, 0]
+    M[:n_obs, :n_obs, 0] = agg_fn(obs, obs.T)
+
     return M
 
 
@@ -560,7 +858,16 @@ def _detect_discrete_cols(df, T):
         vals = df[col].dropna()
         if len(vals) == 0:
             continue
-        if not np.allclose(vals, vals.round(0), atol=1e-9):
+        try:
+            integer_valued = np.allclose(vals, vals.round(0), atol=1e-9)
+        except TypeError:  # text (or other non-numeric) values
+            raise TypeError(
+                f"column {col!r} has dtype {df[col].dtype}, not a numeric "
+                "dtype; causal discovery needs numeric columns: convert numbers "
+                "stored as objects with .astype(float), encode text (e.g. "
+                "pd.factorize or one-hot dummies), or drop the column"
+            ) from None
+        if not integer_valued:
             continue
         if vals.nunique() <= threshold:
             discrete.append(col)
@@ -597,18 +904,11 @@ def _deep_lags(lags):
     return list(lags) + sorted(sums - set(lags))
 
 
-def _lagged_array(df, lags, n_drop):
-    """``df`` embedded at ``lags`` (lag 0 first), ``n_drop`` leading rows
-    dropped: the layout of the CDNOTS ``data`` arrays."""
-    return pd.concat([df.shift(i) for i in lags], axis=1).iloc[n_drop:].values
-
-
-def _deep_array(df, lags):
-    """``(deep_lags, data_ext)``: ``df`` embedded at :func:`_deep_lags`."""
+def _deep_array(df, lags, block_id=None):
+    """``(deep_lags, data_ext)``: ``df`` embedded at :func:`_deep_lags`, never
+    spanning a ``block_id`` boundary."""
     ext_lags = _deep_lags(lags)
-    data_ext = (
-        pd.concat([df.shift(i) for i in ext_lags], axis=1).iloc[2 * max(lags) :].values
-    )
+    data_ext = build_lagged_array(df, ext_lags, 2 * max(lags), block_id=block_id)
     return ext_lags, data_ext
 
 
@@ -622,6 +922,7 @@ def _majority_collider_step(
     discrete_cols,
     lagged_parents,
     data_ext=None,
+    block_id=None,
     **uc_kwargs,
 ):
     """Run the CDNOTS+ (PCMCI+-style) majority-rule collider step.
@@ -642,7 +943,7 @@ def _majority_collider_step(
     try:
         if use_ext:
             if data_ext is None:
-                _, data_ext = _deep_array(df, lags)
+                _, data_ext = _deep_array(df, lags, block_id=block_id)
             indep_test.data = data_ext
             if has_lags:
                 # e.g. residual-score tests size their CV embargo from it.
@@ -696,6 +997,7 @@ def _lag_refine_step(
     veto_alpha,
     skip=(),
     tested=None,
+    block_id=None,
     abstaining=False,
     abstainer=None,
 ):
@@ -719,7 +1021,7 @@ def _lag_refine_step(
     swap_disc = bool(discrete_cols) and hasattr(indep_test, "discrete_cols")
     old_disc = list(indep_test.discrete_cols) if swap_disc else None
     has_lags = hasattr(indep_test, "set_lag_structure")
-    ext_lags, data_ext = _deep_array(df, lags)
+    ext_lags, data_ext = _deep_array(df, lags, block_id=block_id)
     complete = ~np.isnan(np.asarray(data_ext, dtype=float))
     min_rows = getattr(indep_test, "_min_samples", 30)
     nodes = cg.G.nodes
@@ -729,7 +1031,10 @@ def _lag_refine_step(
     def enough_rows(cols):
         if abstaining:
             return True
-        # cols = [X, Y] + Z, so len(cols) + 1 == |Z| + 3
+        # cols = [X, Y] + Z, so len(cols) + 1 == |Z| + 3. Count on the set the
+        # test will see: a c_condition proxy adds the C columns to Z.
+        if isinstance(indep_test, ContextConditionedTest):
+            cols = cols[:2] + indep_test.extend(cols[0], cols[1], cols[2:])
         return int(complete[:, cols].all(axis=1).sum()) >= max(min_rows, len(cols) + 1)
 
     groups = []
@@ -903,14 +1208,14 @@ def _mi_settings(impute_kwargs, max_lag):
     return kw
 
 
-def _mi_wrap(indep_test, data, frames, df, lags, n_drop, mi_kw, extra=()):
+def _mi_wrap(indep_test, data, frames, df, lags, n_drop, block_id, mi_kw, extra=()):
     """Wrap ``indep_test`` to pool over the imputed ``frames``.
 
     Each frame goes through the embedding ``data`` came from: the same C
-    columns (the trailing columns of ``df``, which are never imputed), the
-    same lags and the same ``n_drop`` leading rows dropped. ``extra`` lists
-    further embeddings the engine will assign as ``indep_test.data``, as
-    ``(observed, lags, n_drop)``; their copies are registered with
+    columns (the trailing columns of ``df``, which are never imputed) and the
+    same :func:`build_lagged_array` call. ``extra`` lists further embeddings
+    the engine will assign as ``indep_test.data``, as ``(observed, lags,
+    n_drop)``; their copies are registered with
     :meth:`~causalts.ci_tests.mi_pooled.MIPooledCIT.add_mi_data`.
     """
     from ..ci_tests.mi_pooled import MIPooledCIT
@@ -924,7 +1229,7 @@ def _mi_wrap(indep_test, data, frames, df, lags, n_drop, mi_kw, extra=()):
         full.append(g)
 
     def copies(lg, n_rows_drop):
-        return [_lagged_array(g, lg, n_rows_drop) for g in full]
+        return [build_lagged_array(g, lg, n_rows_drop, block_id=block_id) for g in full]
 
     wrapper = MIPooledCIT(
         indep_test, m=mi_kw["m"], seed=mi_kw["seed"], pooling=mi_kw["pooling"]
@@ -972,8 +1277,8 @@ class _PlanStrengths:
 #: ``"tiered"`` (the default: the cause's shifted parents, then nodes neither
 #: endpoint ranks, then the effect's parents, weakest first within a tier, one
 #: at a time), ``"min_strength"`` (fewest removals, least strength discarded)
-#: or None (no reduction: abstain). Private; the alternatives are for
-#: ablations. The default was chosen in simulation: on 48 cells (10-60%
+#: or None (no reduction: abstain). Internal; the alternatives are for
+#: ablations. The default is the release gate's choice: on 48 cells (10-60%
 #: missing) "tiered" had significantly higher F1 than "min_strength" in 14
 #: and lower in none, and lower SHD in 8 (higher in 2).
 _REDUCE_RULE = "tiered"
@@ -1016,7 +1321,7 @@ def _reduction_plan(
     holds, then the effect's parents, weakest first within a tier, one at a
     time. A node's strength is its strongest phase-1 link to either endpoint,
     so an effect-parent that is also a strong parent of the cause is kept
-    longer (the rule chosen in simulation).
+    longer (the rule the release gate validated).
 
     ``slice_lags`` is the lag of each slice of the deepest array the test
     reads (the window's slices come first, so it covers the window too) and
@@ -1414,19 +1719,23 @@ def make_background_knowledge(
     required=None,
     num_c_cols=None,
 ):
-    """Build a BackgroundKnowledge object for use with cdnots_discovery.
+    """Build a BackgroundKnowledge object for use with ``run_cdnots``.
 
     Translates human-readable edge constraints (variable names + lags) into
-    causal-learn's BackgroundKnowledge format.
+    causal-learn's BackgroundKnowledge format, for the ``background_knowledge=``
+    argument of :func:`run_cdnots` and :func:`run_cdnots_plus` (and the legacy
+    ``cdnots_discovery``). For new code, prefer passing a
+    :class:`~causalts.cdnots.ancestral.CausalKnowledge` as ``knowledge=``, which those
+    functions compile to this format.
 
     Parameters
     ----------
     var_names : list of str
         Variable names matching the DataFrame columns (e.g. ``["X0", "X1", "X2"]``).
     num_lags : int
-        Number of lags (must match the ``num_lags`` passed to ``cdnots_discovery``).
+        Number of lags (must match the ``num_lags`` passed to ``run_cdnots``).
     include_C : bool
-        Whether the C node is included (must match ``cdnots_discovery``).
+        Whether the C node is included (must match ``run_cdnots``).
     forbidden : list of tuple, optional
         Edges to forbid. Each tuple is ``(cause_name, effect_name, cause_lag, effect_lag)``
         where lags are 0-indexed (0 = contemporaneous). Example::
@@ -1448,17 +1757,27 @@ def make_background_knowledge(
     Returns
     -------
     BackgroundKnowledge
-        Object to pass as ``background_knowledge`` to ``cdnots_discovery``.
+        Object to pass as ``background_knowledge`` to :func:`run_cdnots`.
 
-    Example
-    -------
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import pandas as pd
+    >>> from causalts import run_cdnots
+    >>> from causalts.ci_tests import ParCorr
+    >>> rng = np.random.default_rng(0)
+    >>> x = rng.standard_normal((300, 3))
+    >>> x[1:, 1] += 0.6 * x[:-1, 0]
+    >>> df = pd.DataFrame(x, columns=["Temp", "Pressure", "Wind"])
     >>> bk = make_background_knowledge(
     ...     var_names=["Temp", "Pressure", "Wind"],
     ...     num_lags=2,
-    ...     forbidden=[("Wind", "Temp", 1, 0)],   # Wind(t-1) cannot cause Temp(t)
-    ...     required=[("Temp", "Pressure", 1, 0)], # Temp(t-1) must cause Pressure(t)
+    ...     forbidden=[("Wind", "Temp", 1, 0)],  # Wind(t-1) cannot cause Temp(t)
+    ...     required=[("Temp", "Pressure", 1, 0)],  # Temp(t-1) must cause Pressure(t)
     ... )
-    >>> cg, graph, pvals = cdnots_discovery(df, ci_test, num_lags=2, background_knowledge=bk)
+    >>> res = run_cdnots(df, ParCorr(df.values), num_lags=2, background_knowledge=bk)
+    >>> int(res.cg_tig[0, 1, 1]), int(res.cg_tig[2, 0, 1])
+    (1, 0)
     """
     from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
 
@@ -1535,6 +1854,7 @@ def _cdnots_discovery_impl(
     alpha_lv=None,
     *,
     contemp_collider_rule: str | None = "majority",
+    block_id=None,
     orient_margin=0.0,
     collider_search="full",
     majority_gamma=0.5,
@@ -1583,7 +1903,7 @@ def _cdnots_discovery_impl(
         ``graph.sepset`` incomplete. See
         :func:`~causalts.cdnots.skeleton_discovery.skeleton_discovery`.
     _skeleton_only : bool, default False
-        Private. Stop after the skeleton and the time ordering of lagged edges:
+        Internal. Stop after the skeleton and the time ordering of lagged edges:
         no collider, Meek or C-node orientation. The binary graph's lagged slices
         depend only on lagged adjacencies, which those steps never change, so they
         are identical; lag-0 and C cells are unoriented. Path-level ``knowledge``
@@ -1638,6 +1958,10 @@ def _cdnots_discovery_impl(
             discrete_cols = []
     discrete_cols, indep_test = _resolve_discrete(df, indep_test, discrete_cols)
 
+    if block_id is not None and len(block_id) != len(df):
+        raise ValueError(
+            f"block_id has length {len(block_id)}, expected {len(df)} to match df"
+        )
     if impute in ("var_em", "causal_iterative", "mi") and not df.isna().any().any():
         warnings.warn(
             f"impute='{impute}' was set but the DataFrame has no NaN values; "
@@ -1646,6 +1970,17 @@ def _cdnots_discovery_impl(
             stacklevel=2,
         )
         impute = None
+    if impute in ("var_em", "causal_iterative", "mi") and block_id is not None:
+        from ..utils._embedding import block_run_ids
+
+        if len(block_id) and int(block_run_ids(block_id).max()) > 0:
+            # The imputers model the frame as one series (a VAR, or a lag/lead
+            # embedding), so a value missing at the start of a block would be
+            # imputed from the end of the previous one.
+            raise ValueError(
+                f"impute={impute!r} does not honour block_id: impute each "
+                f"block separately before pooling, or pass impute=None"
+            )
     _mi_frames = None
     if impute == "var_em":
         from ..imputation import var_em_impute
@@ -1680,6 +2015,7 @@ def _cdnots_discovery_impl(
             C_data = np.asarray(c_array, dtype=float)
             if C_data.ndim == 1:
                 C_data = C_data.reshape(-1, 1)
+            _check_c_array_length(C_data.shape[0], T)
             _c_node_names = None  # custom array — fall back to C1/C2/... in plot
         elif c_preset is not None:
             C_data = make_c_array(T, c_preset)
@@ -1688,6 +2024,21 @@ def _cdnots_discovery_impl(
             C_data = make_c_array(T, "linear")  # default: np.arange(T)
             _c_node_names = _C_PRESET_LABELS["linear"]
         num_c_cols = C_data.shape[1]
+        # A zero-variance context column makes the partial-correlation
+        # covariance singular, which surfaces as an opaque LinAlgError from
+        # deep inside the CI test. Fail here with something actionable.
+        # nanstd: a 'continuous' context is NaN on blocks without one, and a
+        # NaN std would skip the check; an all-NaN column is dead too.
+        with np.errstate(invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            _sd = np.nanstd(np.asarray(C_data, dtype=float), axis=0)
+        _dead = np.where(~(_sd >= 1e-12))[0]
+        if len(_dead):
+            raise ValueError(
+                f"context column(s) {_dead.tolist()} are constant and carry no "
+                f"information; drop them (a context that never varies cannot "
+                f"be distinguished from the intercept)"
+            )
         C = pd.DataFrame(C_data)
         df = pd.concat(
             [df.reset_index(drop=True), C],
@@ -1726,14 +2077,16 @@ def _cdnots_discovery_impl(
         num_c_cols,
         lags=lags,
     )
-
-    data_lagged = pd.concat([df.shift(i) for i in lags], axis=1)
     # Drop 2*tau_max rows to match tigramite's sample alignment.
     n_drop = 2 * max(lags) if lags else 0
-    data = data_lagged.iloc[n_drop:].values
+    data = build_lagged_array(df, lags, n_drop, block_id=block_id)
+    _check_embedded_rows(data, lags, block_id)
+    _check_embedded_contexts(data, lags, df.shape[1], num_c_cols, block_id)
 
     if _mi_frames is not None:
-        indep_test = _mi_wrap(indep_test, data, _mi_frames, df, lags, n_drop, _mi_kw)
+        indep_test = _mi_wrap(
+            indep_test, data, _mi_frames, df, lags, n_drop, block_id, _mi_kw
+        )
     else:
         indep_test.data = data
     if _mi_frames is not None or np.isnan(data).any():
@@ -1766,6 +2119,9 @@ def _cdnots_discovery_impl(
     cg_i_cnst = skeleton_cnst(
         cg_i, data, num_lags, include_C=include_C, num_c_cols=num_c_cols
     )
+    # Which stage last changed each edge, read by result.explain_edge.
+    trace_stage(cg_i, cg_i_cnst, "structural", num_lags)
+    _snap = snapshot(cg_i_cnst)
     skel_result = skeleton_discovery(
         cg=cg_i_cnst,
         ci_test=indep_test,
@@ -1788,11 +2144,23 @@ def _cdnots_discovery_impl(
             # the records, so the matrix shows NaN (or the tested evidence).
             pvals = [r for r in pvals if not indep_test.is_untested(*r[:3])]
         num_inst_vars = data.shape[1] // (num_lags + 1)
-        pvalue_matrix = build_pvalue_matrix(pvals, num_inst_vars, num_lags)
+        pvalue_matrix = build_pvalue_matrix(
+            pvals, num_inst_vars, num_lags, num_observed=num_inst_vars - num_c_cols
+        )
     else:
         cg_skel = skel_result
         pvals = None
         pvalue_matrix = None
+    trace_stage(_snap, cg_skel, "skeleton", num_lags)
+    cg_skel.explain_meta = {
+        "ci_test": _ci_test_name(indep_test),
+        "alpha_lv": alpha / 5 if alpha_lv is None else alpha_lv,
+        "pvals_kept": bool(return_pvals),
+        "early_stop": bool(skeleton_early_stop and stable),
+        # What the skeleton removed or kept because of knowledge, recorded
+        # during the search (not re-derived later from the knowledge object).
+        **_knowledge_decisions(cg_skel),
+    }
     _knowledge_unsupported = []
     if _any_groups:
         # The kept copy of each "require any" group is required from here on.
@@ -1802,6 +2170,7 @@ def _cdnots_discovery_impl(
 
     _lv_stats = None
     if lag_verify:
+        _snap = snapshot(cg_skel)
         cg_skel, _lv_stats = lag_verification_pass(
             cg_skel,
             indep_test,
@@ -1813,6 +2182,7 @@ def _cdnots_discovery_impl(
             alpha_lv=alpha_lv,
             background_knowledge=background_knowledge,
         )
+        trace_stage(_snap, cg_skel, "lag_verify", num_lags)
 
     cg_skel_cnst = c_lag_cnst(
         cg_skel,
@@ -1822,6 +2192,7 @@ def _cdnots_discovery_impl(
         background_knowledge=background_knowledge,
         forbidden_ancestor_pairs=_forb_ancestor_pairs,
     )
+    trace_stage(cg_skel, cg_skel_cnst, "constraints", num_lags)
     if _skeleton_only:
         release_sepsets(cg_skel_cnst)
         cg_tig = cdnots_to_tigramite_graph(
@@ -1849,10 +2220,11 @@ def _cdnots_discovery_impl(
             num_c_cols=num_c_cols,
             c_node_names=_c_node_names,
             undirected_policy="bidirected",
+            block_id=block_id,
         )
-        _attach_impute_info(result, indep_test, impute, _mi_kw, _mi_frames)
         result.knowledge_unsupported = _knowledge_unsupported
         result.knowledge_plan = _knowledge_plan
+        _attach_impute_info(result, indep_test, impute, _mi_kw, _mi_frames)
         return (result, cg_tig, pvals) if return_pvals else (result, cg_tig)
     # The majority rule searches the window neighbours of both endpoints,
     # lagged ones included, as PC on the window does. Restricting it to
@@ -1874,6 +2246,7 @@ def _cdnots_discovery_impl(
         majority_gamma=majority_gamma,
         parentless=_c_nodes(cg_skel_cnst, num_lags, include_C, num_c_cols),
     )
+    trace_stage(cg_skel_cnst, cg_sepset, "collider", num_lags)
     # Nothing reads the separating sets after the collider step: let go of
     # the CI test the lazy ones (skeleton_early_stop) hold, and store plain tuples.
     release_sepsets(cg_skel_cnst, cg_sepset)
@@ -1883,6 +2256,7 @@ def _cdnots_discovery_impl(
         num_lags=num_lags,
         forbidden_ancestor_pairs=_forb_ancestor_pairs,
     )
+    trace_stage(cg_sepset, cg_meek, "meek", num_lags)
 
     # Build c_indx for phase_three from the actual C columns in data (lag-0 slice)
     if include_C:
@@ -1905,9 +2279,11 @@ def _cdnots_discovery_impl(
         forbidden_ancestor_pairs=_forb_ancestor_pairs,
         backend=_phase3_backend(indep_test),
     )
+    trace_stage(cg_meek, cg_obj, "c_node", num_lags)
     if knowledge is not None and knowledge.has_path_constraints:
         from .ancestral import apply_ancestral_constraints
 
+        _snap = snapshot(cg_obj)
         cg_obj, _anc_violations = apply_ancestral_constraints(
             cg_obj,
             knowledge,
@@ -1918,7 +2294,9 @@ def _cdnots_discovery_impl(
             background_knowledge=background_knowledge,
             df=_df_orig,
             verbose=verbose,
+            block_id=block_id,
         )
+        trace_stage(_snap, cg_obj, "ancestral", num_lags)
     else:
         _anc_violations = None
 
@@ -1950,6 +2328,7 @@ def _cdnots_discovery_impl(
         num_c_cols=num_c_cols,
         c_node_names=_c_node_names,
         undirected_policy="bidirected",
+        block_id=block_id,
     )
     result.ancestral_violations = _anc_violations
     result.knowledge_unsupported = _knowledge_unsupported
@@ -2024,6 +2403,7 @@ def run_cdnots(
     alpha_lv=None,
     return_pvals=False,
     *,
+    block_id=None,
     orient_margin=0.0,
     collider_search="full",
     majority_gamma=0.5,
@@ -2120,6 +2500,15 @@ def run_cdnots(
     return_pvals : bool
         If True, stores all CI test p-values in the result object,
         enabling result.pvalue_matrix and result.plot_pvalues().
+    block_id : array-like of shape (T,) or None
+        Block label per row, for pooled multi-dataset or observational +
+        interventional input. When given, the lag embedding shifts within
+        blocks so no embedded row spans a boundary, and the leading
+        ``2 * max_lag`` rows of *each* block are dropped. Leave as None for a
+        single contiguous series — the default reproduces the previous
+        behaviour exactly. Stored as ``result.block_id``; the post-hoc
+        methods that re-embed lags (``deconfound``, ``pds_filter``, effect
+        estimation) do not honour it yet and warn when it has several runs.
     collider_search : {"full", "sepset"}
         Conditioning sets the lag-0 collider vote searches. ``"full"``
         (default): every subset of the endpoints' window neighbours, within
@@ -2188,11 +2577,13 @@ def run_cdnots(
         knowledge=knowledge,
         lag_verify=lag_verify,
         alpha_lv=alpha_lv,
+        block_id=block_id,
         orient_margin=orient_margin,
         collider_search=collider_search,
         majority_gamma=majority_gamma,
         skeleton_early_stop=skeleton_early_stop,
     )
+    disc_out[0].algorithm = "cdnots"
     return disc_out[0]
 
 
@@ -2220,6 +2611,7 @@ def _run_cdnots_plus_impl(
     alpha_lv=None,
     return_pvals=False,
     *,
+    block_id=None,
     legacy_mci_conds=False,
     orient_margin=0.1,
     return_prefix=False,
@@ -2228,6 +2620,8 @@ def _run_cdnots_plus_impl(
     alpha_mci=None,
     addback_alpha=None,
     veto_alpha=None,
+    c_condition="selected",
+    c_gate_alpha=C_GATE_ALPHA,
 ):
     """CDNOTS+ causal discovery (PCMCI+-style two-phase skeleton).
 
@@ -2290,7 +2684,9 @@ def _run_cdnots_plus_impl(
         shifted parents are unranked and fall in the middle tier. Only an
         independence found on the smaller set is used: it removes the link,
         and the set tested is its p-value record; its explicit part (inside
-        the engine's conditioning set) is the separating set. Under the causal
+        the engine's conditioning set) is the separating set, so C columns
+        that ``c_condition`` adds implicitly appear in the p-value record
+        and ``result.ci_audit`` but not in the separating set. Under the causal
         Markov and adjacency-faithfulness assumptions that rules out a direct
         edge when the data are missing completely at random; when
         missingness depends on observed values (MAR), deleting rows per test
@@ -2341,6 +2737,12 @@ def _run_cdnots_plus_impl(
     return_pvals : bool
         If True, stores all CI test p-values. Set to False for large
         d to save memory.
+    block_id : array-like of shape (T,) or None
+        Block label per row, for pooled multi-dataset or observational +
+        interventional input. When given, the lag embedding shifts within
+        blocks so no embedded row spans a boundary. Leave as None for a single
+        contiguous series — the default reproduces the previous behaviour
+        exactly.
     legacy_mci_conds : bool
         Restore the pre-alignment phase-2 conditioning rule. The default
         (False) matches PCMCI+'s ``_run_pcalg_test``.
@@ -2368,8 +2770,7 @@ def _run_cdnots_plus_impl(
         the direction holds in at least 90% of bootstrap re-orderings, one
         endpoint's innovations reject normality (``p < 0.01``), and it makes
         no unshielded collider the CI step ruled out; Meek then propagates
-        the new arrowheads. On linear Gaussian data it usually abstains (the
-        normality test still rejects about 1% of samples). Needs
+        the new arrowheads. Linear Gaussian data are left as they are. Needs
         non-Gaussian noise to help, and assumes linear mechanisms: on spline
         mechanisms with Laplace or Gaussian noise most of its orientations
         were wrong (small F1 cost, SHD up to +0.75), though with uniform noise
@@ -2420,6 +2821,35 @@ def _run_cdnots_plus_impl(
         track effect size: on long real series (CausalRivers, 5-node graphs)
         the add-back added about four false links per true one (F1
         unchanged, SHD +2). Default ``None`` (off).
+    c_condition : {"selected", "always", "auto"}
+        When CI tests between two observed variables condition on the C
+        node. ``"selected"`` (default): only where the search selected C, as
+        a parent or in a separating set. ``"always"``: every such test also
+        conditions on the lag-0 C columns, in every phase (skeleton, MCI,
+        collider votes, lag verification and refinement), so a shift that
+        reaches many variables is absorbed everywhere rather than only next to
+        C. ``"auto"``: before the search, a trend gate regresses each observed
+        variable on the C columns and Wald-tests the C coefficients with a
+        HAC covariance whose bandwidth grows with the residuals' persistence
+        (computed within ``block_id`` blocks); if the smallest p-value is below
+        ``c_gate_alpha / d`` the run is ``"always"``, otherwise
+        ``"selected"``. The HAC errors keep strongly autocorrelated but
+        stationary series from triggering it, and, unlike asking whether the
+        search keeps a C -> X edge, it still fires on persistent shifts that a
+        variable's own lags absorb. Tests that involve C itself (which decide
+        the C -> X edges) are never changed, and C stays a node, so C -> X
+        edges and C-based orientation are kept. Needs ``include_C=True``.
+        Whether conditioning was active is stored on
+        ``result.c_condition_active``, and for ``"auto"`` the gate's smallest
+        p-value on ``result.c_gate_pvalue``. When active, every such test
+        drops rows where a C column is missing (e.g. blocks without a
+        context); a warning reports how many.
+    c_gate_alpha : float
+        Family-wise threshold of the ``"auto"`` gate, in (0, 1); default
+        ``1e-6``, tuned on simulated data with level shifts, variance shifts
+        and autocorrelation up to near unit root (AR 0.99; 300--3000 rows,
+        8--30 variables). Used only when ``c_condition="auto"``, but
+        validated in every mode.
 
     Returns
     -------
@@ -2447,6 +2877,19 @@ def _run_cdnots_plus_impl(
         lag_list = strict_lag_window(lag_list, "lag_list")
     if lag0_orient not in (None, "lingam"):
         raise ValueError(f"lag0_orient must be None or 'lingam', got {lag0_orient!r}")
+    if c_condition not in C_CONDITION_MODES:
+        raise ValueError(
+            f"c_condition must be one of {C_CONDITION_MODES}, got {c_condition!r}"
+        )
+    if isinstance(c_gate_alpha, bool) or not (
+        isinstance(c_gate_alpha, numbers.Real) and 0 < c_gate_alpha < 1
+    ):
+        raise ValueError(f"c_gate_alpha must be in (0, 1), got {c_gate_alpha!r}")
+    if c_condition != "selected" and not include_C:
+        raise ValueError(
+            f"c_condition={c_condition!r} needs include_C=True (there is no C "
+            f"node to condition on)"
+        )
     for _name, _a in (
         ("alpha_mci", alpha_mci),
         ("addback_alpha", addback_alpha),
@@ -2509,6 +2952,10 @@ def _run_cdnots_plus_impl(
             discrete_cols = []
     discrete_cols, indep_test = _resolve_discrete(df, indep_test, discrete_cols)
 
+    if block_id is not None and len(block_id) != len(df):
+        raise ValueError(
+            f"block_id has length {len(block_id)}, expected {len(df)} to match df"
+        )
     if impute in ("var_em", "causal_iterative", "mi") and not df.isna().any().any():
         warnings.warn(
             f"impute='{impute}' was set but the DataFrame has no NaN values; "
@@ -2517,6 +2964,17 @@ def _run_cdnots_plus_impl(
             stacklevel=2,
         )
         impute = None
+    if impute in ("var_em", "causal_iterative", "mi") and block_id is not None:
+        from ..utils._embedding import block_run_ids
+
+        if len(block_id) and int(block_run_ids(block_id).max()) > 0:
+            # The imputers model the frame as one series (a VAR, or a lag/lead
+            # embedding), so a value missing at the start of a block would be
+            # imputed from the end of the previous one.
+            raise ValueError(
+                f"impute={impute!r} does not honour block_id: impute each "
+                f"block separately before pooling, or pass impute=None"
+            )
     if impute == "var_em":
         from ..imputation import var_em_impute
 
@@ -2549,6 +3007,7 @@ def _run_cdnots_plus_impl(
             C_data = np.asarray(c_array, dtype=float)
             if C_data.ndim == 1:
                 C_data = C_data.reshape(-1, 1)
+            _check_c_array_length(C_data.shape[0], T)
             _c_node_names = None
         elif c_preset is not None:
             C_data = make_c_array(T, c_preset)
@@ -2557,6 +3016,21 @@ def _run_cdnots_plus_impl(
             C_data = make_c_array(T, "linear")
             _c_node_names = _C_PRESET_LABELS["linear"]
         num_c_cols = C_data.shape[1]
+        # A zero-variance context column makes the partial-correlation
+        # covariance singular, which surfaces as an opaque LinAlgError from
+        # deep inside the CI test. Fail here with something actionable.
+        # nanstd: a 'continuous' context is NaN on blocks without one, and a
+        # NaN std would skip the check; an all-NaN column is dead too.
+        with np.errstate(invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            _sd = np.nanstd(np.asarray(C_data, dtype=float), axis=0)
+        _dead = np.where(~(_sd >= 1e-12))[0]
+        if len(_dead):
+            raise ValueError(
+                f"context column(s) {_dead.tolist()} are constant and carry no "
+                f"information; drop them (a context that never varies cannot "
+                f"be distinguished from the intercept)"
+            )
         C = pd.DataFrame(C_data)
         df = pd.concat(
             [df.reset_index(drop=True), C],
@@ -2595,16 +3069,18 @@ def _run_cdnots_plus_impl(
         lags=lags,
         algorithm="CDNOTS+",
     )
-
-    data_lagged = pd.concat([df.shift(i) for i in lags], axis=1)
     # Drop 2*tau_max rows to match tigramite's sample alignment: ensures
     # consistent effective T across Phase 1 and Phase 2 (MCI), and matches
     # PCMCI+'s _get_array which uses T - 2*tau_max samples.
     n_drop = 2 * max(lags) if lags else 0
-    data = data_lagged.iloc[n_drop:].values
+    data = build_lagged_array(df, lags, n_drop, block_id=block_id)
+    _check_embedded_rows(data, lags, block_id)
+    _check_embedded_contexts(data, lags, df.shape[1], num_c_cols, block_id)
     # The deeper array that MCI, the collider votes and the lagged-link
     # refinement read (see _deep_lags).
-    ext_lags, data_ext = _deep_array(df, lags) if num_lags > 0 else (lags, None)
+    ext_lags, data_ext = (
+        _deep_array(df, lags, block_id=block_id) if num_lags > 0 else (lags, None)
+    )
 
     if _mi_frames is not None:
         # Those phases assign indep_test.data = data_ext; the wrapper switches
@@ -2616,6 +3092,7 @@ def _run_cdnots_plus_impl(
             df,
             lags,
             n_drop,
+            block_id,
             _mi_kw,
             extra=[] if data_ext is None else [(data_ext, ext_lags, 2 * max(lags))],
         )
@@ -2672,10 +3149,48 @@ def _run_cdnots_plus_impl(
         )
         _set_discrete_indices(indep_test, embedded_disc)
 
+    c_gate_pvalue = None
+    if c_condition == "auto":
+        # Decided once, before the search, on the un-embedded series.
+        n_obs_cols = df.shape[1] - num_c_cols
+        _fires, c_gate_pvalue = trend_gate(
+            df.iloc[:, :n_obs_cols].to_numpy(dtype=float),
+            df.iloc[:, n_obs_cols:].to_numpy(dtype=float),
+            alpha=c_gate_alpha,
+            block=None if block_id is None else np.asarray(block_id),
+        )
+        _active = _fires
+    else:
+        _active = c_condition == "always"
+    if _active:
+        _c_vals = df.iloc[:, df.shape[1] - num_c_cols :].to_numpy(dtype=float)
+        _n_missing = int((~np.isfinite(_c_vals).all(axis=1)).sum())
+        if _n_missing:
+            warnings.warn(
+                f"c_condition={c_condition!r}: the C columns are missing on "
+                f"{_n_missing} of {len(_c_vals)} rows; every CI test between "
+                "observed variables now conditions on C and drops those rows "
+                "(e.g. blocks without a context).",
+                UserWarning,
+                stacklevel=external_stacklevel(),
+            )
+        # Every later use of indep_test (phase 1, MCI, collider votes, lag
+        # verification, refinement) goes through the proxy; its data /
+        # lag-structure / discrete attributes are the wrapped test's.
+        indep_test = ContextConditionedTest(
+            indep_test,
+            n_inst=df.shape[1],
+            num_c_cols=num_c_cols,
+            active=True,
+        )
+
     cg_i = initialize_graph(data, None)
     cg_i_cnst = skeleton_cnst(
         cg_i, data, num_lags, include_C=include_C, num_c_cols=num_c_cols
     )
+    # Which stage last changed each edge, read by result.explain_edge.
+    trace_stage(cg_i, cg_i_cnst, "structural", num_lags)
+    _snap = snapshot(cg_i_cnst)
 
     # --- Phase 1: Per-variable skeleton (like PCMCI+'s run_pc_stable) ---
     def _phase1():
@@ -2695,16 +3210,23 @@ def _run_cdnots_plus_impl(
             background_knowledge=background_knowledge,
             include_C=include_C,
             num_c_cols=num_c_cols,
-            rank_hook=None if _abstainer is None else _strengths.hook,
             any_groups=_any_groups,
+            rank_hook=None if _abstainer is None else _strengths.hook,
         )
         return res if return_pvals else (res, [])
 
     cg_skel, pvals_phase1 = _phase1()
+    _kn_phase1 = _knowledge_decisions(cg_skel)
+    trace_stage(_snap, cg_skel, "skeleton", num_lags)
+    _snap = snapshot(cg_skel)
     _strengths.finish(getattr(cg_skel, "parent_strength", {}))
+    no_of_inst_var = data.shape[1] // (num_lags + 1)
+    c_condition_active = _active
+    if c_condition_active:
+        # Records list the conditioning set as tested, C included.
+        pvals_phase1 = indep_test.rewrite_records(pvals_phase1, active=True)
 
     # --- Extract parent sets from phase 1 skeleton ---
-    no_of_inst_var = data.shape[1] // (num_lags + 1)
     # Under a cap, strongest first (phase 1's ranking), so max_conds_py /
     # max_conds_px keep the strongest parents as in PCMCI rather than the
     # lowest node indices. Uncapped lists keep node order, so conditioning-set
@@ -2775,12 +3297,25 @@ def _run_cdnots_plus_impl(
         cg_skel_mci, pvals_phase2 = mci_result
     else:
         cg_skel_mci, pvals_phase2 = mci_result, []
+    trace_stage(_snap, cg_skel_mci, "mci", num_lags)
+    cg_skel_mci.explain_meta = {
+        "ci_test": _ci_test_name(indep_test),
+        "n_pvals_phase1": len(pvals_phase1),
+        "alpha_mci": alpha if alpha_mci is None else alpha_mci,
+        "alpha_lv": (alpha / 5 if alpha_lv is None else alpha_lv),
+        "pvals_kept": bool(return_pvals),
+        **_knowledge_decisions(cg_skel_mci, _kn_phase1),
+    }
+    if c_condition_active:
+        pvals_phase2 = indep_test.rewrite_records(pvals_phase2, active=True)
     # Records hold full answers and reduced-set independences (with the set
     # tested); an abstained query or a reduced-set dependence has none, so
     # the matrix shows NaN (or the tested evidence) there.
     pvals = pvals_phase1 + pvals_phase2
     num_inst_vars = data.shape[1] // (num_lags + 1)
-    pvalue_matrix = build_pvalue_matrix(pvals, num_inst_vars, num_lags)
+    pvalue_matrix = build_pvalue_matrix(
+        pvals, num_inst_vars, num_lags, num_observed=num_inst_vars - num_c_cols
+    )
     _knowledge_unsupported = []
     if _any_groups:
         # The kept copy of each "require any" group is required from here on.
@@ -2795,6 +3330,7 @@ def _run_cdnots_plus_impl(
             _abstainer.set_context(
                 "lag_verify", alpha / 5 if alpha_lv is None else alpha_lv
             )
+        _snap = snapshot(cg_skel_mci)
         cg_skel_mci, _lv_stats = lag_verification_pass(
             cg_skel_mci,
             indep_test,
@@ -2806,6 +3342,7 @@ def _run_cdnots_plus_impl(
             alpha_lv=alpha_lv,
             background_knowledge=background_knowledge,
         )
+        trace_stage(_snap, cg_skel_mci, "lag_verify", num_lags)
 
     # --- Orientation pipeline (same as CDNOTS) ---
     cg_skel_cnst = c_lag_cnst(
@@ -2816,11 +3353,13 @@ def _run_cdnots_plus_impl(
         background_knowledge=background_knowledge,
         forbidden_ancestor_pairs=_forb_ancestor_pairs,
     )
+    trace_stage(cg_skel_mci, cg_skel_cnst, "constraints", num_lags)
 
     def _collide(cg, parents):
         if _abstainer is not None:
             _abstainer.set_context("collider", alpha)
-        return _majority_collider_step(
+        _snap = snapshot(cg)
+        out = _majority_collider_step(
             cg,
             indep_test,
             df,
@@ -2830,6 +3369,7 @@ def _run_cdnots_plus_impl(
             discrete_cols,
             parents,
             data_ext=data_ext,
+            block_id=block_id,
             priority=priority,
             background_knowledge=background_knowledge,
             alpha=alpha,
@@ -2838,6 +3378,7 @@ def _run_cdnots_plus_impl(
             majority_gamma=majority_gamma,
             parentless=_c_nodes(cg, num_lags, include_C, num_c_cols),
         )
+        return trace_stage(_snap, out, "collider", num_lags)
 
     cg_sepset = _collide(cg_skel_cnst, lagged_parents)
     state = CdnotsPlusPrefix(
@@ -2847,6 +3388,7 @@ def _run_cdnots_plus_impl(
         pvalue_matrix=pvalue_matrix,
         lv_stats=_lv_stats,
         df_orig=_df_orig,
+        block_id=block_id,
         var_names_orig=_var_names_orig,
         lags=lags,
         lag_list=lag_list,
@@ -2869,6 +3411,9 @@ def _run_cdnots_plus_impl(
             for c in (discrete_cols or [])
             if c in _var_names_orig
         ],
+        c_condition=c_condition,
+        c_condition_active=c_condition_active,
+        c_gate_pvalue=c_gate_pvalue,
         phase3_backend=_phase3_backend(indep_test),
     )
     if _refine:
@@ -2886,6 +3431,9 @@ def _run_cdnots_plus_impl(
         first = {}  # (cause, effect, lag) -> action of its first change
         frozen = set()  # links that flipped back: kept at their original state
         original = {}  # (cause, effect, lag) -> its copies before any change
+        # (cause, effect, lag) -> its edge_trace stage before any change, put
+        # back with the copies so explain_edge reports the discovery decision.
+        original_stage = {}
         parent_pos = {}  # (cause, effect, lag) -> its index in parents_ref, or None
         last_p = {}  # (cause, effect, lag) -> p of its latest test
         M0 = np.array(state.pvalue_matrix, dtype=float, copy=True)
@@ -2896,7 +3444,7 @@ def _run_cdnots_plus_impl(
             finished = finish_cdnots_plus(state, _report=False)
             changes = _lag_refine_step(
                 # modified in place; finished may be returned as converged
-                deepcopy(finished.graph),
+                copy_graph(finished.graph),
                 indep_test,
                 df,
                 data,
@@ -2913,17 +3461,26 @@ def _run_cdnots_plus_impl(
                 veto_alpha,
                 skip=frozen,
                 tested=tested,
+                block_id=block_id,
                 abstaining=_abstainer is not None,
                 abstainer=_abstainer,
             )
             last_p.update(tested)
-            cg_new = deepcopy(cg_ref)
+            cg_new = copy_graph(cg_ref)
+            _snap = snapshot(cg_new)
             snap = {}
             for ch in changes:
                 key = (ch["cause"], ch["effect"], ch["lag"])
                 if key not in original:
                     snap[key] = class_state(cg_new, *key, num_lags)
+                    original_stage.setdefault(
+                        key,
+                        cg_new.edge_trace.get(
+                            (ch["cause"] + ch["lag"] * n_inst, ch["effect"])
+                        ),
+                    )
             changes = apply_lag_changes(cg_new, changes, num_lags)
+            trace_stage(_snap, cg_new, "lag_refine", num_lags)
             if not changes:
                 converged = finished
                 break
@@ -2949,6 +3506,11 @@ def _run_cdnots_plus_impl(
                     frozen.add(key)
                     net.pop(key, None)
                     restore_class(cg_ref, original[key])
+                    tkey = (node, ch["effect"])
+                    if original_stage.get(key) is None:
+                        cg_ref.edge_trace.pop(tkey, None)
+                    else:
+                        cg_ref.edge_trace[tkey] = original_stage[key]
                     # Its conditioning-parent entry too: phase 1 can list a
                     # parent that MCI dropped from the graph.
                     if node in lst:
@@ -3070,7 +3632,7 @@ def _prep_for_conversion(gg, num_lags, include_C, num_c_cols):
     no_of_var = gg.G.num_vars
     assert no_of_var % (num_lags + 1) == 0
     no_of_inst_var = no_of_var // (num_lags + 1)
-    g = deepcopy(gg)
+    g = copy_graph(gg)
 
     # c_start: first C column index within a lag slice
     c_start = no_of_inst_var - num_c_cols if include_C else no_of_inst_var
@@ -3344,16 +3906,20 @@ class CdnotsPlusPrefix:
     orient_margin: float = 0.1
     lag0_orient: object = None
     lag0_exclude: list = None
+    block_id: object = None
     lag_refinements: object = None
     refined_orient_margin: object = None
     refined_lag0_orient: object = None
+    c_condition: str = "selected"
+    c_condition_active: bool = False
+    c_gate_pvalue: object = None
     discovery_pvalue_matrix: object = None
+    knowledge_unsupported: list = None
     knowledge_plan: object = None
     impute_info: object = None
     untested_queries: list = None
     reduced_queries: list = None
     ci_audit: list = None
-    knowledge_unsupported: list = None
     phase3_backend: object = None
 
 
@@ -3382,6 +3948,18 @@ def finish_cdnots_plus(state, orient_margin=None, lag0_orient=_UNSET, _report=Tr
         orient_margin = state.orient_margin
     if lag0_orient is _UNSET:
         lag0_orient = state.lag0_orient
+    knowledge = state.knowledge
+    if (
+        "block_id" not in vars(state)
+        and knowledge is not None
+        and knowledge.has_path_constraints
+    ):
+        # A prefix pickled before it carried block_id: path knowledge ranks
+        # lag copies on shifted raw data, which needs the block boundaries.
+        raise ValueError(
+            "this prefix predates block_id and carries path knowledge; "
+            "recompute it with run_cdnots_plus(..., return_prefix=True)"
+        )
     if lag0_orient not in (None, "lingam"):
         raise ValueError(f"lag0_orient must be None or 'lingam', got {lag0_orient!r}")
     refined = state.refined_orient_margin
@@ -3406,6 +3984,7 @@ def finish_cdnots_plus(state, orient_margin=None, lag0_orient=_UNSET, _report=Tr
         num_lags=num_lags,
         forbidden_ancestor_pairs=state.forbidden_ancestor_pairs,
     )
+    trace_stage(state.cg_sepset, cg_meek, "meek", num_lags)
 
     if include_C:
         no_of_inst_var_ph3 = data.shape[1] // (num_lags + 1)
@@ -3427,10 +4006,13 @@ def finish_cdnots_plus(state, orient_margin=None, lag0_orient=_UNSET, _report=Tr
         forbidden_ancestor_pairs=state.forbidden_ancestor_pairs,
         backend=state.phase3_backend,
     )
+    trace_stage(cg_meek, cg_obj, "c_node", num_lags)
     knowledge = state.knowledge
     anc_violations = None
     if knowledge is not None and knowledge.has_path_constraints:
         from .ancestral import apply_ancestral_constraints
+
+        _snap = snapshot(cg_obj)
 
         cg_obj, anc_violations = apply_ancestral_constraints(
             cg_obj,
@@ -3442,13 +4024,16 @@ def finish_cdnots_plus(state, orient_margin=None, lag0_orient=_UNSET, _report=Tr
             background_knowledge=state.background_knowledge,
             df=state.df_orig,
             verbose=state.verbose,
+            block_id=state.block_id,
         )
+        trace_stage(_snap, cg_obj, "ancestral", num_lags)
 
     lag0_decisions = None
     if lag0_orient == "lingam":
         from .lingam_orient import lingam_orient_lag0
 
-        cg_obj = deepcopy(cg_obj)
+        _before = cg_obj
+        cg_obj = copy_graph(cg_obj)
         n_inst = data.shape[1] // (num_lags + 1)
         forb = state.forbidden_ancestor_pairs or ()
         lag0_decisions = lingam_orient_lag0(
@@ -3470,6 +4055,7 @@ def finish_cdnots_plus(state, orient_margin=None, lag0_orient=_UNSET, _report=Tr
                 num_lags=num_lags,
                 forbidden_ancestor_pairs=state.forbidden_ancestor_pairs,
             )
+        trace_stage(_before, cg_obj, "lag0_orient", num_lags)
 
     # CDNOTS+ drops unoriented lag-0 edges, where CDNOTS keeps them. This is
     # deliberate, not an oversight: it suits regimes where contemporaneous
@@ -3518,10 +4104,14 @@ def finish_cdnots_plus(state, orient_margin=None, lag0_orient=_UNSET, _report=Tr
     _reconcile_lag_refinements(result, state.discovery_pvalue_matrix, num_lags)
     if _report:
         _report_ancestral_violations(anc_violations)
+    result.block_id = getattr(state, "block_id", None)
+    result.c_condition_active = bool(getattr(state, "c_condition_active", False))
+    result.c_gate_pvalue = getattr(state, "c_gate_pvalue", None)
     result.impute_info = getattr(state, "impute_info", None)
     result.untested_queries = list(getattr(state, "untested_queries", None) or [])
     result.reduced_queries = list(getattr(state, "reduced_queries", None) or [])
     result.ci_audit = list(getattr(state, "ci_audit", None) or [])
+    result.algorithm = "cdnots+"
     return result
 
 

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import warnings
 from dataclasses import dataclass, field
 
@@ -507,6 +508,26 @@ def _sensitivity_precheck(identified, estimate):
     return None
 
 
+def _refute_precheck(identified, estimate, *, treatment, outcome, treatment_lag):
+    """Why DoWhy's refuters have nothing to refute. ``None`` if they do.
+
+    Only the no-directed-path case: DoWhy then returns a bare estimate with no
+    fitted estimator, and every refuter fails reading ``estimate.estimator``.
+    Unlike :func:`_sensitivity_precheck` it does not stop on a missing
+    estimator for other reasons, since a refuter may still answer then.
+    """
+    del estimate  # same signature as the other prechecks
+    if getattr(identified, "no_directed_path", False):
+        lagged = (
+            f"{treatment}(t-{treatment_lag})" if treatment_lag else f"{treatment}(t)"
+        )
+        return (
+            f"The graph has no directed path from {lagged} to {outcome}, so the "
+            "effect is structurally zero and there is no estimate to refute."
+        )
+    return None
+
+
 def _adjustment_set_or_none(estimate):
     """The estimate's adjustment set, or ``None`` if it could not be read.
 
@@ -709,12 +730,19 @@ def refute_effect(
     dict
         ``refuter``, ``estimated_effect``, ``new_effect``, ``reference_effect``
         (what the new effect should be if the estimate holds up), ``p_value``,
-        ``passed``, ``summary`` and the raw ``details``.
+        ``passed``, ``summary``, the raw ``details`` and ``reason``.
 
         ``passed`` is ``None`` when DoWhy produced no usable p-value, which is
         a third outcome and not a failure. It is our reading of DoWhy's
         numbers, which DoWhy deliberately leaves to the caller; ``details``
         holds the raw refutation if you disagree with it.
+
+        If the graph has no directed path from the lagged treatment to the
+        outcome, the effect is structurally zero and there is nothing to
+        refute: no refuter runs, ``estimated_effect`` is ``0.0``,
+        ``new_effect`` and ``reference_effect`` are ``nan``, ``p_value``,
+        ``passed``, ``summary`` and ``details`` are ``None``, and ``reason``
+        says why. Otherwise ``reason`` is ``None``.
     """
     from ._compat import require_dowhy
 
@@ -726,19 +754,39 @@ def refute_effect(
             "unobserved-confounder sensitivity use sensitivity_analysis()."
         )
 
-    estimate, result = _refute(
-        graph,
-        data,
-        treatment,
-        outcome,
-        treatment_lag,
-        method,
-        estimation_method,
-        var_names,
-        include_c,
-        cycle_resolution,
-        kwargs,
-    )
+    try:
+        estimate, result = _refute(
+            graph,
+            data,
+            treatment,
+            outcome,
+            treatment_lag,
+            method,
+            estimation_method,
+            var_names,
+            include_c,
+            cycle_resolution,
+            kwargs,
+            precheck=functools.partial(
+                _refute_precheck,
+                treatment=treatment,
+                outcome=outcome,
+                treatment_lag=treatment_lag,
+            ),
+        )
+    except _RefutationUnavailable as exc:
+        value = getattr(exc.estimate, "value", None)
+        return {
+            "refuter": method,
+            "estimated_effect": float(value) if value is not None else float("nan"),
+            "new_effect": float("nan"),
+            "reference_effect": float("nan"),
+            "p_value": None,
+            "passed": None,
+            "summary": None,
+            "details": None,
+            "reason": exc.reason,
+        }
 
     raw = getattr(result, "refutation_result", None)
     try:
@@ -771,6 +819,7 @@ def refute_effect(
         "passed": passed,
         "summary": str(result),
         "details": result,
+        "reason": None,
     }
 
 

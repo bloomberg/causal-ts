@@ -132,7 +132,7 @@ Signature-based CI on path space. Built for SDEs, diffusions, and increment/vola
 ## Test Details
 
 :::{note}
-For benchmark results across datasets, sample sizes, and algorithms (CDNOTS vs CDNOTS+), see the [CI Test Comparison notebook](examples/ci_test_comparison). F1 varies substantially with algorithm choice and graph structure.
+The [CI Test Comparison notebook](examples/ci_test_comparison) benchmarks most of these tests across datasets, sample sizes and CDNOTS vs CDNOTS+. Its results are not stored, so run it to see them (a GPU is recommended).
 :::
 
 ### `parcorr`
@@ -144,7 +144,7 @@ Linear partial correlation with analytic p-value (`ParCorr`).
 
 **Limitations:**
 - Assumes linear relationships — misses nonlinear edges
-- `check_linearity(df)` (or `inspect_df`) checks the assumption; no significant pair is absence of evidence, not proof of linearity
+- `check_linearity(df)` (`from causalts.utils import check_linearity`; or `causalts.inspect_df`) checks the assumption; no significant pair is absence of evidence, not proof of linearity
 
 ### `parcorr-hac`
 Partial correlation with a HAC (autocorrelation-robust) variance: the residual product
@@ -324,6 +324,9 @@ Projected covariance measure (Lundborg, Kim, Shah & Samworth 2024). Learns
 **Limitations:**
 - Tests conditional-**mean** independence only — reported as `inferential_target = "conditional_mean"`. It will not see variance-only or tail-only edges, by construction
 - Graph-level consistency needs the extra assumption that edges act through the mean
+- Not symmetric in X and Y: `ci(X, Y, Z)` projects `E[Y|X,Z]` and `ci(Y, X, Z)` projects `E[X|Y,Z]`, so the two
+  orientations can give different p-values. Each orientation is cached separately, and `order_independent=True`
+  does not change this (see *Order independence* under [Result Caching](#result-caching))
 
 ---
 
@@ -718,11 +721,20 @@ order, and `CMIknn` draws each test's randomness from `seed` and the test itself
 Other tests ignore the flag. It is part of the cache key, so entries computed with and
 without it are kept apart.
 
+`pcm` is the exception to the shared cache: its statistic projects `E[Y|X,Z]`, so it caches
+`(X, Y, Z)` and `(Y, X, Z)` separately and each orientation keeps its own p-value, which can
+differ. It ignores `order_independent`, so with or without the flag a `pcm` p-value depends on
+which variable is passed as `X`.
+
 ```python
+from causalts.ci_tests import KCI
+
 ci_test = KCI(df.values, approx="hbe", order_independent=True)
 ```
 
 ## Custom CI Tests
+
+The guide [Add your own CI test or algorithm](extending.md) covers a complete custom test (missing values, cache key, seeds), using it from the command line, and benchmarking it against the built-in tests. In short:
 
 You can register your own CI test and use it with every discovery algorithm in Python. Subclass `CIT_Base`, implement `__call__`, and decorate with `@register_ci_test`:
 

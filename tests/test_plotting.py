@@ -3475,3 +3475,69 @@ def test_result_plot_keys_c_fill_by_name_with_integer_columns(monkeypatch):
     monkeypatch.setattr(core, "plot_graph", lambda **kw: seen.update(kw))
     res.plot()
     assert set(seen["special_nodes"]) == {(name, 0) for name in res.c_node_names}
+
+
+def test_plot_pvalue_distribution_log_scale_warns_on_zero_pvalue():
+    import warnings
+
+    from causalts.plotting import plot_pvalue_distribution
+
+    gt = np.zeros((3, 3, 2), dtype=bool)
+    gt[0, 1, 1] = True
+    pvals = np.full((3, 3, 2), 0.3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        plot_pvalue_distribution(pvals, gt, log_scale=True)
+    pvals[0, 1, 1] = 0.0
+    with pytest.warns(UserWarning, match="1 p-value.*exactly 0"):
+        _, ax = plot_pvalue_distribution(pvals, gt, log_scale=True)
+    # The figure is as before: zeros still drawn at 1e-300.
+    assert ax.patches[0].get_x() == pytest.approx(1e-300)
+    import matplotlib.pyplot as plt
+
+    plt.close("all")
+
+
+def test_malformed_plot_inputs_get_clear_errors():
+    # Each call below already failed with an IndexError / KeyError /
+    # AttributeError / unpacking error; only the message is new.
+    from causalts.plotting import (
+        compare_graphs,
+        corr_table,
+        plot_graph,
+        plot_lagfuncs,
+        plot_pvalue_distribution,
+    )
+
+    g = np.zeros((3, 3, 2), dtype=int)
+    g[0, 1, 1] = 1
+    shape_msg = r"graph must have shape \(N, N\) or \(N, N, tau_max \+ 1\)"
+    for bad in ("abc", np.zeros(3), np.zeros((3, 2, 2)), np.ones((2, 3))):
+        with pytest.raises(ValueError, match=shape_msg):
+            plot_graph(bad)
+    with pytest.raises(ValueError, match="node_pos must be"):
+        plot_graph(g, node_pos={"x": [0, 1, 2]})
+    with pytest.raises(ValueError, match="node_pos must be"):
+        plot_graph(g, node_pos={"x": [0, 1], "y": [0, 1]})
+    with pytest.raises(ValueError, match=r"val_matrix must have shape"):
+        plot_lagfuncs(np.zeros((3, 3)))
+    with pytest.raises(ValueError, match="var_names has 1 entries"):
+        compare_graphs(g, g, var_names=["a"])
+    # Fewer or more variables, or another lag depth: all failed with a NumPy
+    # broadcast/indexing error before.
+    for bad in ((2, 2, 2), (4, 4, 2), (3, 3, 3), (3, 3, 1)):
+        with pytest.raises(ValueError, match="pvalue_matrix has shape"):
+            plot_pvalue_distribution(np.zeros(bad), g)
+        with pytest.raises(ValueError, match="pvalue_matrix has shape"):
+            plot_pvalue_distribution(np.zeros(bad), g, graph_discovered=g)
+    X = np.random.default_rng(0).normal(size=(30, 3))
+    with pytest.raises(TypeError, match=r"pass pd.DataFrame\(data\)"):
+        corr_table(X)
+    # Calls that work today keep working.
+    compare_graphs(g, g, var_names=list("abcd"))
+    plot_pvalue_distribution(np.zeros((3, 3, 2)), g[:, :, :1])
+    corr_table(X, metric="dcor")
+    corr_table(X, pvalues=np.zeros((3, 3)))
+    import matplotlib.pyplot as plt
+
+    plt.close("all")

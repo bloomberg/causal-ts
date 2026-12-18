@@ -32,14 +32,6 @@ Full API documentation auto-generated from source docstrings (NumPy format).
 {bdg-warning-line}`requires dowhy`
 :::
 
-:::{grid-item-card} {fas}`shield-halved;1.2em;sd-text-primary` &nbsp; Confounders (LUCID)
-:link: confounders
-:link-type: doc
-:shadow: md
-
-`run_lucid` · `LucidResult` · `deconfound` · `tetrad_filter` · `pds_filter` · `routed_deconfound`
-:::
-
 :::{grid-item-card} {fas}`database;1.2em;sd-text-primary` &nbsp; Data Generation
 :link: data
 :link-type: doc
@@ -56,6 +48,14 @@ Full API documentation auto-generated from source docstrings (NumPy format).
 `plot_graph` · `plot_time_series_graph` · `compare_graphs` · `plot_metrics_summary` · `plot_lag_metrics` · `plot_pvalue_distribution` · `corrplot` · `corr_table` · `pairs_panel` · `extract_subgraph`
 :::
 
+:::{grid-item-card} {fas}`shield-halved;1.2em;sd-text-primary` &nbsp; Confounders (LUCID)
+:link: confounders
+:link-type: doc
+:shadow: md
+
+`run_lucid` · `LucidResult` · `deconfound` · `tetrad_filter` · `pds_filter` · `routed_deconfound`
+:::
+
 :::{grid-item-card} {fas}`stopwatch;1.2em;sd-text-primary` &nbsp; Lead-Lag Profiles
 :link: leadlag
 :link-type: doc
@@ -64,6 +64,14 @@ Full API documentation auto-generated from source docstrings (NumPy format).
 `lead_lag_profile` · `LagProfile` · `lag_instability` · `best_lag` · `run_validation_suite` · `plot_lag_path` · `plot_phase_links`
 
 {bdg-warning-line}`experimental`
+:::
+
+:::{grid-item-card} {fas}`right-left;1.2em;sd-text-primary` &nbsp; Graph Converters
+:link: convert
+:link-type: doc
+:shadow: md
+
+`CausalResult.to` · `to_networkx` · `to_tigramite` · `to_causallearn` · `to_dot` · `to_graphml` · `to_edges` · `to_json` · `from_networkx` · `from_tigramite` · `from_causallearn` · `from_edges` · `from_json`
 :::
 
 :::{grid-item-card} {fas}`terminal;1.2em;sd-text-primary` &nbsp; CLI Reference
@@ -85,10 +93,11 @@ Full API documentation auto-generated from source docstrings (NumPy format).
 discovery
 ci-tests
 effects
-confounders
 data
 plotting
 leadlag
 leadlag_validation
+confounders
+convert
 autoapi/causalts/index
 ```

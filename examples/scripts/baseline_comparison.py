@@ -7,7 +7,7 @@
 #       format_version: '1.3'
 #       jupytext_version: 1.19.6
 #   kernelspec:
-#     display_name: .venv-nbrun
+#     display_name: py311
 #     language: python
 #     name: python3
 # ---
@@ -57,7 +57,9 @@
 # > inserting) and ConservativeInsert (early stopping), making it more conservative. TGES (Temporal
 # > GES, Larsen et al. 2025) adds a post-CPDAG orientation step that uses the temporal tier structure
 # > to direct remaining undirected edges — producing a "tiered maximally oriented PDAG" with strictly
-# > more directed edges than the raw CPDAG.
+# > more directed edges than the raw CPDAG. On the four datasets below, all three land on identical
+# > graphs: each is small and clean enough that plain GES's own search already reaches the same fixed
+# > point, leaving nothing for LGES's extra caution or TGES's tier pass to change.
 #
 # > **Note on evaluation fairness:** All methods are evaluated on the full ground truth including
 # > autoregressive self-edges (X_{t-k}→X_t). With its defaults (`include_autoreg=True`,
@@ -65,12 +67,6 @@
 # > Where the ground truth has no self-loop for a variable (X1 and X2 in ex1 and ex2), that
 # > self-loop is a false positive; where the true self-loop is at a longer lag (lag 2 in the
 # > Hénon chain), CEDAR misses it.
-#
-# > **Note on the SplitKCI rows:** SplitKCI splits the series at random, so a single
-# > run is one draw whose F1 can move by up to about 0.2 with the split on these short
-# > series. The three SplitKCI rows (CDNOTS, CDNOTS+ and CEDAR "nonlinear") report the mean
-# > over 10 split seeds, with the standard deviation in the `F1 sd` column and as error bars
-# > in the summary plot. Every other method is deterministic.
 #
 # > **Note:** VARLiNGAM uses a coefficient magnitude threshold (default `threshold=0.05`)
 # > to determine edges. LASSO-VAR and Granger both fit a cross-validated LASSO (`LassoCV`)
@@ -100,19 +96,6 @@ from causalts.baselines import (
     varlingam_discovery, granger_discovery, lasso_var_discovery
 )
 
-# SplitKCI splits the series at random, so one run is one draw: on these short
-# series the F1 of a single run moves by up to about 0.2 with the split. The
-# SplitKCI rows report the mean over these split seeds, and its spread as "F1 sd".
-SPLIT_SEEDS = range(10)
-
-
-def mean_over_splits(score):
-    """Mean metrics of ``score(ci_test)`` over SplitKCI split seeds."""
-    runs = [score(SplitKCI(np.zeros((2, 2)), device="cpu", seed=s)) for s in SPLIT_SEEDS]
-    out = {k: float(np.mean([m[k] for m in runs])) for k in ("F1", "Precision", "TPR", "SHD")}
-    out["F1 sd"] = float(np.std([m["F1"] for m in runs]))
-    return out
-
 
 # %%
 def run_comparison(dataset_name, seed=42, nonlinear=False):
@@ -137,14 +120,13 @@ def run_comparison(dataset_name, seed=42, nonlinear=False):
 
     # --- CDNOTS (nonlinear) ---
     if nonlinear:
-        def score_cdnots(ci):
-            res_nl = run_cdnots(
-                df=df, indep_test=ci, num_lags=max_lag,
-                include_C=True, alpha=0.05, stable=True
-            )
-            return evaluate_graph(res_nl.cg_tig[:d, :d, :], gt)
-
-        rows.append({"Method": "CDNOTS (nonlinear)", **mean_over_splits(score_cdnots)})
+        ci_nl = SplitKCI(np.zeros((2, 2)), device="cpu")
+        res_nl = run_cdnots(
+            df=df, indep_test=ci_nl, num_lags=max_lag,
+            include_C=True, alpha=0.05, stable=True
+        )
+        m_nl = evaluate_graph(res_nl.cg_tig[:d, :d, :], gt)
+        rows.append({"Method": "CDNOTS (nonlinear)", **m_nl})
 
     # --- CDNOTS+ (linear) ---
     ci_plus = ParCorr(np.zeros((2, 2)), device="cpu")
@@ -157,14 +139,13 @@ def run_comparison(dataset_name, seed=42, nonlinear=False):
 
     # --- CDNOTS+ (nonlinear) ---
     if nonlinear:
-        def score_cdnots_plus(ci):
-            res_plus_nl = run_cdnots_plus(
-                df=df, indep_test=ci, num_lags=max_lag,
-                include_C=True, alpha=0.05
-            )
-            return evaluate_graph(res_plus_nl.cg_tig[:d, :d, :], gt)
-
-        rows.append({"Method": "CDNOTS+ (nonlinear)", **mean_over_splits(score_cdnots_plus)})
+        ci_plus_nl = SplitKCI(np.zeros((2, 2)), device="cpu")
+        res_plus_nl = run_cdnots_plus(
+            df=df, indep_test=ci_plus_nl, num_lags=max_lag,
+            include_C=True, alpha=0.05
+        )
+        m_plus_nl = evaluate_graph(res_plus_nl.cg_tig[:d, :d, :], gt)
+        rows.append({"Method": "CDNOTS+ (nonlinear)", **m_plus_nl})
 
     # --- CEDAR (linear) ---
     # Scored on the full ground truth, self-loops included. With the default
@@ -181,11 +162,10 @@ def run_comparison(dataset_name, seed=42, nonlinear=False):
     # --- CEDAR (nonlinear) ---
     if nonlinear:
         try:
-            def score_cedar(ci):
-                res_cedar_nl = run_cedar(df, ci, alpha_cond1=0.01, alpha_cond2=0.01, max_lag=max_lag)
-                return evaluate_graph(res_cedar_nl.cg_tig, gt)
-
-            rows.append({"Method": "CEDAR (nonlinear)", **mean_over_splits(score_cedar)})
+            ci_cedar_nl = SplitKCI(np.zeros((2, 2)), device="cpu")
+            res_cedar_nl = run_cedar(df, ci_cedar_nl, alpha_cond1=0.01, alpha_cond2=0.01, max_lag=max_lag)
+            m_nl = evaluate_graph(res_cedar_nl.cg_tig, gt)
+            rows.append({"Method": "CEDAR (nonlinear)", **m_nl})
         except Exception as e:
             print(f"  CEDAR (nonlinear) failed: {e}")
             rows.append({"Method": "CEDAR (nonlinear)", "F1": np.nan, "Precision": np.nan, "TPR": np.nan, "SHD": np.nan})
@@ -232,11 +212,9 @@ def run_comparison(dataset_name, seed=42, nonlinear=False):
     m = evaluate_graph(G_gr, gt)
     rows.append({"Method": "Granger", **m})
 
-    cols = ["Method", "F1", "Precision", "TPR", "SHD"] + (["F1 sd"] if nonlinear else [])
-    df_results = pd.DataFrame(rows).reindex(columns=cols)
-    for col in ["F1", "Precision", "TPR"] + (["F1 sd"] if nonlinear else []):
+    df_results = pd.DataFrame(rows)[["Method", "F1", "Precision", "TPR", "SHD"]]
+    for col in ["F1", "Precision", "TPR"]:
         df_results[col] = df_results[col].round(3)
-    df_results["SHD"] = df_results["SHD"].round(1)
     return df_results
 
 
@@ -288,13 +266,16 @@ results_henon
 # %% [markdown]
 # ## Do GES, LGES and TGES ever actually differ?
 #
-# On the four datasets above they land on identical graphs, which raises a fair question:
-# what is LGES's extra machinery (SafeInsert, ConservativeInsert) or TGES's tier-orientation
-# pass buying you, if the output never changes?
+# On the four datasets above they land on identical graphs every time, which raises a
+# fair question: what is LGES's extra machinery (SafeInsert, ConservativeInsert) or
+# TGES's tier-orientation pass actually buying you, if the output never changes?
 #
-# That is an artifact of testing on small (d <= 11), clean systems where plain GES's own
-# search already reaches the same fixed point. At larger `d`, lower `T`, or with
-# contemporaneous edges on top of the lagged structure, they diverge.
+# The honest answer from those four examples alone would be "nothing" — but that is an
+# artifact of testing on small (d ≤ 11), clean, low-noise systems where plain GES's
+# own search already reaches the same fixed point. At larger `d`, lower `T` (more noise
+# relative to signal), or with contemporaneous edges added on top of the lagged
+# structure, they diverge. Below: `d=15`, `T=300`, one seed, autoregressive **and**
+# contemporaneous edges mixed in.
 #
 
 # %%
@@ -344,6 +325,17 @@ for name, G in [("GES", G_ges), ("LGES", G_lges), ("TGES", G_tges)]:
 print(f"\nGES vs LGES identical? {np.array_equal(G_ges, G_lges)}")
 print(f"LGES vs TGES identical? {np.array_equal(G_lges, G_tges)}")
 
+print("\nedges where GES and LGES disagree:")
+names = df_big.columns.tolist()
+for i in range(15):
+    for j in range(15):
+        for lag in range(2):
+            if G_ges[i, j, lag] != G_lges[i, j, lag]:
+                tag = "TP" if gt_big[i, j, lag] else "FP/FN"
+                print(f"  {names[i]}(t-{lag}) -> {names[j]}:  "
+                      f"GES={G_ges[i,j,lag]}  LGES={G_lges[i,j,lag]}  "
+                      f"truth={gt_big[i,j,lag]} ({tag})")
+
 
 # %% [markdown]
 # ## Summary
@@ -381,14 +373,10 @@ for ax, (title, df_r) in zip(axes, datasets):
     bars = ax.bar(
         df_r["Method"], df_r["F1"],
         color=[colors.get(m, "#999") for m in df_r["Method"]],
-        # SplitKCI rows: one standard deviation over the split seeds
-        yerr=df_r["F1 sd"] if "F1 sd" in df_r else None,
-        error_kw={"elinewidth": 1, "capsize": 2},
     )
-    sds = df_r["F1 sd"].fillna(0) if "F1 sd" in df_r else [0] * len(df_r)
-    for bar, v, sd in zip(bars, df_r["F1"], sds):
+    for bar, v in zip(bars, df_r["F1"]):
         if v == v:  # skip NaN
-            ax.text(bar.get_x() + bar.get_width() / 2, v + sd + 0.01,
+            ax.text(bar.get_x() + bar.get_width() / 2, v + 0.01,
                     f'{v:.2f}', ha='center', va='bottom', fontsize=7)
     ax.set_title(title, fontsize=11)
     ax.set_ylabel("F1 Score")
@@ -403,30 +391,28 @@ plt.show()
 # %% [markdown]
 # ## Key Takeaways
 #
-# SplitKCI F1 values below are means over 10 split seeds, with the standard deviation after ±.
-#
-# 1. **A different method leads on each dataset.**
-#    - **ex1** (nonlinear, d=5): CEDAR (nonlinear) leads at 0.756 ± 0.034, ahead of GES/LGES/TGES (0.636), CDNOTS+ with SplitKCI (0.630 ± 0.086) and CDNOTS with SplitKCI (0.537 ± 0.054).
+# 1. **CEDAR leads on ex1 (nonlinear) and ex3, GES/LGES/TGES lead on ex2, and CDNOTS (nonlinear) leads on Henon.**
+#    - **ex1** (nonlinear, d=5): CEDAR (nonlinear) has the highest F1 (0.778), ahead of GES/LGES/TGES (0.636) and CDNOTS/CDNOTS+ with SplitKCI (both 0.571).
 #    - **ex2** (linear VAR, d=6): GES, LGES and TGES tie for the lead at 0.917, ahead of CDNOTS+ and CEDAR (both 0.870) and CDNOTS (0.800).
 #    - **ex3** (cascade, d=11): CEDAR achieves F1=1.000 (CDNOTS+ 0.982, GES/LGES/TGES 0.949, CDNOTS 0.945). Every variable has a lag-1 self-loop in the ground truth, which matches CEDAR's default of adding exactly those.
-#    - **Henon** (nonlinear, d=5): CDNOTS with SplitKCI leads clearly at 0.733 ± 0.046, with precision 0.96. Every other method is at or below 0.57, CEDAR included: the lag-2 self-terms violate its AR(1) assumption (CEDAR linear 0.560, nonlinear 0.556 ± 0.048).
+#    - **Henon** (nonlinear, d=5): CDNOTS (nonlinear) leads at 0.828. The lag-2 self-terms violate CEDAR's AR(1) assumption (CEDAR 0.560 linear, 0.667 nonlinear). GES, LGES and TGES tie at 0.435, the lowest of any method here, since all three fit a linear-Gaussian score to the Hénon chain's nonlinear coupled dynamics.
 #
-# 2. **CDNOTS+ is ahead of CDNOTS with ParCorr, but not always with SplitKCI.**
-#    With ParCorr it is ahead on ex1 (+0.181), ex2 (+0.070) and ex3 (+0.037), and level on Henon (+0.002). With SplitKCI it is ahead on ex1 (0.630 vs 0.537, within about one standard deviation), and well behind on Henon (0.547 ± 0.097 vs 0.733 ± 0.046), where it finds fewer of the true edges (recall 0.40 vs 0.59).
+# 2. **CDNOTS+ advantage is dataset-dependent.**
+#    With ParCorr it is ahead of CDNOTS on ex1 (+0.181), ex2 (+0.070) and ex3 (+0.037), and level on Henon (+0.002). With SplitKCI it ties on ex1 and is clearly worse on Henon (0.571 vs 0.828), so the expectation that it helps on correlated features does not hold for this Hénon chain.
 #
-# 3. **The nonlinear CI test helps most when paired with CDNOTS.**
-#    Switching from ParCorr to SplitKCI, CDNOTS gains +0.162 on ex1 and +0.173 on Henon. CEDAR gains +0.168 on ex1 but nothing on Henon (-0.004), and CDNOTS+ gains +0.074 on ex1 and nothing on Henon (-0.015).
+# 3. **Nonlinear CI tests strongly help on coupled systems.**
+#    CDNOTS gains +0.196 on ex1 and +0.268 on Henon from switching to SplitKCI. CEDAR gains +0.190 on ex1 and +0.107 on Henon: the same pattern, though with only two CI tests per candidate edge the kernel test's benefit on Henon's dense coupling is smaller for CEDAR than for CDNOTS.
 #
 # 4. **CEDAR lag selection uses partial distance correlation.**
 #    `partial_dcor` residualises each target on its own lag-1 via OLS, then computes unbiased dcor against the residual. This removes the target's AR contribution before scoring cross-variable dependence. It assumes AR(1) for the target; results may degrade when the target has AR(p>1) dynamics.
 #
 # 5. **CEDAR self-loops are assumed, not discovered.** With `include_autoreg=True` and `assume_ar1=True` (the defaults) CEDAR adds a lag-1 self-loop for every variable. In ex3 every variable has one, so they are all true positives. In ex1 and ex2, X1 and X2 have no self-loop, so two of them are false positives. In the Hénon chain the lag-1 self-loops are correct but the lag-2 ones are missed. All methods here are evaluated on the full ground truth including self-loops.
 #
-# 6. **GES, LGES and TGES are identical on all four datasets here — but not in general.** All three run on the lag-embedded matrix under the same temporal background knowledge (a variable can only cause another at an equal or later time step). LGES adds SafeInsert and ConservativeInsert on top; TGES adds a tier-based orientation pass on top of LGES. On these four small, clean systems all three land on the same F1/Precision/TPR/SHD, because plain GES's own search already reaches the fixed point the extra machinery is there to reach for it. That is a property of these datasets, not of the methods: at `d=15`, `T=300`, with contemporaneous edges mixed into the lagged structure (see the demonstration above), GES adds 7 spurious edges LGES's ConservativeInsert withholds (F1 0.870 → 0.936, SHD 15 → 7).
+# 6. **GES, LGES and TGES are identical on all four datasets here — but not in general.** All three run on the lag-embedded matrix under the same temporal background knowledge (a variable can only cause another at an equal or later time step). LGES adds SafeInsert and ConservativeInsert on top; TGES adds a tier-based orientation pass on top of LGES. On these four small, clean systems all three land on the same F1/Precision/TPR/SHD, because plain GES's own search already reaches the fixed point the extra machinery is there to reach for it. That is a property of these datasets, not of the methods: at `d=15`, `T=300`, with contemporaneous edges mixed into the lagged structure (see the demonstration above), GES adds 7 spurious edges LGES's ConservativeInsert withholds (F1 0.870 → 0.936, SHD 15 → 7). TGES adds nothing over LGES in that example either: none of the examples in this notebook leaves an undirected edge for its tier pass to resolve.
 #
-# 7. **VARLiNGAM, LASSO-VAR and Granger trail on ex1, ex2 and ex3.** All three reach high recall but poor precision; the noise here is Gaussian, so VARLiNGAM's non-Gaussian identifiability does not hold. LASSO-VAR and Granger return identical graphs because both are `LassoCV` fits of the same VAR. The Hénon chain is the exception: LASSO-VAR (0.566) is level with every ParCorr-based method (CDNOTS 0.560, CDNOTS+ 0.562, CEDAR 0.560) and with CDNOTS+ and CEDAR on SplitKCI (0.547 and 0.556), and only CDNOTS with SplitKCI (0.733) is clearly ahead of it.
+# 7. **VARLiNGAM, LASSO-VAR and Granger trail on ex1, ex2 and ex3.** All three reach high recall but poor precision; the noise here is Gaussian, so VARLiNGAM's non-Gaussian identifiability does not hold. LASSO-VAR and Granger return identical graphs because both are `LassoCV` fits of the same VAR. The Hénon chain is the exception: LASSO-VAR (0.566) edges out every ParCorr-based method (CDNOTS 0.560, CDNOTS+ 0.562, CEDAR 0.560), though it stays well below CDNOTS (0.828) and CEDAR (0.667) with SplitKCI.
 #
-# > **Note on reproducibility:** Reruns of this notebook give the same numbers: SplitKCI uses fixed split seeds and the analytic gamma null, and CEDAR's lag selection uses the analytic t-test. The NumPy and torch backends draw different splits from the same seed, so on a GPU (torch) the individual SplitKCI runs differ; the means over the 10 seeds are what to compare (CDNOTS with SplitKCI on Henon averages 0.73 on both backends).
+# > **Note on reproducibility:** Some numbers can shift slightly between runs of this notebook. SplitKCI and CEDAR's permutation-based lag selection draw from PyTorch's global RNG, so anything that runs earlier in the same kernel and consumes random draws can leave that RNG in a different state.
 #
 # ---
 #

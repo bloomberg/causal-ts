@@ -1,8 +1,10 @@
 # Algorithms
 
-Causal-TS covers the main families of time-series causal discovery: the constraint-based **CDNOTS** and **CDNOTS+**, the pairwise **CEDAR** for autoregressive processes, the hybrid grow-shrink refinements **GRACE** and **REAP**, which refine a candidate graph from any method (CDNOTS by default), and the score-based **LGES**, **TGES**, **GES**, **Lasso-VAR**, **VARLiNGAM** and **Granger causality**. Latent-confounder correction ([LUCID](api/confounders.md)) and [regime discovery](examples/regime_discovery.ipynb) work on top of any of them, and [lead-lag profiles](api/leadlag.md) describe the edges of any discovery result object (for a bare graph array, for example from `lges_discovery`, call `causalts.experimental.leadlag.lead_lag_profile(obj, df)` with an object that has `cg_tig` and `var_names`).
+Causal-TS covers the main families of time-series causal discovery: the constraint-based **CDNOTS** and **CDNOTS+**, the pairwise **CEDAR** for autoregressive processes, the hybrid grow-shrink refinements **GRACE** and **REAP**, which refine a candidate graph from any method (CDNOTS by default), the score-based **LGES**, **TGES** and **GES**, and the VAR-based **Lasso-VAR**, **VARLiNGAM** and **Granger causality**. Latent-confounder correction ([LUCID](api/confounders.md)) and {doc}`regime discovery <examples/regime_discovery>` work on top of any of them, and [lead-lag profiles](api/leadlag.md) describe the edges of any discovery result object (for a bare graph array, for example from `lges_discovery`, call `causalts.experimental.leadlag.lead_lag_profile(obj, df)` with an object that has `cg_tig` and `var_names`).
 
 For a recommended configuration for your data, run `inspect_df(df)` or `causal-ts inspect data.csv` (see [Choosing a configuration](getting_started/index.md#choosing-a-configuration)).
+
+To run your own algorithm next to these (by name in Python and in `causal-ts discover`) and benchmark it against them, see [Add your own CI test or algorithm](extending.md).
 
 ::::{grid} 1 2 3 3
 :gutter: 3
@@ -43,7 +45,7 @@ Constraint-based · PCMCI+ skeleton
 
 Pairwise · Autoregressive
 
-{bdg-primary-line}`pair-wise`
+{bdg-primary-line}`O(d²)`
 :::
 
 :::{grid-item-card}
@@ -155,9 +157,9 @@ res = run_cdnots(df=df, indep_test=ci_test, num_lags=3,
 ::::
 
 :::{tip}
-**CDNOTS vs CDNOTS+:** Use `run_cdnots` by default. Switch to `run_cdnots_plus` when the graph is likely dense (hub-structured or highly coupled) — it avoids the over-conditioning problem in standard PC by restricting conditioning sets to discovered parents, and `alpha_mci` sets its MCI level apart from `alpha`. See [CDNOTS or CDNOTS+?](examples/cdnots_or_cdnots_plus.ipynb) for a systematic comparison.
+**CDNOTS vs CDNOTS+:** Use `run_cdnots` by default. Switch to `run_cdnots_plus` when the graph is likely dense (hub-structured or highly coupled) — it avoids the over-conditioning problem in standard PC by restricting conditioning sets to discovered parents, and `alpha_mci` sets its MCI level apart from `alpha`. See [CDNOTS or CDNOTS+?](examples/cdnots_or_cdnots_plus) for a systematic comparison.
 
-**C node basis:** The default `c_preset='linear'` (scalar time index) handles smooth monotone drift. For quadratic trends use `'linear+quad'`. `'linear+sin'` adds a single slow oscillation over the whole sample (`sin(2πt/T)`), not a seasonal cycle; for seasonality at a known period, supply `c_array` with the matching sine/cosine columns. See [Multi-C nonstationarity](examples/multi_c_nonstationarity.ipynb).
+**C node basis:** The default `c_preset='linear'` (scalar time index) handles smooth monotone drift. For quadratic trends use `'linear+quad'`. `'linear+sin'` adds a single slow oscillation over the whole sample (`sin(2πt/T)`), not a seasonal cycle; for seasonality at a known period, supply `c_array` with the matching sine/cosine columns. See [Multi-C nonstationarity](examples/multi_c_nonstationarity).
 :::
 
 ### Optional CDNOTS+ steps
@@ -170,7 +172,7 @@ res = run_cdnots_plus(
     lag0_orient="lingam",                     # orient undirected lag-0 edges
     addback_alpha=1e-4, veto_alpha=0.001,     # re-test lagged links
 )
-res.lag0_orientations   # one record per o-o / x-x lag-0 pair it considered
+res.lag0_orientations   # one record per undirected lag-0 pair
 res.lag_refinements     # links added or removed, with p-values
 ```
 
@@ -185,7 +187,7 @@ res.lag_refinements     # links added or removed, with p-values
 | | `lag0_orient="lingam"` | `addback_alpha` / `veto_alpha` |
 |---|---|---|
 | Helps | Linear mechanisms with non-Gaussian noise: F1 +0.02 to +0.04 when most edges are contemporaneous. | Linear simulations at `alpha=0.01`: SHD lower in every setting tried, F1 up to +0.05 (but -0.03 at T=100 with d=50). |
-| Neutral | Linear mechanisms with Gaussian noise: the normality gate usually keeps it from acting (the test rejects about 1% of Gaussian samples). | Nonlinear data with the `raft` CI test. |
+| Neutral | Linear mechanisms with Gaussian noise: the normality gate keeps it from acting. | Nonlinear data with the `raft` CI test. |
 | Hurts | Spline mechanisms with Laplace or Gaussian noise: most of its orientations are wrong. | A CI test without power at the sample size (e.g. `splitkci` at T=300): the veto removes true links it cannot detect. |
 | Real data (CausalRivers) | F1 unchanged, SHD +0.5. | F1 unchanged, SHD +2: on long series it adds about four false links per true one. |
 | Cost | 101 DirectLiNGAM orderings per undirected component. | About 1.5–2.7× a plain run. |
@@ -196,7 +198,7 @@ Neither has improved results on the real data tested so far. Use `lag0_orient` w
 
 **Causal Edge Discovery for Autoregressive processes** {bdg-primary}`pairwise` {bdg-secondary}`autoregressive`
 
-Pairwise algorithm over the O(d²) ordered pairs, designed for autoregressive processes (each variable driven by its own past plus lagged parents). For each pair it selects the minimum lag (by default `partial_dcor`: unbiased distance correlation on Y(t) residualised on Y(t-1), suppressing AR-mediated lag inflation), runs two CI tests for that candidate edge, and then prunes the retained edges with an MCI test (`prune=True`). Self-loops come from the estimated or assumed AR order (`include_autoreg`, `assume_ar1`). The C node is supported (`include_C`, `c_preset`).
+Pairwise algorithm over the O(d²) ordered pairs, designed for autoregressive processes (each variable driven by its own past plus lagged parents). For each pair it scores every lag (by default `partial_dcor`: unbiased distance correlation on Y(t) residualised on Y(t-1), suppressing AR-mediated lag inflation), keeps the lags significant after BH-FDR correction and selects the most important of them, runs two CI tests per candidate lag (with `multi_lag=True`, the default, each significant lag in order of importance until one is accepted), and then prunes the retained edges with an MCI test (`prune=True`). Self-loops come from the estimated or assumed AR order (`include_autoreg`, `assume_ar1`). The C node is supported (`include_C`, `c_preset`).
 
 ```python
 from causalts.cedar import run_cedar
@@ -243,7 +245,7 @@ result.plot()
 - **LGES**, **TGES** and **GES** embed the series with its lagged copies and search Markov equivalence classes for the graph with the best BIC score, forbidding every edge from the present into the past. LGES (Less Greedy Equivalence Search) inserts edges more conservatively than GES; TGES adds time tiers to the score and orients the remaining undirected edges by them.
 - **Lasso-VAR**, **Granger causality** and **VARLiNGAM** fit a vector autoregression: a lagged parent is a non-zero coefficient in a fitted vector autoregression (L1-penalised for Lasso-VAR, with a cross-validated penalty, and for Granger). VARLiNGAM also orients contemporaneous edges from non-Gaussian residuals.
 
-All assume linear relations (scored with a Gaussian BIC for the GES family) and have no nonstationarity node. Each returns the graph as a `(d, d, max_lag+1)` array plus a dict (the VAR-based three also return their coefficients), not a result object. The [score-based step-by-step](examples/score_based_step_by_step.ipynb) notebook walks through a GES search by hand, and the [baseline comparison](examples/baseline_comparison.ipynb) runs them next to CDNOTS, CDNOTS+ and CEDAR.
+All assume linear relations (scored with a Gaussian BIC for the GES family) and have no nonstationarity node. Each returns the graph as a `(d, d, max_lag+1)` array plus a dict (the VAR-based three also return their coefficients), not a result object. The {doc}`baseline comparison <examples/baseline_comparison>` notebook runs them next to CDNOTS, CDNOTS+ and CEDAR.
 
 ```python
 from causalts.lges import lges_discovery, tges_discovery
@@ -329,17 +331,17 @@ Stability selection runs GRACE on random subsamples without a pre-filtered skele
 | Parameter | Default | Effect |
 |-----------|---------|--------|
 | `gate_threshold` | `'auto'` | Cutoff on gate values. `'li'` picks it per run from the candidate gates (Li minimum cross-entropy). `'auto'` uses Li on GRACE's own skeleton, and on a supplied `skeleton` only when the gates form two clusters (else 0.5, so a precise skeleton is not split). A number fixes it (`0.5` was the old default); lower → denser graph. The applied value is in `res.gate_threshold`. |
-| `data_transform` | `'rank'` | Rank-Gaussianize every continuous column before skeleton, training and grow (missing values stay missing). Discrete columns keep their codes, except that REAP's shrink and grow (spline basis) see them rank-transformed too. `None` uses raw data. |
+| `data_transform` | `'rank'` | Rank-Gaussianize every continuous column before skeleton, training and grow (missing values stay missing). Discrete columns keep their codes, except that REAP's shrink and grow (spline or linear basis) see them rank-transformed too. `None` uses raw data. |
 | `noise_model` | `'student_t'` | Likelihood of the gated model's errors; Student-t keeps heavy-tailed noise from dominating the fit. `'gaussian'` was the previous default. |
 | `grow_rounds` | `1` (`'gates'`), `3` (`'shrink'`) | Grow-shrink rounds. Each one tests the lagged pairs outside the skeleton (additive F-test, BH at `grow_q=0.1`; random-Fourier features under `'gates'`, `shrink_basis` features plus optional interaction nuisance under `'shrink'`), adds the hits and refines again (retrains the gates, or re-runs the shrink). Recovers edges the skeleton missed (not reliably a parent that acts only through an interaction); under `refine='gates'` costs one extra training per round, under `'shrink'` one more shrink with the `shrink_basis` features. |
 | `grow_transform` | `'auto'` | Run the grow tests on rank-Gaussianized data (`'rank'`) or as given (`None`); `'auto'` is `None` under `'gates'` and `'rank'` under `'shrink'` (REAP). |
-| `grow_nuisance_basis` | `'spline'` | Basis of the current parents in the grow tests (and the AR path's self-loop test): a full-range natural spline, which keeps those tests near their level at large T when parents are persistent. `'rff'` uses the RFF block; `None` uses the tested block's basis (RFF under `'gates'`). |
+| `grow_nuisance_basis` | `'spline'` | Basis of the current parents in the grow tests (and the AR path's self-loop test): a full-range natural spline, which keeps those tests near their level at large T when parents are persistent. `'rff'` uses the RFF block, `'linear'` each parent itself (misspecified for curved effects, so the grow tests can over-reject); `None` uses the tested block's basis (RFF under `'gates'`). |
 | `grow_variance` | `True` with `'gates'` and `grow_rounds >= 1`, else `False` | *(`'gates'`, needs `grow_rounds`)* Each grow round also proposes parents that change only a target's noise scale (test on the size of the residual); the gated model's likelihood can keep them. |
 | `ar_path` | `True` with `'gates'` and `max_lag >= 1`, else `False` | *(`'gates'`)* Own lags get an ungated autoregressive head and self-loops leave the gates; cross edges are cut at max(Li, 0.5), and self-loops are kept by a partial F-test given the kept cross parents and the other own lags (the own lag alone and a 4-knot spline of it, Bonferroni over the tests run: each at p < 0.0005 when both run). Use it for strongly autoregressive systems, where gated self-loops absorb signal. |
 | `self_loop_basis` | `'union'` | (`ar_path=True`) Test for the AR path's self-loops: `'union'` is the linear-plus-spline test above; `'rff'` is the 9-column RFF block used before, which reproduces the earlier self-loops (fewer kept at small T). |
 | `refine` | `'gates'` | `'gates'`: neural gated refinement. `'shrink'`: regression-based backward elimination of each target's candidate parents (no training; gate, likelihood and training options do not apply; lagged edges unless `contemporaneous=True`). |
 | `shrink_alpha` | `0.001` | (`refine='shrink'`) Significance level for keeping a parent. |
-| `shrink_basis` | `'spline'` | (`refine='shrink'`) Feature block per lagged parent in the shrink and grow tests: natural cubic spline (for continuous rank-transformed inputs, much lower extreme-row leverage than RFF) or the grow step's original `'rff'`. |
+| `shrink_basis` | `'spline'` | (`refine='shrink'`) Feature block per lagged parent in the shrink and grow tests: natural cubic spline (for continuous rank-transformed inputs, much lower extreme-row leverage than RFF) or the grow step's original `'rff'`. `'linear'` uses one column per continuous parent (linear partial F-tests) for data with linear lagged effects; it misses effects with no linear partial signal. With `grow_nuisance_basis=None`, `robust=False`, `data_transform=None`, `grow_transform=None`, `interactions=False` and `effect_floor=None` REAP is fully linear: OLS backward elimination, then linear grow tests with BH at `grow_q`. |
 | `shrink_robust` | `True` | (`refine='shrink'`) Huber-clip residuals before each shrink test. |
 | `shrink_interactions` | `False` | (`refine='shrink'`) Add pairwise products of each target's parents to the shrink and grow regressions. Keeps precision on non-additive mechanisms (parents that interact), where an additive fit admits correlated non-parents as T grows; costs some power on dense graphs. |
 | `shrink_effect_floor` | `None` | (`refine='shrink'`) After the shrink and grow rounds, prune lagged cross edges with a small unique effect (adjusted partial R²): `'adaptive'` drops, per target, edges below `max(0.01, 0.2 × strongest)` (backward elimination; self-loops stay), so the threshold scales with each target's signal (real parents weaker than that are dropped too); a float is a fixed floor; not with `shrink_interactions=True`. For long series (T in the thousands), where significance tests keep real but negligible dependencies. |
@@ -348,6 +350,7 @@ Stability selection runs GRACE on random subsamples without a pre-filtered skele
 | `contemporaneous_alpha` | `0.001` | (`contemporaneous=True`) Significance level of the lag-0 step. |
 | `include_C_in_model` | `False` | Under `refine='shrink'`: condition every shrink and grow regression on the C basis also for a supplied `skeleton`, independently of `include_C` (GRACE's own skeleton is conditioned on C when `include_C=True`). Under `'gates'` it requires `include_C=True`. |
 | `stability_threshold` | `0.6` | (SS only) Minimum selection frequency across subsamples. |
+| `max_lags_per_pair` | `1` | (SS only, passed through `**model_kwargs`) Lags kept per (cause, effect) pair in the final graph: the one with the highest stability score, so a cause acting at several lags is reported at one of them. Pass a larger integer (`max_lag + 1` keeps every lag above `stability_threshold`); `None` is not supported. |
 | `max_epochs` | `150` | Training budget. Increase for complex data. |
 | `patience` | `20` | Early-stopping patience in epochs. |
 | `batch_size` | auto | Auto-set based on T. Set manually if OOM. |
@@ -367,6 +370,22 @@ Stability selection runs GRACE on random subsamples without a pre-filtered skele
 **DoWhy integration:** `run_grace` and `run_reap` return a `GraceResult`, so `res.estimate_effect(...)`, `res.fit_scm()` and `res.counterfactual(...)` are available directly.
 :::
 
+## {fas}`shield-halved;1em;sd-text-primary` Post-Discovery: Regime-Adaptive Deconfounding (LUCID)
+
+**Latent-confounder deconfounding** {bdg-secondary}`post-hoc` {bdg-secondary-line}`any base algorithm`
+
+Not a discovery algorithm itself — a post-hoc filter you run on top of any of the algorithms above. `routed_deconfound()` routes a dataset to a latent-confounding regime (sparse, scale-free, or pervasive-factor) via a data-only spectral router, then applies the matching edge filter (PDS-Granger, lead-lag asymmetry, volatility-invariance, or factor-augmented PDS).
+
+```python
+from causalts.confounders import routed_deconfound
+
+g_hat, info = routed_deconfound(df_obs, max_lag=3, return_info=True)
+```
+
+To apply a specific regime's filter to an already-discovered graph instead of the full routed pipeline, use `deconfound(graph, df_obs, max_lag, regime=...)`.
+
+See the [Confounders API](api/confounders) for the full filter list and the router diagnostics (`spectral_gap`, `mp_factor_count`).
+
 ## {fas}`stopwatch;1em;sd-text-primary` Post-Discovery: Lead-Lag Profiles
 
 **Timing of discovered edges** {bdg-secondary}`post-hoc` {bdg-secondary-line}`any result object` {bdg-warning-line}`experimental`
@@ -382,4 +401,5 @@ prof = res.lead_lag_profile()       # one row per discovered pair
 prof.plot_surface("A", "B")         # lag-score surface with the lag path
 ```
 
-The outputs are descriptive: a predictive lag is not a physical or causal delay. See the [Lead-Lag Profiles API](api/leadlag) for the options and how to read the results, and the [example notebook](examples/lead_lag_profile.ipynb) for a drifting lag, weak coupling and the El Niño case.
+The outputs are descriptive: a predictive lag is not a physical or causal delay. See the [Lead-Lag Profiles API](api/leadlag) for the options and how to read the results, and the [example notebook](examples/lead_lag_profile) for a drifting lag, weak coupling and the El Niño case.
+

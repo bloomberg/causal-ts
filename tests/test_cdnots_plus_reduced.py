@@ -661,8 +661,7 @@ def test_reduction_plan_handles_more_than_62_droppable_nodes_under_mi():
 
 
 def test_reducing_cit_tries_every_candidate_by_default():
-    # The first reduced-set rule dropped nodes until the test answered; the
-    # tiered plan does too.
+    # An earlier version dropped nodes until the test answered; the tiered plan does too.
     Z = list(range(10, 22))
     table = {(0, 1, tuple(Z[: k + 1])): U for k in range(1, 12)}
     test, inner = _wrapped(table)
@@ -836,3 +835,38 @@ def test_a_reduced_dependence_on_a_set_already_seen_is_not_a_new_unknown_vote():
     test, _ = _wrapped(table, {(0, 2, (1, 3)): [[1]]})
     out = _vote(_triple(extra=True), test)
     assert (0, 1, 2) in out.collider_triples
+
+
+def test_c_condition_sepsets_hold_the_explicit_set_records_the_tested_one():
+    # With c_condition="always" the proxy appends the lag-0 C column to every
+    # observed-observed query. A reduced independence keeps C (it is never
+    # dropped), so the set tested contains it. Convention: the sepset holds
+    # the explicit separating variables only (the tested set inside the
+    # engine's Z); the p-value record and ci_audit show the set as tested.
+    state = run_cdnots_plus(
+        _heavy(),
+        _parcorr(),
+        num_lags=2,
+        include_C=True,
+        c_condition="always",
+        show_progress=False,
+        return_pvals=True,
+        return_prefix=True,
+    )
+    n_inst = state.data.shape[1] // (state.num_lags + 1)
+    c0 = {c for c in range(n_inst - state.num_c_cols, n_inst)}
+    pv = {(r[0], r[1], frozenset(int(v) for v in r[2])) for r in state.pvals}
+    checked = 0
+    for e in state.ci_audit:
+        if e.kind != "reduced_indep" or e.phase not in ("phase1", "mci"):
+            continue
+        c = e.requested[-1]
+        if c not in c0 or c in e.requested[:-1]:
+            continue  # C not appended by the proxy
+        assert c in e.tested  # ci_audit: as tested, C included
+        explicit = tuple(v for v in e.requested[:-1] if v in e.tested)
+        assert explicit in state.cg_sepset.sepset[e.x, e.y]
+        assert explicit in state.cg_sepset.sepset[e.y, e.x]
+        assert (e.y, e.x, frozenset(e.tested)) in pv  # record: C included
+        checked += 1
+    assert checked > 0

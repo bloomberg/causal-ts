@@ -32,7 +32,13 @@ class GCMI(CIT_Base):
         Torch device ('cuda', 'mps', 'cpu' or 'auto'). None (default): CPU
         (see causalts.ci_tests._device).
     jitter : float, optional (default: 1e-10)
-        Tiny noise added to break rank ties in degenerate data.
+        Standard deviation of the noise added to break rank ties in degenerate
+        data. It is absolute, not relative to the data's scale: once the
+        values are large enough that ``value + jitter`` rounds back to
+        ``value`` (about 1e6 in float64), ties are no longer broken at random
+        but ranked in whatever order the sort leaves them, so tied columns can
+        test as dependent.
+        Rescale such data (or rank it) before testing.
     backend : str, optional
         ``"auto"`` (default: NumPy on the CPU, torch on other devices),
         ``"torch"`` or ``"numpy"``. Both draw the tie-breaking jitter from NumPy's generator,

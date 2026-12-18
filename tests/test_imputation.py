@@ -407,3 +407,64 @@ def test_cli_bad_impute_kwargs(tmp_path):
         ],
     )
     assert result.exit_code != 0
+
+
+def _nullable_frame():
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(rng.normal(size=(80, 3)), columns=["a", "b", "c"])
+    df.iloc[5, 0] = np.nan
+    return df
+
+
+@pytest.mark.parametrize("cols", [["a", "b", "c"], ["b"]])
+def test_var_em_impute_nullable_float_names_columns(cols):
+    """statsmodels' "cast to numpy dtype of object" became a named error."""
+    df = _nullable_frame()
+    df[cols] = df[cols].astype("Float64")
+    with pytest.raises(ValueError, match=r"extension dtypes.*astype\(\"float64\"\)"):
+        var_em_impute(df)
+    # The NumPy-float frame imputes.
+    assert not var_em_impute(df.astype("float64")).isna().any().any()
+
+
+def test_var_em_impute_nullable_int_mean_fill_names_column():
+    """pandas' "Invalid value ... for dtype 'Int64'" became a named error."""
+    df = pd.DataFrame(
+        {
+            "a": pd.array([1, 2, None, 4] * 20, dtype="Int64"),
+            "b": np.random.default_rng(1).normal(size=80),
+        }
+    )
+    with pytest.raises(TypeError, match="column 'a' of dtype Int64"):
+        var_em_impute(df)
+
+
+def test_var_em_impute_single_nullable_column_still_fills():
+    """The column-mean fallback already worked for one Float64 column; unchanged."""
+    df = _nullable_frame()[["a"]].astype("Float64")
+    with pytest.warns(UserWarning, match="at least two non-constant columns"):
+        out = var_em_impute(df)
+    assert not out.isna().any().any()
+
+
+@pytest.mark.parametrize("bad_test", ["parcorr", object()])
+def test_iterative_causal_impute_rejects_a_non_causalts_test_clearly(bad_test):
+    # A tigramite test (or a name) failed with an AttributeError on the first
+    # cache clear; now a TypeError says what to pass.
+    df = pd.DataFrame({"X": [0.0, 1.0, np.nan, 3.0] * 10, "Y": np.arange(40.0)})
+    with pytest.raises(TypeError, match="needs a causal-ts CI test instance"):
+        iterative_causal_impute(df, bad_test, n_iter=1)
+
+
+def test_iterative_causal_impute_rejects_a_tigramite_test_clearly():
+    tig = pytest.importorskip("tigramite.independence_tests.parcorr")
+    df = pd.DataFrame({"X": [0.0, 1.0, np.nan, 3.0] * 10, "Y": np.arange(40.0)})
+    with pytest.raises(TypeError, match="ParCorr, which has no pvalue_cache"):
+        iterative_causal_impute(df, tig.ParCorr(), n_iter=1)
+
+
+def test_iterative_causal_impute_without_missing_values_accepts_any_test():
+    # Unchanged: with nothing to impute the test is never used.
+    df = pd.DataFrame({"X": np.arange(10.0), "Y": np.arange(10.0) ** 2})
+    out = iterative_causal_impute(df, "parcorr")
+    pd.testing.assert_frame_equal(out, df)

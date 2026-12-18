@@ -168,7 +168,7 @@ extras a notebook names) and open them in Jupyter.
 
 <div class="ct-gallery">
 
-<a href="missing_values.html" class="ct-gallery-item" data-tooltip="Handling incomplete data: pairwise-complete masking, multiple imputation (Rubin pooling, D2-pooled nonlinear tests) and single-fill imputers across CDNOTS, Cedar and PCMCI, plus imputation bands (mi_bands, plot_imputation) checked for coverage.">
+<a href="missing_values.html" class="ct-gallery-item" data-tooltip="Handling incomplete data: pairwise-complete masking, multiple imputation (Rubin pooling, D2-pooled nonlinear tests) and single-fill imputers run with CDNOTS and CDNOTS+, a release benchmark against PCMCI+, notes on CEDAR and the PCMCI wrappers, plus imputation bands (mi_bands, plot_imputation) checked for coverage.">
   <img src="../_static/img/thumbnails/missing_values_thumb.png" alt="Missing Values" />
   <span class="ct-gallery-title">Missing Values</span>
 </a>
@@ -231,7 +231,7 @@ extras a notebook names) and open them in Jupyter.
 
 ### CEDAR
 
-CEDAR (Causal Edge Discovery for Autoregressive processes) is a pairwise causal discovery algorithm for autoregressive time series. It selects a minimum lag per pair, runs two CI tests per candidate edge (O(d²) pairs overall) and prunes with MCI tests, and supports single-target discovery at O(d). See [arXiv:2607.20696](https://arxiv.org/abs/2607.20696).
+CEDAR (Causal Edge Discovery for Autoregressive processes) is a pairwise causal discovery algorithm for autoregressive time series. It selects the most important significant lag per pair, runs two CI tests per candidate edge (O(d²) pairs overall) and prunes with MCI tests, and supports single-target discovery at O(d). See [arXiv:2607.20696](https://arxiv.org/abs/2607.20696).
 
 <div class="ct-gallery">
 
@@ -245,7 +245,7 @@ CEDAR (Causal Edge Discovery for Autoregressive processes) is a pairwise causal 
   <span class="ct-gallery-title">CEDAR Deep Dive</span>
 </a>
 
-<a href="cedar_lag_selection.html" class="ct-gallery-item" data-tooltip="Compare lag selection methods (partial_dcor, the default; dcor, dcor_biased, pearson) and p-value methods (t_test, circular_shift) — F1, precision, runtime, and the Ramsey RESET linearity guide.">
+<a href="cedar_lag_selection.html" class="ct-gallery-item" data-tooltip="Compare lag selection methods (partial_dcor, the default; dcor, pearson) and p-value methods (t_test, circular_shift) — F1, precision, runtime, and the Ramsey RESET linearity guide.">
   <img src="../_static/img/thumbnails/cedar_lag_selection_thumb.png" alt="CEDAR Lag Selection Guide" />
   <span class="ct-gallery-title">Lag Selection Guide</span>
 </a>

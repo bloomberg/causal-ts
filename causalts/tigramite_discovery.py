@@ -164,7 +164,14 @@ class CITestAdapter:
         """Extract numpy array from tigramite DataFrame."""
         values = dataframe.values
         if isinstance(values, dict):
-            return values[0]
+            if len(values) > 1:
+                # Reading only the first dataset would silently drop the rest.
+                raise ValueError(
+                    "a causal-ts CI test cannot run on tigramite's multiple-"
+                    "dataset input; pass a tigramite test name (e.g. "
+                    "ci_test='tigramite:parcorr') instead"
+                )
+            return next(iter(values.values()))
         if hasattr(values, "shape"):
             return values
         return None
@@ -547,6 +554,26 @@ def _check_mi_pc_alpha(pc_alpha, method):
         )
 
 
+def _warn_inf_with_tigramite_test(df, method):
+    """Warn that a tigramite-native test turns infinite values into lost links.
+
+    The causal-ts tests raise on an infinite tested value; tigramite's give
+    NaN statistics there, and those links are silently left out.
+    """
+    num = df.select_dtypes(include=[np.number])
+    with np.errstate(invalid="ignore"):
+        inf_cols = [str(c) for c in num.columns if np.isinf(num[c].to_numpy()).any()]
+    if inf_cols:
+        warnings.warn(
+            f"{method}: column(s) {inf_cols} contain infinite values; a tigramite "
+            "CI test gives NaN statistics for tests that read them, so their "
+            "links can be missing from the result. Replace the infinite values "
+            "(e.g. with NaN and impute=...) first.",
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
+
+
 def _impute_setup(
     df,
     ci_test,
@@ -614,6 +641,8 @@ def _impute_setup(
 
             df = var_em_impute(df, **impute_kwargs)
         cit = _make_tigramite_ci_test(ci_test, df, level, **(ci_kwargs or {}))
+        if not isinstance(cit, CITestAdapter):
+            _warn_inf_with_tigramite_test(df, method)
         return _to_tigramite_df_missing(df, impute, method), cit
 
     from .imputation import mi_impute
@@ -863,7 +892,8 @@ def _make_tigramite_ci_test(ci_test, data=None, level=None, /, **ci_kwargs):
         :func:`~causalts.tigramite_result.ci_kwargs_for_level`).
     **ci_kwargs : dict
         Keyword arguments passed to the CI test constructor (only used
-        if ci_test is a string).
+        if ci_test is a string; with an object they are ignored, with a
+        ``UserWarning``).
 
     Returns
     -------
@@ -877,6 +907,15 @@ def _make_tigramite_ci_test(ci_test, data=None, level=None, /, **ci_kwargs):
         ci_test = "parcorr"
 
     if not isinstance(ci_test, str):
+        if ci_kwargs:
+            # Unchanged behaviour (the object is used as built), but say so.
+            warnings.warn(
+                f"ci_kwargs {sorted(ci_kwargs)} are ignored: ci_test is an "
+                f"already-built {type(ci_test).__name__}. Pass the options to "
+                "its constructor, or pass ci_test by name.",
+                UserWarning,
+                stacklevel=external_stacklevel(),
+            )
         if isinstance(ci_test, CIT_Base):
             return CITestAdapter(ci_test)
         return ci_test
@@ -946,6 +985,51 @@ def _make_tigramite_ci_test(ci_test, data=None, level=None, /, **ci_kwargs):
         raise ValueError(
             f"Unknown CI test: {ci_test!r}. Available: parcorr, cmiknn, gpdc, "
             f"gpdc_torch, robust_parcorr, parcorr_mult, cmiknn_mixed, gsquared"
+        )
+
+
+def _check_wrapper_input(df, tau_max, method):
+    """Reject NumPy input clearly and warn when the series is too short.
+
+    A NumPy array failed later with an ``AttributeError`` (``isna`` or
+    ``to_numpy``), so it raises a ``TypeError`` that says what to pass. A
+    series whose usable samples (``T - 2 * tau_max``, the rows left by the
+    ``cut_off="2xtau_max"`` default of tigramite's tests and of
+    :class:`CITestAdapter`) are too few even for a small conditioning set
+    still runs, as before, but warns. The bar is a test conditioning on the
+    ``tau_max`` own lags of both variables (``|Z| = 2 * tau_max``) keeping at
+    least 10 partial-correlation degrees of freedom (``n - 2 - |Z|``), i.e.
+    ``T - 2 * tau_max >= 2 * (tau_max + 1) + 10``. It is deliberately not the
+    number of lagged variables: PC1 and MCI condition on selected parents
+    only, usually a handful.
+    """
+    if isinstance(df, np.ndarray):
+        raise TypeError(
+            f"{method} needs a pandas DataFrame, got a NumPy array of shape "
+            f"{df.shape}; wrap it first, e.g. pd.DataFrame(X), or call "
+            "causalts.tigramite_result.run_tigramite_algorithm, which does."
+        )
+    if not isinstance(df, pd.DataFrame) or isinstance(tau_max, bool):
+        return
+    try:
+        tau_max = int(tau_max)
+    except (TypeError, ValueError):
+        return
+    T, d = df.shape
+    # tigramite's tests (and CITestAdapter) build their arrays with
+    # cut_off="2xtau_max", dropping the first 2 * tau_max rows.
+    n_eff = T - 2 * tau_max
+    min_samples = 2 * (tau_max + 1) + 10
+    if d and n_eff < min_samples:
+        warnings.warn(
+            f"{method}: the series has {T} rows, so tau_max={tau_max} leaves "
+            f"{max(n_eff, 0)} usable samples (T - 2 * tau_max), fewer than "
+            f"{min_samples}: a CI test conditioning on just the {tau_max} own "
+            "lags of both variables has under 10 degrees of freedom. Tests may "
+            "lack the samples to detect links, so a sparse or empty graph says "
+            "little; use a longer series or a smaller tau_max.",
+            UserWarning,
+            stacklevel=external_stacklevel(),
         )
 
 
@@ -1102,7 +1186,7 @@ def tigramite_graph_to_binary(
     return G
 
 
-#: Private alias kept so the five in-module call sites stay untouched.
+#: Private alias kept so the five internal call sites stay untouched.
 _tigramite_graph_to_binary = tigramite_graph_to_binary
 
 
@@ -1322,8 +1406,11 @@ def run_pcmciplus(
 ) -> tuple[np.ndarray, dict] | TigramiteResult:
     """Run PCMCI+ and return a binary causal graph.
 
-    PCMCI+ (Runge 2020) discovers contemporaneous and lagged causal links
-    with FDR control. Handles cyclic contemporaneous structures.
+    PCMCI+ (Runge 2020) discovers lagged and contemporaneous causal links.
+    It assumes causal sufficiency and an acyclic contemporaneous graph; lagged
+    links are oriented by time, while a lag-0 link it cannot orient comes back
+    unoriented (``o-o``) or conflicting (``x-x``) in ``info["graph_raw"]``.
+    There is no FDR control unless ``fdr_method`` is set (default ``"none"``).
 
     Parameters
     ----------
@@ -1365,9 +1452,6 @@ def run_pcmciplus(
     ci_kwargs : dict or None
         Extra kwargs for the CI test constructor (only if ci_test is a
         string).
-    return_result : bool
-        Return a :class:`~causalts.tigramite_result.TigramiteResult` instead
-        of the ``(G_hat, info)`` tuple (default False).
     impute : {None, "pairwise_complete", "mi", "var_em"}
         How NaN in ``df`` is handled. ``None`` (default): NaN raises
         ``ValueError`` (complete data is passed through unchanged).
@@ -1416,6 +1500,9 @@ def run_pcmciplus(
         ``info["knowledge_unsupported"]`` (and warned). The re-run uses the
         given ``fdr_method``. Ancestor constraints raise. The compiled
         constraints are ``info["knowledge_plan"]``.
+    return_result : bool
+        Return a :class:`~causalts.tigramite_result.TigramiteResult` instead
+        of the ``(G_hat, info)`` tuple (default False).
     **kwargs : dict
         Extra kwargs passed to pcmci.run_pcmciplus().
 
@@ -1426,10 +1513,20 @@ def run_pcmciplus(
 
         - G_hat: Binary graph (d, d, tau_max+1), convention
           [cause, effect, lag].
-        - info: Dict with keys: method, p_matrix, val_matrix,
-          graph_raw, conf_matrix, ambiguous_triples.
+        - info: Dict with keys: method, ci_test (provider and name of the test run), tau_min,
+          search_link_assumptions (the search domain before knowledge),
+          p_matrix, val_matrix, graph_raw (tigramite's string graph),
+          conf_matrix, ambiguous_triples,
+          impute_info, untested_queries and untested_links; with
+          ``knowledge``, also link_assumptions, knowledge_unsupported and
+          knowledge_plan. PCMCI+ selects links at ``pc_alpha``, so there is no
+          alpha_level key.
+
+        With ``return_result=True``, a
+        :class:`~causalts.tigramite_result.TigramiteResult` instead.
     """
     _require_tigramite("PCMCI+")
+    _check_wrapper_input(df, tau_max, "PCMCI+")
     from tigramite.pcmci import PCMCI
 
     if selected_links is not None:
@@ -1537,6 +1634,9 @@ def run_pcmciplus(
 
     info = {
         "method": "pcmciplus",
+        # The run's level (result.report reads it): with pc_alpha=None or a
+        # list, tigramite picks one and returns it as optimal_alpha.
+        "pc_alpha": result.get("optimal_alpha", pc_alpha),
         "ci_test": _ci_provenance(pcmci.cond_ind_test),
         "tau_min": tau_min,
         "search_link_assumptions": search_la,
@@ -1546,6 +1646,8 @@ def run_pcmciplus(
         "conf_matrix": result.get("conf_matrix"),
         "ambiguous_triples": result.get("ambiguous_triples", []),
     }
+    if "optimal_alpha" in result:
+        info["pc_alpha_candidates"] = pc_alpha
     if knowledge is not None:
         _check_fixed_lag0_acyclic(la, list(tig_df.var_names), info["method"])
         _check_pcmci_output(G_hat, plan, info["method"])
@@ -1629,9 +1731,6 @@ def run_pcmci(
         0=silent, 1=summary, 2=detailed.
     ci_kwargs : dict or None
         Extra kwargs for CI test constructor.
-    return_result : bool
-        Return a :class:`~causalts.tigramite_result.TigramiteResult` instead
-        of the ``(G_hat, info)`` tuple (default False).
     impute : {None, "pairwise_complete", "mi", "var_em"}
         How NaN in ``df`` is handled. ``None`` (default): NaN raises
         ``ValueError`` (complete data is passed through unchanged).
@@ -1686,15 +1785,29 @@ def run_pcmci(
         ``lags=range(1, tau_max + 1)`` or use :func:`run_pcmciplus`), cannot be
         required, and is left out of ``"any"`` ranges with ``lags=None`` (an
         explicit lag 0 in a range raises). Ancestor constraints raise.
+    return_result : bool
+        Return a :class:`~causalts.tigramite_result.TigramiteResult` instead
+        of the ``(G_hat, info)`` tuple (default False).
     **kwargs : dict
         Extra kwargs passed to pcmci.run_pcmci().
 
     Returns
     -------
     tuple
-        Tuple (G_hat, info): Same format as run_pcmciplus.
+        Tuple (G_hat, info), as for run_pcmciplus, except that ``info`` has
+        ``alpha_level`` (the MCI threshold the links were selected at) and no
+        ``ambiguous_triples``. Its keys: method, ci_test (provider and name of
+        the test run), tau_min, search_link_assumptions (the search domain
+        before knowledge), p_matrix, val_matrix, graph_raw (tigramite's string
+        graph), conf_matrix, alpha_level, impute_info, untested_queries and
+        untested_links; with ``knowledge``, also link_assumptions,
+        knowledge_unsupported and knowledge_plan.
+
+        With ``return_result=True``, a
+        :class:`~causalts.tigramite_result.TigramiteResult` instead.
     """
     _require_tigramite("PCMCI")
+    _check_wrapper_input(df, tau_max, "PCMCI")
     from tigramite.pcmci import PCMCI
 
     if selected_links is not None:
@@ -1847,6 +1960,72 @@ def run_pcmci(
     return G_hat, info
 
 
+class _CountingCap(int):
+    """An ``int`` that records how often it was exceeded.
+
+    ``max_pds_set`` is consulted exactly once in LPCMCI, at
+
+    .. code-block:: python
+
+        if len(S_search_YX) > self.max_pds_set or (...):
+            continue        # <- the link is NOT TESTED
+
+    so the cap does not shrink a conditioning set, it **skips the link
+    entirely** -- and a link that is never tested is never removed. Capping
+    therefore risks *retaining* false edges, concentrated on exactly the links
+    with the largest possible-D-SEP sets (the most confounded ones).
+
+    That is worth knowing per run rather than accepting as a blanket caveat.
+    Python gives a subclass the reflected comparison first, so ``len(S) > cap``
+    dispatches to :meth:`__lt__` here and every skip decision is counted --
+    without patching or vendoring any upstream code.
+
+    A count of **0 means the cap never bound**, so the result is identical to
+    the same run without ``max_pds_set`` (other caps, such as
+    ``max_p_global``, still apply). Not "probably": the only branch the
+    parameter controls was never taken.
+    """
+
+    def __new__(cls, value):
+        obj = super().__new__(cls, value)
+        obj.n_binding = 0
+        return obj
+
+    def __lt__(self, other):
+        exceeded = int.__lt__(self, other)
+        if exceeded:
+            object.__setattr__(self, "n_binding", self.n_binding + 1)
+        return exceeded
+
+
+def _check_lpcmci_cap(name, value):
+    """Validate one LPCMCI cost cap: None, a non-negative integer or ``inf``.
+
+    Integral floats and NumPy integers are returned as a Python ``int``.
+    """
+    if value is None:
+        return None
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{name} must be a non-negative integer, got a bool")
+    if isinstance(value, (int, np.integer)):
+        value = int(value)
+        if value < 0:
+            raise ValueError(f"{name} must be a non-negative integer, got {value}")
+        return value
+    if isinstance(value, (float, np.floating)):
+        value = float(value)
+        if value == float("inf"):
+            return value
+        if not np.isfinite(value) or value < 0 or not value.is_integer():
+            raise ValueError(
+                f"{name} must be a non-negative integer or inf, got {value}"
+            )
+        return int(value)
+    raise ValueError(
+        f"{name} must be a non-negative integer or inf, got " f"{type(value).__name__}"
+    )
+
+
 def run_lpcmci(
     df: pd.DataFrame,
     tau_max: int,
@@ -1857,6 +2036,11 @@ def run_lpcmci(
     verbosity: int = 0,
     ci_kwargs: dict | None = None,
     return_result: bool = False,
+    max_pds_set: int | float | None = None,
+    max_p_non_ancestral: int | float | None = None,
+    max_p_global: int | float | None = None,
+    max_q_global: int | float | None = None,
+    no_non_ancestral_phase: bool | None = None,
     **kwargs,
 ) -> tuple[np.ndarray, dict] | TigramiteResult:
     """Run LPCMCI and return a binary causal graph.
@@ -1868,6 +2052,24 @@ def run_lpcmci(
     The binary output includes ``"o->"`` edges as directed (conservative
     estimate of possible causes). The raw PAG is preserved in
     ``info["graph_raw"]`` for inspecting edge types.
+
+    .. warning::
+
+       **Runtime is a cliff in** ``tau_max``, not a slope, and not in ``T``.
+       Measured on d=12, T=600 with ``parcorr``::
+
+           tau_max = 4     0.80 s
+           tau_max = 5     1.08 s
+           tau_max = 6     2.09 s
+           tau_max = 7   114.68 s      <- 55x for one extra lag
+           tau_max = 8   462.98 s
+
+       Profiling the ``tau_max=7`` run: 285,128 CI tests, 152 of 154 s spent
+       inside them, essentially all in the non-ancestral (possible-D-SEP)
+       removal phase, whose conditioning sets grow combinatorially with the
+       lag window. The per-test cost is already small (~0.5 ms); it is the
+       *number* of tests that explodes, so a faster CI test does not help
+       here -- ``max_pds_set`` does. See its entry below.
 
     Parameters
     ----------
@@ -1894,6 +2096,61 @@ def run_lpcmci(
         0=silent, 1=summary, 2=detailed.
     ci_kwargs : dict or None
         Extra kwargs for CI test constructor.
+    max_pds_set : int or None
+        Cap on the size of the possible-D-SEP set considered in the
+        non-ancestral removal phase. ``None`` (default) leaves tigramite's
+        own default of ``np.inf`` -- uncapped, and the direct cause of the
+        cliff above.
+
+        **This is the knob to reach for first.** On the d=12, ``tau_max=7``
+        run above, ``max_pds_set=10`` took **114.68 s to 1.75 s (65.6x)
+        with a bit-identical PAG** -- every edge mark the same, identical
+        edge-type counts.
+
+        **What the cap actually does, and why it can hurt.** It does not
+        shrink a conditioning set. LPCMCI consults it once::
+
+            if len(S_search_YX) > self.max_pds_set or (...):
+                continue        # the link is NOT TESTED
+
+        A link that is never tested is never removed, so the cost of capping
+        is *retained* edges — concentrated on exactly the links with the
+        largest possible-D-SEP sets, i.e. the most confounded ones. That is
+        the opposite of a graceful approximation, and it is why this is not
+        the default.
+
+        **You do not have to guess whether it bit.** ``info['pds_cap_binding']``
+        counts the times the cap caused a link test to be skipped -- an upper
+        bound on the links left untested, since LPCMCI can reach the same link
+        in several iterations and orderings. **Zero means the cap never
+        bound**, so the run is identical to the same run without
+        ``max_pds_set`` — not "probably identical": the only branch the
+        parameter controls was never taken. It certifies nothing about other
+        caps: with ``max_p_global`` or ``max_q_global`` also set, the PAG can
+        still differ from a fully uncapped run. A non-zero count warns, and names the number. Raise the
+        cap until it reads 0, or accept a bounded, *known* number of untested
+        links rather than an unbounded runtime.
+
+        This matters because the uncapped comparison is not always available:
+        on a dense, latent-heavy system, uncapped LPCMCI at d=10, tau_max=5
+        did not finish in 50 minutes.
+    max_p_non_ancestral : int or None
+        Cap on conditioning-set cardinality in the non-ancestral phase
+        specifically. Another route to the same saving (2.19 s on the run
+        above, also unchanged); prefer ``max_pds_set``.
+    max_p_global, max_q_global : int or None
+        Global caps on conditioning-set cardinality and on the number of
+        conditioning sets tried per link. Left at tigramite's ``np.inf``
+        when ``None``.
+
+        Each of the four caps is ``None``, a non-negative integer (NumPy
+        integers and integral floats are accepted) or ``float("inf")``;
+        anything else raises ``ValueError``.
+    no_non_ancestral_phase : bool or None
+        Skip the non-ancestral removal phase entirely. Fastest (1.64 s
+        above) but this is *skipping an algorithm phase*, not tuning it --
+        it forfeits LPCMCI's guarantees rather than approximating them.
+        Prefer ``max_pds_set`` unless you know why you want this.
     return_result : bool
         Return a :class:`~causalts.tigramite_result.TigramiteResult` instead
         of the ``(G_hat, info)`` tuple (default False).
@@ -1907,12 +2164,42 @@ def run_lpcmci(
 
         - G_hat: Binary graph (d, d, tau_max+1). Includes both
           ``"-->"`` and ``"o->"`` edges from the PAG.
-        - info: Dict with keys: method, p_matrix, val_matrix,
-          graph_raw, edge_types.
+        - info: Dict with keys: method, ci_test, tau_min,
+          search_link_assumptions, p_matrix, val_matrix, graph_raw,
+          edge_types (count of each edge mark in graph_raw) and
+          pds_cap_binding (``None`` unless ``max_pds_set`` caps the search).
+
+        With ``return_result=True``, a
+        :class:`~causalts.tigramite_result.TigramiteResult` instead.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> import pandas as pd
+    >>> rng = np.random.default_rng(0)
+    >>> x = rng.standard_normal((300, 3))
+    >>> x[1:, 1] += 0.6 * x[:-1, 0]
+    >>> df = pd.DataFrame(x, columns=["X0", "X1", "X2"])
+    >>> G, info = run_lpcmci(df, tau_max=2, max_pds_set=10)
+    >>> G.shape, info["method"]
+    ((3, 3, 3), 'lpcmci')
     """
     _require_tigramite("LPCMCI")
+    _check_wrapper_input(df, tau_max, "LPCMCI")
     _reject_knowledge(kwargs, "LPCMCI")
     from tigramite.lpcmci import LPCMCI
+
+    max_pds_set = _check_lpcmci_cap("max_pds_set", max_pds_set)
+    max_p_non_ancestral = _check_lpcmci_cap("max_p_non_ancestral", max_p_non_ancestral)
+    max_p_global = _check_lpcmci_cap("max_p_global", max_p_global)
+    max_q_global = _check_lpcmci_cap("max_q_global", max_q_global)
+    if no_non_ancestral_phase is not None:
+        if not isinstance(no_non_ancestral_phase, (bool, np.bool_)):
+            raise ValueError(
+                "no_non_ancestral_phase must be None or a bool, got "
+                f"{type(no_non_ancestral_phase).__name__}"
+            )
+        no_non_ancestral_phase = bool(no_non_ancestral_phase)
 
     ci_kwargs = ci_kwargs or {}
     cit = _make_tigramite_ci_test(
@@ -1922,11 +2209,53 @@ def run_lpcmci(
 
     lpcmci = LPCMCI(dataframe=tig_df, cond_ind_test=cit, verbosity=verbosity)
 
+    # Only forward what the caller actually set: tigramite's own defaults are
+    # np.inf / False, and passing those explicitly would be equivalent but makes
+    # the call harder to read against upstream.
+    caps = {
+        "max_pds_set": max_pds_set,
+        "max_p_non_ancestral": max_p_non_ancestral,
+        "max_p_global": max_p_global,
+        "max_q_global": max_q_global,
+        "no_non_ancestral_phase": no_non_ancestral_phase,
+    }
+    caps = {k: v for k, v in caps.items() if v is not None}
+
+    # Instrument the cap so the run can certify whether it changed anything.
+    cap_probe = None
+    if isinstance(max_pds_set, int):  # every finite cap (validated above)
+        cap_probe = _CountingCap(max_pds_set)
+        caps["max_pds_set"] = cap_probe
+
+    # Warn on whether the possible-D-SEP phase is actually limited, not on
+    # whether any option was passed (an explicit inf limits nothing).
+    # The global caps bound every phase, the non-ancestral one included.
+    pds_limited = no_non_ancestral_phase is True or any(
+        isinstance(v, int)
+        for v in (max_pds_set, max_p_non_ancestral, max_p_global, max_q_global)
+    )
+    if tau_max >= 7 and not pds_limited:
+        # Silence here costs minutes: the same run at tau_max=7 was measured at
+        # 114.68 s uncapped and 1.75 s with max_pds_set=10, PAG unchanged. A
+        # caller who has not heard of the parameter should not discover the
+        # cliff by waiting through it.
+        warnings.warn(
+            f"LPCMCI with tau_max={tau_max} and no cap on the possible-D-SEP "
+            f"set can take minutes to hours: the non-ancestral phase grows "
+            f"combinatorially with the lag window (measured 2.1 s at tau_max=6 "
+            f"vs 114.7 s at tau_max=7, d=12). Pass max_pds_set=10 for a large "
+            f"speedup -- on that run 65x, with an identical PAG -- and compare "
+            f"against an uncapped run once if the answer matters.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     result = lpcmci.run_lpcmci(
         tau_min=tau_min,
         tau_max=tau_max,
         pc_alpha=pc_alpha,
         n_preliminary_iterations=n_preliminary_iterations,
+        **caps,
         **kwargs,
     )
 
@@ -1939,6 +2268,7 @@ def run_lpcmci(
 
     info = {
         "method": "lpcmci",
+        "pc_alpha": pc_alpha,  # the run's level (result.report reads it)
         "ci_test": _ci_provenance(lpcmci.cond_ind_test),
         "tau_min": tau_min,
         "search_link_assumptions": kwargs.get("link_assumptions"),
@@ -1946,7 +2276,23 @@ def run_lpcmci(
         "val_matrix": result["val_matrix"],
         "graph_raw": result["graph"],
         "edge_types": edge_types,
+        # None when uncapped; otherwise how often the cap skipped a link test
+        # (an upper bound on links left untested: one link can be reached
+        # several times). 0 certifies the run equals the same run without
+        # max_pds_set; other caps are not covered.
+        "pds_cap_binding": None if cap_probe is None else cap_probe.n_binding,
     }
+    if cap_probe is not None and cap_probe.n_binding:
+        warnings.warn(
+            f"max_pds_set={int(cap_probe)} skipped a link test "
+            f"{cap_probe.n_binding} time(s) (at most that many links): those "
+            f"links were NOT TESTED there and so were kept, whichever "
+            f"way the data would have decided them. Expect retained false "
+            f"edges among the most confounded pairs. Raise max_pds_set until "
+            f"info['pds_cap_binding'] is 0 to get the answer without it.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     if return_result:
         from .tigramite_result import TigramiteResult
@@ -2150,6 +2496,10 @@ def run_rpcmci(
     return G_hat, info
 
 
+#: run_tigramite methods whose edges come from pc_alpha, not alpha_level.
+_IGNORES_ALPHA_LEVEL = frozenset({"pcmciplus", "lpcmci", "pc_stable"})
+
+
 def run_tigramite(
     df: pd.DataFrame,
     method: str = "pcmciplus",
@@ -2162,8 +2512,10 @@ def run_tigramite(
 ) -> tuple[np.ndarray, dict]:
     """Run any tigramite discovery method and return a binary causal graph.
 
-    Generic dispatcher that covers all tigramite PCMCI methods. For
-    fine-grained control, use run_pcmciplus() or run_pcmci() directly.
+    Generic dispatcher that covers the tigramite PCMCI-family methods below.
+    ``"pcmciplus"``, ``"pcmci"`` and ``"lpcmci"`` delegate to
+    :func:`run_pcmciplus`, :func:`run_pcmci` and :func:`run_lpcmci`; call
+    those directly for their full set of options and their result objects.
 
     Parameters
     ----------
@@ -2172,8 +2524,11 @@ def run_tigramite(
     method : str
         Discovery method name. One of:
 
-        - ``"pcmciplus"`` -- PCMCI+ (contemporaneous + lagged, oriented)
+        - ``"pcmciplus"`` -- PCMCI+ (lagged and contemporaneous links; lag-0
+          links it cannot orient stay unoriented, see :func:`run_pcmciplus`)
         - ``"pcmci"`` -- PCMCI (lagged links with MCI pruning)
+        - ``"lpcmci"`` -- LPCMCI (allows latent confounders; returns a PAG,
+          see :func:`run_lpcmci`)
         - ``"pcalg"`` -- PC algorithm adapted for time series
         - ``"pc_stable"`` -- PC-stable lagged parent sets (no contemporaneous
           links, no MCI step); edges are the parents selected at ``pc_alpha``
@@ -2191,7 +2546,16 @@ def run_tigramite(
         :func:`~causalts.tigramite_result.resolve_pcmci_ci_test`). Objects:
         a tigramite test, or a causal-ts test instance (wrapped).
     alpha_level : float
-        Significance threshold for edge inclusion.
+        Significance threshold for edge inclusion for ``"pcmci"``,
+        ``"fullci"`` and ``"bivci"``; ``"pcalg"`` builds its graph at
+        ``pc_alpha`` (default 0.01), then keeps only links with
+        ``p < alpha_level``. ``"pcmciplus"``, ``"lpcmci"`` and
+        ``"pc_stable"`` select edges at ``pc_alpha`` (pass it in
+        ``**kwargs``), not at ``alpha_level``; a value other than the
+        default 0.05 then warns. ``"pcmciplus"`` and ``"lpcmci"`` ignore it
+        entirely; ``"pc_stable"`` still uses it to size a test whose null
+        depends on the level (``ci_test="dfcit"``), via the smaller of the
+        two levels.
     verbosity : int
         0=silent, 1=summary, 2=detailed.
     ci_kwargs : dict or None
@@ -2209,10 +2573,14 @@ def run_tigramite(
         Tuple (G_hat, info):
 
         - G_hat: Binary graph (d, d, tau_max+1).
-        - info: Dict with method, p_matrix, val_matrix, graph_raw, alpha_level
-          (and, for ``"pc_stable"``, pc_alpha: the alpha the parents were
-          selected at, or ``{target: alpha}`` when tigramite chose one per
-          target from ``pc_alpha=None`` or a list).
+        - info: for ``"pcmciplus"``, ``"pcmci"`` and ``"lpcmci"``, the
+          wrapper's ``info`` (see :func:`run_pcmciplus`, :func:`run_pcmci`,
+          :func:`run_lpcmci`; only ``"pcmci"`` has alpha_level). For the
+          others: method, ci_test, p_matrix, val_matrix, graph_raw (``None``
+          for ``"pc_stable"``) and alpha_level (and, for ``"pc_stable"``,
+          pc_alpha: the alpha the parents were selected at, or
+          ``{target: alpha}`` when tigramite chose one per target from
+          ``pc_alpha=None`` or a list).
     """
     _require_tigramite(f"tigramite ({method})")
     from tigramite.pcmci import PCMCI
@@ -2233,6 +2601,24 @@ def run_tigramite(
     if method_key not in ("pcmciplus", "pcmci"):
         kwargs.pop("impute", None)
         kwargs.pop("impute_kwargs", None)
+
+    if method_key in _IGNORES_ALPHA_LEVEL and alpha_level != 0.05:
+        hint = (
+            "" if "pc_alpha" in kwargs else f" Pass pc_alpha={alpha_level!r} instead."
+        )
+        what = (
+            "does not select edges at alpha_level="
+            f"{alpha_level!r} (it may still size a level-dependent CI test such "
+            "as dfcit)"
+            if method_key == "pc_stable"
+            else f"ignores alpha_level={alpha_level!r}"
+        )
+        warnings.warn(
+            f"run_tigramite(method={method!r}) {what}: this method selects "
+            f"edges at pc_alpha.{hint}",
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
 
     # For pcmciplus and pcmci, delegate to dedicated wrappers
     if method_key == "pcmciplus":
@@ -2264,6 +2650,7 @@ def run_tigramite(
             **kwargs,
         )
 
+    _check_wrapper_input(df, tau_max, f"tigramite ({method})")
     _reject_knowledge(kwargs, f"tigramite method {method!r}")
     ci_kwargs = ci_kwargs or {}
     cit = _make_tigramite_ci_test(
@@ -2362,3 +2749,144 @@ def run_tigramite(
         info["pc_alpha"] = result["pc_alpha"]
 
     return G_hat, info
+
+
+def run_jpcmciplus(
+    df: pd.DataFrame,
+    tau_max: int,
+    node_classification: dict[int, str],
+    ci_test: str | object = "tigramite:parcorr",
+    pc_alpha: float = 0.01,
+    tau_min: int = 0,
+    verbosity: int = 0,
+    ci_kwargs: dict | None = None,
+    block_id=None,
+    **kwargs,
+) -> tuple[np.ndarray, dict]:
+    """Run J-PCMCI+ and return a binary causal graph.
+
+    J-PCMCI+ (Günther, Ninad & Runge, UAI 2023) is the JCI-family method for
+    "system variables plus context variables across several datasets". It
+    orders its phases so that context->system links are settled *before*
+    system<->system testing, which is what stops a shared context manufacturing
+    spurious system edges.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        System **and** context columns together, in one frame: system
+        columns first, context columns after.
+    tau_max : int
+    node_classification : dict
+        ``{column index: role}`` for **every** column, where role is one of
+        ``'system'``, ``'time_context'``, ``'space_context'``,
+        ``'time_dummy'``, ``'space_dummy'``. J-PCMCI+ requires this: it is what
+        tells the algorithm which nodes are context and therefore exogenous.
+        Use :func:`node_classification_from_contexts` to build it.
+    ci_test, pc_alpha, tau_min, verbosity, ci_kwargs, **kwargs
+        As :func:`run_pcmciplus`; extras go to ``run_jpcmciplus``.
+    block_id : array-like of shape (T,), optional
+        Block label per row of a pooled frame. Each contiguous run becomes
+        its own dataset in
+        tigramite's multiple-dataset mode, so no lag reaches across a seam --
+        and ``space_dummy`` nodes mark datasets, which is what that role
+        assumes. Without it ``df`` is read as **one contiguous series**: pass
+        it for any pooled input.
+
+    Returns
+    -------
+    tuple
+        ``(G_hat, info)``. ``G_hat`` is binary ``(d, d, tau_max + 1)`` over
+        **all** columns including context ones — slice to the system columns to
+        compare against a system-only ground truth. ``info`` carries
+        ``graph_raw``, ``p_matrix``, ``val_matrix`` and the classification used.
+    """
+    _require_tigramite("J-PCMCI+")
+    _reject_knowledge(kwargs, "J-PCMCI+")
+    from tigramite.jpcmciplus import JPCMCIplus
+
+    valid = {
+        "system",
+        "time_context",
+        "space_context",
+        "time_dummy",
+        "space_dummy",
+    }
+    missing = set(range(df.shape[1])) - set(node_classification)
+    if missing:
+        raise ValueError(
+            f"node_classification must cover every column; missing "
+            f"{sorted(missing)}. J-PCMCI+ cannot infer which columns are "
+            f"context."
+        )
+    bad = {v for v in node_classification.values() if v not in valid}
+    if bad:
+        raise ValueError(f"unknown node roles {sorted(bad)}; expected {sorted(valid)}")
+
+    ci_kwargs = ci_kwargs or {}
+    if ci_test is None:
+        ci_test = "tigramite:parcorr"
+    cit = _make_tigramite_ci_test(
+        ci_test, df, smallest_level([("pc_alpha", pc_alpha)], "jpcmciplus"), **ci_kwargs
+    )
+    if block_id is None:
+        tig_df = _to_tigramite_df(df)
+    elif isinstance(cit, CITestAdapter):
+        label = repr(ci_test) if isinstance(ci_test, str) else type(ci_test).__name__
+        raise ValueError(
+            "block_id runs J-PCMCI+ on one dataset per run, which a causal-ts "
+            f"CI test ({label}) cannot read; pass a tigramite test with "
+            "block_id, e.g. ci_test='tigramite:parcorr' (plain names such as "
+            "'parcorr' are the causal-ts tests)"
+        )
+    else:
+        from tigramite.data_processing import DataFrame as TigramiteDF
+
+        from .utils._embedding import block_run_ids
+
+        if len(block_id) != len(df):
+            raise ValueError(f"block_id has length {len(block_id)}, expected {len(df)}")
+        runs = np.asarray(block_run_ids(block_id))
+        values = df.to_numpy(dtype=float)
+        tig_df = TigramiteDF(
+            {int(r): values[runs == r] for r in np.unique(runs)},
+            var_names=list(df.columns),
+            analysis_mode="multiple",
+        )
+
+    jp = JPCMCIplus(
+        node_classification=node_classification,
+        dataframe=tig_df,
+        cond_ind_test=cit,
+        verbosity=verbosity,
+    )
+    result = jp.run_jpcmciplus(
+        tau_min=tau_min, tau_max=tau_max, pc_alpha=pc_alpha, **kwargs
+    )
+    G_hat = _tigramite_graph_to_binary(result["graph"])
+    return G_hat, {
+        "method": "jpcmciplus",
+        "p_matrix": result.get("p_matrix"),
+        "val_matrix": result.get("val_matrix"),
+        "graph_raw": result["graph"],
+        "node_classification": dict(node_classification),
+        "ci_test": _ci_provenance(jp.cond_ind_test),
+    }
+
+
+def node_classification_from_contexts(
+    n_system: int, n_context: int, role="space_context"
+):
+    """``node_classification`` for a frame of system columns then context columns.
+
+    System variables first, context columns after.
+
+    ``role`` should be ``'space_dummy'`` for one-hot block indicators (they are
+    labels, not measurements) and ``'space_context'`` or ``'time_context'`` for
+    an observed continuous context. J-PCMCI+ treats dummies and observed
+    contexts differently, so this is not cosmetic.
+    """
+    return {
+        **{i: "system" for i in range(n_system)},
+        **{n_system + k: role for k in range(n_context)},
+    }

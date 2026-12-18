@@ -8,20 +8,78 @@ Original License: MIT License
 
 from __future__ import annotations
 
+import inspect
 import time
-from copy import deepcopy
 from itertools import combinations, islice
-from typing import List
+from typing import TYPE_CHECKING, List
 
 import numpy as np
-from causallearn.graph.GraphClass import CausalGraph
-from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
-from causallearn.utils.PCUtils.Helper import append_value
 from numpy import ndarray
 from tqdm.auto import tqdm
 
 from ..ci_tests.abstain import last_outcome
+from ._graph_copy import copy_graph
 from .lag_groups import AnyLagGroups
+
+if TYPE_CHECKING:  # pragma: no cover - annotations only
+    from causallearn.graph.GraphClass import CausalGraph
+    from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
+
+
+def append_value(array, i, j, value):
+    """causal-learn's ``Helper.append_value``, imported on first use.
+
+    causal-learn's ``GraphClass`` and ``PCUtils.Helper`` import matplotlib and
+    scikit-learn at module level, so they stay off the ``import causalts`` path.
+    """
+    from causallearn.utils.PCUtils.Helper import append_value as impl
+
+    impl(array, i, j, value)
+
+
+def _check_alpha(alpha):
+    """Raise a clear error where ``assert 0 < alpha < 1`` used to fail."""
+    try:
+        ok = 0 < alpha < 1
+    except TypeError:
+        raise TypeError(
+            f"alpha must be a number strictly between 0 and 1, got {alpha!r}"
+        ) from None
+    if not ok:
+        raise ValueError(
+            f"alpha must be a number strictly between 0 and 1, got {alpha!r}"
+        )
+
+
+def _depth_reached(depth, max_degree):
+    """``depth >= max_degree``, with a clear error for a non-number."""
+    try:
+        return depth >= max_degree
+    except TypeError:
+        raise TypeError(
+            f"max_degree must be None or an integer, got {max_degree!r}"
+        ) from None
+
+
+def _cap_combinations(comb_iter, max_combinations):
+    """``islice(comb_iter, max_combinations)``, with a clear error message."""
+    try:
+        return islice(comb_iter, max_combinations)
+    except ValueError:
+        raise ValueError(
+            "max_combinations must be None or an integer >= 0, got "
+            f"{max_combinations!r}"
+        ) from None
+
+
+def _conds_dims(max_d, max_degree):
+    """``range(max_d + 1)``, with a clear error for a non-integer max_degree."""
+    try:
+        return range(max_d + 1)
+    except TypeError:
+        raise TypeError(
+            f"max_degree must be None or an integer, got {max_degree!r}"
+        ) from None
 
 
 def _partial_answer(ci_test, Z, p_val, alpha):
@@ -37,6 +95,10 @@ def _partial_answer(ci_test, Z, p_val, alpha):
 
     Sepset convention: the separating set holds only the explicit separating
     variables, i.e. the part of the tested set inside the engine's ``Z``.
+    Columns a proxy adds implicitly (the lag-0 C columns under
+    ``c_condition``) are left out of ``cg.sepset``; the p-value records
+    (after ``rewrite_records``) and ``ci_audit`` list the set as tested,
+    with them.
     """
     oc = last_outcome(ci_test)
     if oc is None or oc.status == "full":
@@ -58,6 +120,36 @@ def _rank_key(val_min, unknown):
         return v
 
     return key
+
+
+# Tests per batch_test call on the batched skeleton path (whole pairs, so a
+# call can exceed it by one pair's tests). Read at call time. Larger chunks
+# cut few more calls but keep more test tuples alive across allocations, which
+# triggers more full garbage collections: with ParCorr (NumPy), 512 was
+# fastest or within 2% of it at d=20, 40 and 80, and 2048 was 8-14% slower.
+_BATCH_CHUNK = 512
+
+
+def _composition_invariant(ci_test):
+    """Whether ``ci_test.batch_test`` certifies that each answer depends only
+    on its own query, never on the other queries of the call, their order or
+    the number of calls (``batch_composition_invariant`` is True). Read
+    statically, so a wrapper forwarding attributes through ``__getattr__``
+    does not inherit its inner test's claim; any doubt reads as False.
+
+    Contract for a test that sets it: the attribute (or property) is
+    side-effect-free, deterministic for the test's current configuration and
+    O(1), since the skeleton reads it once per depth and after uncertified
+    calls; and a True answer stays valid for the whole discovery run, so a CI
+    instance must not be reconfigured (backend, method, data, patched
+    methods) while a discovery uses it."""
+    try:
+        attr = inspect.getattr_static(ci_test, "batch_composition_invariant", False)
+        if isinstance(attr, property):
+            attr = getattr(ci_test, "batch_composition_invariant")
+    except Exception:
+        return False
+    return attr is True
 
 
 def initialize_graph(
@@ -87,6 +179,8 @@ def initialize_graph(
 
     if node_names is None:
         node_names = [f"X{i}" for i in range(no_of_var)]
+
+    from causallearn.graph.GraphClass import CausalGraph
 
     cg = CausalGraph(no_of_var, node_names)
     # cg.set_ind_test(indep_test)
@@ -145,6 +239,46 @@ def _required_checker(background_knowledge, cg, num_lags):
         return memo[key]
 
     return check
+
+
+class _KnowledgeRecord:
+    """The pairs one skeleton search removed or kept because of the background
+    knowledge, whatever the CI tests said: ``forbidden`` (forbidden in both
+    directions, so removed; ``forbidden_tested`` those of them the stable
+    unbatched search still CI-tested) and ``required`` (kept, so not tested).
+
+    Pairs are window keys: ``(min, max)`` for two same-time nodes,
+    ``(lagged, current)`` otherwise. :meth:`store` puts them on the returned
+    graph as ``cg.knowledge_decisions``, a record of the run read by
+    :meth:`explain_edge`; discovery itself never reads it.
+    """
+
+    def __init__(self, n_inst):
+        self.n_inst = n_inst
+        self.forbidden = set()
+        self.forbidden_tested = set()
+        self.required = set()
+
+    def _key(self, a, b):
+        a, b = int(a), int(b)
+        if a < self.n_inst and b < self.n_inst:
+            return (min(a, b), max(a, b))
+        return (max(a, b), min(a, b))
+
+    def forbid(self, a, b, tested=False):
+        self.forbidden.add(self._key(a, b))
+        if tested:
+            self.forbidden_tested.add(self._key(a, b))
+
+    def require(self, a, b):
+        self.required.add(self._key(a, b))
+
+    def store(self, cg):
+        cg.knowledge_decisions = {
+            "forbidden": frozenset(self.forbidden),
+            "forbidden_tested": frozenset(self.forbidden_tested),
+            "required": frozenset(self.required),
+        }
 
 
 class _SepsetCompleter:
@@ -322,7 +456,7 @@ def skeleton_cnst(cgg, data, num_lags, include_C=True, num_c_cols=1):
     assert no_of_var % (num_lags + 1) == 0
     num_of_inst_vars = no_of_var // (num_lags + 1)
 
-    cg = deepcopy(cgg)
+    cg = copy_graph(cgg)
 
     if include_C:
         # Remove cross-lag C↔X edges (for all C columns, all non-C X)
@@ -433,16 +567,18 @@ def skeleton_discovery(
 
         Not identical even uncapped: p-values and separating sets. Skipped
         tests leave ``pvals`` / ``pvalue_matrix`` cells NaN (for example, one
-        side of a lag-0 pair separated on its forward visit), and a removed
-        edge's min-aggregated p-value can be higher, because later sets are
-        not tested. ``graph.sepset`` entries hold only the part of each union
+        side of a lag-0 pair separated on its forward visit). Because later
+        sets are not tested, a removed edge's max-aggregated p-value (the
+        ``pvalue_matrix`` default) can be lower, though still at least the
+        separating test's, and its min-aggregated one can be higher.
+        ``graph.sepset`` entries hold only the part of each union
         that a collider rule read; after the run they are not completed.
     _freeze_ranking : bool or None
-        Private (benchmarks and tests). Rank neighbours on the sequential
+        Internal (benchmarks and tests). Rank neighbours on the sequential
         path from strengths frozen at the start of each depth. None (default)
         follows ``skeleton_early_stop``.
     _lazy_sepsets : bool
-        Private (benchmarks and tests). With ``skeleton_early_stop``, record the rest
+        Internal (benchmarks and tests). With ``skeleton_early_stop``, record the rest
         of each separating-set union lazily (default True); False records
         only the first separating set found.
     any_groups : AnyLagGroups, optional
@@ -457,6 +593,8 @@ def skeleton_discovery(
         ``cg.G.graph[i,j] = cg.G.graph[j,i] = -1`` indicates i — j,
         ``cg.G.graph[i,j] = cg.G.graph[j,i] = 1`` indicates i ↔ j.
         ``cg.skeleton_stats`` counts the CI tests requested (``n_tests``).
+        ``cg.knowledge_decisions`` records the pairs knowledge removed or
+        kept (see :class:`_KnowledgeRecord`).
         With lazy separating sets, ``cg.sepset_completer.n_tests`` counts
         the tests they ran; :func:`release_sepsets` adds those into
         ``skeleton_stats["n_tests"]`` (keeping the split as
@@ -469,7 +607,7 @@ def skeleton_discovery(
     """
 
     #     assert type(data) == np.ndarray
-    assert 0 < alpha < 1
+    _check_alpha(alpha)
     assert ci_test is not None, "ci_test must be provided"
     skeleton_early_stop = bool(skeleton_early_stop) and stable
     freeze_ranking = (
@@ -490,8 +628,9 @@ def skeleton_discovery(
     assert no_of_var % (num_lags + 1) == 0
     no_of_inst_var = no_of_var // (num_lags + 1)
 
-    cg = deepcopy(cg)
+    cg = copy_graph(cg)
     is_required = _required_checker(background_knowledge, cg, num_lags)
+    kn_record = _KnowledgeRecord(no_of_inst_var)
     completer = _SepsetCompleter(ci_test, alpha) if lazy else None
 
     depth = -1
@@ -583,7 +722,7 @@ def skeleton_discovery(
     indep_now = set()
 
     while cg.max_degree() - 1 > depth:
-        if max_degree is not None and depth >= max_degree:
+        if max_degree is not None and _depth_reached(depth, max_degree):
             break
 
         depth += 1
@@ -599,15 +738,90 @@ def skeleton_discovery(
 
         if use_batch:
             # --- Batched path (stable mode + ci_test supports batch_test) ---
-            # Process one (x, y) pair at a time to bound peak memory.
-            # Accumulating all depth-level tests into one list before calling
-            # batch_test creates multi-GB Python data structures at high d
-            # (e.g. d=50 hub with degree 23 generates 600K+ tests at depth=5).
-            # Per-pair batching caps batch_test input at C(max_deg-1, depth)
-            # entries while preserving stable-mode correctness (edge removals
-            # are still deferred until all pairs at this depth are tested).
+            # One batch_test call per (x, y) pair, unless the test certifies
+            # that an answer does not depend on the rest of its batch
+            # (_composition_invariant, e.g. ParCorr precision on NumPy). Then
+            # the depth's tests go in chunks of about _BATCH_CHUNK tests made
+            # of whole pairs: one call per pair pays a vectorised test's
+            # per-call cost on batches of ~10, while one call per depth would
+            # build multi-GB Python structures at high d (a d=50 hub with
+            # degree 23 generates 600K+ tests at depth=5). Edge removals are
+            # still deferred to the end of the depth (stable mode) and each
+            # pair's results are read in pair order, as one call per pair did.
+            # If a chunk's call raises, the pairs before the failing one have
+            # not been cached, where one call per pair would have cached them.
             pair_results = {}
             lazy_batched = {}
+            pending = []  # (x, y, specs) whose tests are in pending_tests
+            pending_tests = []
+            pending_pairs = set()
+            certified = _composition_invariant(ci_test)
+            # Non-lazy skeleton_early_stop updates strengths while reading a
+            # pair's results; with a live ranking the next pair must see them.
+            per_pair = skeleton_early_stop and not lazy and not freeze_ranking
+
+            def _read_pair(x, y, batch, batch_results):
+                # A pair's tests are never split to stop early (a vectorised
+                # test pays per call, so that costs more than the sets it
+                # saves); this reads the pair's slice of a chunk's results.
+                # skeleton_early_stop then keeps only the results up to the
+                # first independence (the rest are computed and counted in
+                # n_tests, but ignored) and skips the reverse visit of a
+                # separated lag-0 pair.
+                tested = []
+                separated = False
+                stops = _stops(x, y)
+                for spec, res in zip(batch, batch_results):
+                    if separated and not lazy:
+                        # Computed but past the first independence: keep
+                        # its strength so the next depth ranks neighbours
+                        # as lazy mode does (the ranking within this depth
+                        # is frozen), drop only the sepset bookkeeping.
+                        _update_strength(x, y, res[1])
+                        continue
+                    tested.append((spec, res))
+                    if stops and res[0] > alpha:
+                        indep_now.add(frozenset((x, y)))
+                        separated = True
+
+                if not tested:
+                    return
+                if lazy and frozenset((x, y)) in indep_now:
+                    # The forward batch is kept whole; the reverse visit
+                    # of a lag-0 pair is one batch, as the full search
+                    # sends it.
+                    rev = _reverse_visit(x, y)
+                    sides = tuple(seg[2] for seg in rev)
+                    if any(len(c) >= depth for c in sides) and (
+                        max_combinations is None or max_combinations > 0
+                    ):
+                        a, b = rev[0][:2]
+                        lazy_batched[(x, y)] = [(a, b, sides, None)]
+
+                key = (x, y)
+                pair_results[key] = ([], [])
+                for (_, _, S, phase), res in tested:
+                    pair_results[key][phase - 1].append((S, res))
+
+            def _flush():
+                nonlocal pending_tests
+                if not pending:
+                    return
+                tests, pairs = pending_tests, list(pending)
+                pending_tests = []  # a new list: the test may keep the old one
+                pending.clear()
+                pending_pairs.clear()
+                results = list(ci_test.batch_test(tests))
+                if len(results) != len(tests):
+                    raise ValueError(
+                        f"{type(ci_test).__name__}.batch_test returned "
+                        f"{len(results)} results for {len(tests)} tests"
+                    )
+                pos = 0
+                for x, y, batch in pairs:
+                    _read_pair(x, y, batch, results[pos : pos + len(batch)])
+                    pos += len(batch)
+
             for x in range(no_of_inst_var):
                 neigh_x = cg.neighbors(x)
                 if len(neigh_x) < depth - 1:
@@ -620,76 +834,60 @@ def skeleton_discovery(
                         )
                     ):
                         edge_removal.append((x, y))
+                        # The removal below keeps a required pair.
+                        if is_required(x, y):
+                            kn_record.require(x, y)
+                        else:
+                            kn_record.forbid(x, y)
                         continue
                     if is_required(x, y):
+                        kn_record.require(x, y)
                         continue  # kept regardless, so not tested (as in MCI)
-                    if skeleton_early_stop and frozenset((x, y)) in indep_now:
-                        continue  # reverse visit of a pair already separated
+                    if skeleton_early_stop:
+                        pair = frozenset((x, y))
+                        if pair in pending_pairs:
+                            _flush()  # the forward visit decides this one
+                        if pair in indep_now:
+                            continue  # reverse visit of a pair already separated
 
                     pair_specs = []
 
-                    neigh_x_noy = np.delete(neigh_x, np.where(neigh_x == y))
+                    neigh_x_noy = neigh_x[neigh_x != y]  # np.delete of the match
                     neigh_x_noy = _sort_neighbors(neigh_x_noy, x)
                     comb_iter = combinations(neigh_x_noy, depth)
                     if max_combinations is not None:
-                        comb_iter = islice(comb_iter, max_combinations)
+                        comb_iter = _cap_combinations(comb_iter, max_combinations)
                     for S in comb_iter:
                         pair_specs.append((x, y, S, 1))
 
                     neigh_y = cg.neighbors(y)
-                    neigh_y_nox = np.delete(neigh_y, np.where(neigh_y == x))
+                    neigh_y_nox = neigh_y[neigh_y != x]  # np.delete of the match
                     neigh_y_nox = _sort_neighbors(neigh_y_nox, y)
                     comb_iter = combinations(neigh_y_nox, depth)
                     if max_combinations is not None:
-                        comb_iter = islice(comb_iter, max_combinations)
+                        comb_iter = _cap_combinations(comb_iter, max_combinations)
                     for S in comb_iter:
                         pair_specs.append((x, y, S, 2))
 
-                    # One batch per pair, as without skeleton_early_stop: a vectorised
-                    # test pays per call, so splitting the batch to stop early
-                    # costs more than the sets it saves. skeleton_early_stop then keeps
-                    # only the results up to the first independence (the rest
-                    # are computed and counted in n_tests, but ignored) and
-                    # skips the reverse visit of a separated lag-0 pair.
-                    tested = []
-                    batch = pair_specs
-                    if batch:
-                        stats["n_tests"] += len(batch)
-                        batch_results = ci_test.batch_test(
-                            [(x, y, list(spec[2])) for spec in batch]
-                        )
-                        separated = False
-                        for spec, res in zip(batch, batch_results):
-                            if separated and not lazy:
-                                # Computed but past the first independence: keep
-                                # its strength so the next depth ranks neighbours
-                                # as lazy mode does (the ranking within this depth
-                                # is frozen), drop only the sepset bookkeeping.
-                                _update_strength(x, y, res[1])
-                                continue
-                            tested.append((spec, res))
-                            if _stops(x, y) and res[0] > alpha:
-                                indep_now.add(frozenset((x, y)))
-                                separated = True
-
-                    if not tested:
+                    if not pair_specs:
                         continue
-                    if lazy and frozenset((x, y)) in indep_now:
-                        # The forward batch is kept whole; the reverse visit
-                        # of a lag-0 pair is one batch, as the full search
-                        # sends it.
-                        rev = _reverse_visit(x, y)
-                        sides = tuple(seg[2] for seg in rev)
-                        if any(len(c) >= depth for c in sides) and (
-                            max_combinations is None or max_combinations > 0
-                        ):
-                            a, b = rev[0][:2]
-                            lazy_batched[(x, y)] = [(a, b, sides, None)]
-
-                    key = (x, y)
-                    pair_results[key] = ([], [])
-                    for (_, _, S, phase), res in tested:
-                        pair_results[key][phase - 1].append((S, res))
+                    stats["n_tests"] += len(pair_specs)
+                    if not certified:
+                        # One call per pair, its results read as returned.
+                        batch_results = ci_test.batch_test(
+                            [(x, y, list(spec[2])) for spec in pair_specs]
+                        )
+                        _read_pair(x, y, pair_specs, batch_results)
+                        # e.g. ParCorr once a pending device probe has run
+                        certified = _composition_invariant(ci_test)
+                        continue
+                    pending.append((x, y, pair_specs))
+                    pending_tests.extend((x, y, list(spec[2])) for spec in pair_specs)
+                    if skeleton_early_stop:
+                        pending_pairs.add(frozenset((x, y)))
+                    if per_pair or len(pending_tests) >= _BATCH_CHUNK:
+                        _flush()
+            _flush()
 
             if show_progress:
                 pbar.reset()
@@ -758,6 +956,7 @@ def skeleton_discovery(
                     continue
                 for y in neigh_x:
                     if is_required(x, y):
+                        kn_record.require(x, y)
                         continue  # kept regardless, so not tested (as in MCI)
                     if skeleton_early_stop and frozenset((x, y)) in indep_now:
                         continue  # reverse visit of a pair already separated
@@ -771,6 +970,9 @@ def skeleton_discovery(
                     ):
                         knowledge_ban_edge = True
                     if knowledge_ban_edge:
+                        # Removed whatever the tests say; in stable mode they
+                        # still run below (and are recorded).
+                        kn_record.forbid(x, y, tested=stable)
                         if not stable:
                             remove_edge(x, y)
                             append_value(cg.sepset, x, y, ())
@@ -903,6 +1105,7 @@ def skeleton_discovery(
         pbar.close()
 
     cg.skeleton_stats = stats
+    kn_record.store(cg)
     if completer is not None:
         cg.sepset_completer = completer
     if return_pvals:
@@ -924,8 +1127,8 @@ def skeleton_discovery_pervar(
     *,
     include_C: bool = False,
     num_c_cols: int = 0,
-    rank_hook=None,
     any_groups=None,
+    rank_hook=None,
 ) -> CausalGraph:
     """Per-variable PC skeleton discovery (CDNOTS+ phase 1).
 
@@ -962,20 +1165,13 @@ def skeleton_discovery_pervar(
     include_C, num_c_cols : bool, int
         Screen the lag-0 C nodes (the last ``num_c_cols`` of each slice) as
         candidate parents too. Off by default.
+    any_groups : AnyLagGroups, optional
+        ``require_edge(..., quantifier="any")`` groups, as in :func:`skeleton_discovery`.
     rank_hook : callable, optional
         ``rank_hook(j, val_min, unknown)`` is called once per target ``j``
         with the live strength map of its candidate parents and the set of
         parents with no full answer yet (e.g. for a reduced-conditioning plan
         that drops the currently weakest parents first).
-
-    With an :class:`~causalts.ci_tests.abstain.AbstainingCIT`, an answer
-    that is not the requested full query is read asymmetrically: an
-    independence on a reduced set removes the parent (separating set and
-    p-value record: the set tested); a dependence on a reduced set, or an
-    untestable query, keeps the parent and updates no strength or record. A
-    parent with no full answer ranks last.
-    any_groups : AnyLagGroups, optional
-        ``require_edge(..., quantifier="any")`` groups, as in :func:`skeleton_discovery`.
 
     Returns
     -------
@@ -986,16 +1182,26 @@ def skeleton_discovery_pervar(
         ``rank_hook``, ``cg.parent_strength`` holds their strengths
         (``{j: {parent: s}}``; 0 for a parent with no full answer, inf for one
         never tested).
+
+    Notes
+    -----
+    With an :class:`~causalts.ci_tests.abstain.AbstainingCIT`, an answer
+    that is not the requested full query is read asymmetrically: an
+    independence on a reduced set removes the parent (separating set and
+    p-value record: the set tested); a dependence on a reduced set, or an
+    untestable query, keeps the parent and updates no strength or record. A
+    parent with no full answer ranks last.
     """
-    assert 0 < alpha < 1
+    _check_alpha(alpha)
     assert ci_test is not None
 
     no_of_var = cg.G.num_vars
     assert no_of_var % (num_lags + 1) == 0
     no_of_inst_var = no_of_var // (num_lags + 1)
 
-    cg = deepcopy(cg)
+    cg = copy_graph(cg)
     is_required = _required_checker(background_knowledge, cg, num_lags)
+    kn_record = _KnowledgeRecord(no_of_inst_var)
     pbar = tqdm(total=no_of_inst_var) if show_progress else None
     pvals = []
 
@@ -1055,7 +1261,7 @@ def skeleton_discovery_pervar(
             rank_hook(j, val_min, unknown)
         max_d = max_degree if max_degree is not None else len(parents)
 
-        for conds_dim in range(max_d + 1):
+        for conds_dim in _conds_dims(max_d, max_degree):
             if len(parents) - 1 < conds_dim:
                 break
 
@@ -1069,8 +1275,10 @@ def skeleton_discovery_pervar(
                     )
                 ):
                     nonsig_parents.append(parent)
+                    kn_record.forbid(parent, j)
                     continue
                 if is_required(parent, j):
+                    kn_record.require(parent, j)
                     continue  # always keep required edges — skip CI testing
 
                 other_parents = [p for p in parents if p != parent]
@@ -1170,6 +1378,7 @@ def skeleton_discovery_pervar(
     cg.parent_order = surviving_parents
     if rank_hook is not None:
         cg.parent_strength = parent_strength
+    kn_record.store(cg)
 
     if show_progress:
         pbar.close()
@@ -1278,8 +1487,9 @@ def mci_skeleton(
     # c_start: first C column index within a lag slice; nodes >= c_start are C nodes
     c_start = no_of_inst_var - num_c_cols if include_C else no_of_inst_var
 
-    cg = deepcopy(cg)
+    cg = copy_graph(cg)
     is_required = _required_checker(background_knowledge, cg, num_lags)
+    kn_record = _KnowledgeRecord(no_of_inst_var)
     pbar = tqdm(total=no_of_inst_var) if show_progress else None
     pvals = []
 
@@ -1339,6 +1549,7 @@ def mci_skeleton(
                     and not is_required(p, j)
                 ):
                     remove_edge(p, j)
+                    kn_record.forbid(p, j)
 
     for j in range(no_of_inst_var):
         if _is_c_node(j):
@@ -1380,6 +1591,7 @@ def mci_skeleton(
 
             for parent in list(parents):
                 if is_required(parent, j):
+                    kn_record.require(parent, j)
                     # Kept whatever the test says, so not tested (as in phase
                     # 1); its val_min stays inf, so it ranks first as a
                     # conditioning candidate, again as in phase 1.
@@ -1524,6 +1736,7 @@ def mci_skeleton(
 
     if show_progress:
         pbar.close()
+    kn_record.store(cg)
 
     if return_pvals:
         return cg, pvals
@@ -1605,7 +1818,7 @@ def lag_verification_pass(
         alpha_lv = alpha / 5
 
     t0 = time.perf_counter()
-    cg = deepcopy(cg)
+    cg = copy_graph(cg)
     is_required = _required_checker(background_knowledge, cg, num_lags)
 
     no_of_var = cg.G.num_vars
@@ -1787,7 +2000,7 @@ def c_lag_cnst(
     no_of_var = cgg.G.num_vars
     assert no_of_var % (num_lags + 1) == 0
     num_of_inst_vars = no_of_var // (num_lags + 1)
-    cg = deepcopy(cgg)
+    cg = copy_graph(cgg)
 
     if include_C:
         for time_index in range(num_lags + 1):

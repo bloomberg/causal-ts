@@ -27,9 +27,12 @@ Public API:
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pandas as pd
 
+from ._warnings import external_stacklevel
 from .cdnots.phase3_utils import _detect_discrete_cols
 from .utils.helpers import normalize_nullable_numeric
 from .utils.heteroskedasticity import check_variance_dependence
@@ -294,6 +297,41 @@ def merge_lag0(refined, candidate):
 
 class NoNumericColumnsError(ValueError):
     """:func:`inspect_df` was given a frame with no numeric column."""
+
+
+class NonNumericColumnsError(ValueError, TypeError):
+    """:func:`discover_df` was given columns that cannot be read as numbers.
+
+    Both a ``ValueError`` and a ``TypeError``: before this check the same calls
+    failed inside the algorithm with one or the other, depending on the
+    algorithm, so either ``except`` clause still catches it.
+    """
+
+
+def _raise_unreadable_columns(df):
+    """Raise :class:`NonNumericColumnsError` for text or categorical columns no
+    algorithm can read (their values do not convert to float).
+
+    Dates and timedeltas are left alone: a few algorithms accept them.
+    """
+    bad = []
+    for c in non_numeric_columns(df):
+        col = df[c]
+        if pd.api.types.is_datetime64_any_dtype(
+            col
+        ) or pd.api.types.is_timedelta64_dtype(col):
+            continue
+        try:
+            np.asarray(col, dtype=np.float64)
+        except (TypeError, ValueError):
+            bad.append(c)
+    if bad:
+        raise NonNumericColumnsError(
+            f"discover_df needs numeric columns; {[str(c) for c in bad]} hold "
+            "values that are not numbers (text or categories). Drop them or "
+            "encode them as numbers first (e.g. with pandas.factorize for a "
+            "discrete variable)."
+        )
 
 
 def numeric_frame(df):
@@ -715,7 +753,7 @@ def recommend_config(facts, data):
         c_preset = "linear"
 
     # --- latent confounding (advisory only) ---
-    # Deliberately does NOT influence algorithm/ci_test/include_C: LUCID is orthogonal
+    # Deliberately does not influence algorithm/ci_test/include_C: LUCID is orthogonal
     # post-discovery correction, not an alternative discovery algorithm. And the nudge
     # fires only on a positive detection -- `detected` False/None cannot rule out
     # sparse (few-variable) confounding, so silence is the honest default.
@@ -751,6 +789,34 @@ def _cost_class(algorithm, ci_test, d, T):
     return "cheap"
 
 
+def _warn_infinite(numeric, arr):
+    """Warn that infinite values switch off the latent-factor and
+    variance-dependence checks (they need finite input; see ``_gap_filled``).
+
+    Returns the notice as a one-item list for the report's ``warnings`` (so
+    JSON / CLI consumers see it too), or ``[]`` when every value is finite.
+    """
+    inf_cols = np.isinf(arr).any(axis=0)
+    if not inf_cols.any():
+        return []
+    names = [str(c) for c, bad in zip(numeric.columns, inf_cols) if bad]
+    message = (
+        f"inspect: column(s) {names} hold infinite values, so the latent-factor "
+        "and variance-dependence checks do not run (their facts hold None / "
+        "'unavailable'). Replace the infinities, e.g. with "
+        "df.replace([np.inf, -np.inf], np.nan), to run them."
+    )
+    warnings.warn(message, UserWarning, stacklevel=external_stacklevel())
+    return [message]
+
+
+def _duplicate_columns_error(duplicated):
+    return ValueError(
+        f"inspect needs unique column names; duplicated: "
+        f"{[str(c) for c in duplicated]}. Rename them first."
+    )
+
+
 def inspect_df(df, max_lag=None):
     """Inspect an in-memory time-series DataFrame and recommend a configuration.
 
@@ -773,13 +839,35 @@ def inspect_df(df, max_lag=None):
     NoNumericColumnsError
         If no numeric column is left once non-numeric columns (dates, labels,
         timedeltas) are dropped. Subclass of ``ValueError``.
+    ValueError
+        If two columns share a name (duplicated datetime or timedelta
+        columns, which are left out anyway, are allowed; duplicated string or
+        category columns are not), or ``max_lag`` is negative.
+    TypeError
+        If ``max_lag`` is not a number.
     """
-    if max_lag is not None and max_lag < 0:
-        raise ValueError(f"max_lag must be >= 0, got {max_lag}")
+    if max_lag is not None:
+        try:
+            negative = max_lag < 0
+        except TypeError:
+            raise TypeError(
+                f"max_lag must be a non-negative integer or None, got "
+                f"{type(max_lag).__name__} {max_lag!r}"
+            ) from None
+        if negative:
+            raise ValueError(f"max_lag must be >= 0, got {max_lag}")
     # Booleans become 0/1 (numeric_frame). Any other non-numeric column (a
     # date, a label) is left out of everything, since discrete detection fails
     # on strings and discovery cannot read it either, and named in a warning.
-    df = numeric_frame(df)
+    duplicated = df.columns[df.columns.duplicated()].unique()
+    try:
+        df = numeric_frame(df)
+    except (ValueError, TypeError, AttributeError) as exc:
+        if not len(duplicated):
+            raise
+        # With a duplicated name, df[c] is a frame, which numeric_frame's
+        # per-column checks cannot read.
+        raise _duplicate_columns_error(duplicated) from exc
     left_out = non_numeric_columns(df)
     non_numeric = [str(c) for c in left_out]
     if left_out:
@@ -790,11 +878,15 @@ def inspect_df(df, max_lag=None):
             f"{non_numeric}). Encode or convert them (e.g. strip thousands "
             f"separators)."
         )
+    if df.columns.duplicated().any():
+        # Column lookups by name would return frames, not series.
+        raise _duplicate_columns_error(df.columns[df.columns.duplicated()].unique())
     data = _data_block(df)
 
     # Facts are measured on the numeric, non-constant columns.
     numeric = df.select_dtypes(include=[np.number])
     arr = numeric.to_numpy(dtype=np.float64)
+    infinite_warning = _warn_infinite(numeric, arr)
 
     suggested = max_lag if max_lag is not None else _suggested_max_lag(arr)
     # The linearity check's polynomial test and the two checks below fit lagged
@@ -839,6 +931,7 @@ def inspect_df(df, max_lag=None):
         "recommendation": recommendation,
         "cost_class": cost_class,
         "warnings": _warnings(df, data, non_numeric)
+        + infinite_warning
         + _gap_fill_warning(facts, gap_filled, len(check_arr), len(arr))
         + (
             [
@@ -912,8 +1005,9 @@ def discover_df(
     (or a name only tigramite has, such as ``"gpdc"``) runs tigramite's own
     test. ``alpha`` sets PCMCI's ``alpha_level`` and
     PCMCI+/LPCMCI's ``pc_alpha``; they take no ``include_C`` or ``c_preset``.
-    They need complete data; ``impute="var_em"`` (with optional
-    ``impute_kwargs``) fills it first.
+    ``impute`` / ``impute_kwargs`` go to ``run_pcmci`` / ``run_pcmciplus``
+    (``None``, ``"pairwise_complete"``, ``"mi"``, ``"var_em"``); LPCMCI takes
+    ``"var_em"`` only.
 
     Any other name registered with
     :func:`~causalts.algorithms.register_algorithm` (or installed as an
@@ -925,11 +1019,14 @@ def discover_df(
     :func:`~causalts.algorithms.run_algorithm` directly.
 
     To run a recommendation from :func:`recommend_config`, call
-    ``discover_df(df, algorithm=rec["algorithm"], ci_test=rec["ci_test"], ...)``
-    for the CDNOTS graph, or ``algorithm=rec["refine"], **rec["refine_params"]``
-    (with the same ``ci_test``, ``max_lag``, ``include_C`` and ``c_preset``) to
-    build that same CDNOTS candidate and refine it in one call. Skip the
-    refinement when ``rec["refine"]`` is None (``max_lag`` 0).
+    ``discover_df(df, algorithm=rec["algorithm"], ci_test=rec["ci_test"], ...,
+    **rec["params"])`` for the CDNOTS graph (``params`` carries
+    ``impute="var_em"`` when the data have gaps), or
+    ``algorithm=rec["refine"], **rec["refine_params"]`` (with the same
+    ``ci_test``, ``max_lag``, ``include_C`` and ``c_preset``) to build that same
+    CDNOTS candidate and refine it in one call. Skip the refinement when
+    ``rec["refine"]`` is None (``max_lag`` 0). GRACE refines lagged edges only:
+    put back the CDNOTS graph's lag-0 edges with :func:`merge_lag0`.
 
     Parameters
     ----------
@@ -965,8 +1062,12 @@ def discover_df(
         are passed; if ``ci_test`` is passed to GRACE-SS with
         ``use_ci_skeleton=False``; or if ``ci_test="cmiknn-mixed"`` is used
         with CEDAR or GRACE-SS, which do not track discrete columns.
+    NonNumericColumnsError
+        If a column holds text or categories that do not convert to numbers
+        (subclass of both ``ValueError`` and ``TypeError``).
     """
     df = numeric_frame(df)
+    _raise_unreadable_columns(df)
     from .baselines import BASELINE_ALGORITHMS, run_baseline
 
     if algorithm in BASELINE_ALGORITHMS:

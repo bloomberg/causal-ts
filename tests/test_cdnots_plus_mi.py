@@ -59,6 +59,7 @@ def _same(r0, r1):
     [
         {},
         {"addback_alpha": 1e-4, "veto_alpha": 1e-3},
+        {"c_condition": "always"},
         {"num_lags": 2, "lag_verify": True},
     ],
 )
@@ -102,7 +103,7 @@ def test_mi_parcorr_runs_on_gaps_and_records_impute_info():
     assert r1.cg_tig[0, 1, 1] and r1.cg_tig[1, 2, 1]
 
 
-def test_mi_with_refinement_runs():
+def test_mi_with_refinement_and_c_condition_runs():
     df = _chain(4, T=250, rate=0.3)
     res = _quiet(
         run_cdnots_plus,
@@ -113,8 +114,10 @@ def test_mi_with_refinement_runs():
         impute_kwargs=MI,
         addback_alpha=1e-4,
         veto_alpha=1e-3,
+        c_condition="always",
     )
     assert res.impute_info["impute"] == "mi"
+    assert res.c_condition_active
 
 
 def test_mi_raft_runs_with_d2_pooling():
@@ -309,6 +312,8 @@ def test_mi_rejects_what_cdnots_rejects():
         )
     with pytest.raises(NotImplementedError, match="discrete"):
         run_cdnots_plus(df, _parcorr(), impute="mi", discrete_cols=["a"])
+    with pytest.raises(ValueError, match="block_id"):
+        run_cdnots_plus(df, _parcorr(), impute="mi", block_id=np.repeat([0, 1], 60))
     with pytest.raises(NotImplementedError, match="not supported"):
         run_cdnots_plus(df, GCMI(np.zeros((10, 3)), device="cpu"), impute="mi")
     with pytest.raises(ValueError, match="no Rubin pooling rule"):

@@ -6,6 +6,7 @@
 import csv
 import itertools
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -166,7 +167,7 @@ def test_declined_precision_falls_back_to_the_existing_ols_path():
 
     Falling back to ``_compute_parcorr`` (the ``method="ols"`` computation,
     unchanged since before this class supported a precision path at all)
-    sidesteps that entire design problem. The fallback runs
+    sidesteps that entire design problem. Now the fallback runs
     ``_compute_parcorr`` in ``_get_array_hash``'s canonical order (sorted X/Y
     and Z), clipped to [-1, 1] and on CPU, so it equals ``method="ols"`` for a
     canonically ordered call like the one below; another ordering of the same
@@ -728,3 +729,84 @@ def test_cpu_cache_entries_are_not_cuda_entries(tmp_path, method):
     for X, Y, Z in [(0, 2, [1]), (0, 3, [1]), (1, 3, [0, 2])]:
         key = (f"{ci.method}-{ci._get_array_hash(X, Y, Z)}", ci.param_hash)
         assert key not in ci.pvalue_cache
+
+
+def test_dataframe_input_error_names_the_type_and_the_fix():
+    import pandas as pd
+
+    df = pd.DataFrame(np.random.default_rng(0).normal(size=(50, 3)))
+    with pytest.raises(TypeError, match=r"got DataFrame.*df\.to_numpy\(\)"):
+        ParCorr(df)
+    with pytest.raises(TypeError, match=r"got list\.$"):
+        ParCorr([[1.0, 2.0], [3.0, 4.0]])
+
+
+def test_batch_test_on_nan_data_raises_a_clear_error():
+    X = np.random.default_rng(0).normal(size=(200, 3))
+    X[5, 0] = np.nan
+    t = ParCorr(X)
+    assert not t.enable_batching
+    # A query already answered (scalar path) still comes from the cache.
+    p = t(0, 1, [2])
+    assert t.batch_test([(0, 1, [2])]) == [p]
+    assert t.batch_test([]) == []
+    with pytest.raises(ValueError, match="batch_test needs NaN-free data"):
+        t.batch_test([(0, 2, [1])])
+    t_fast = ParCorr(X, enable_caching=False)
+    with pytest.raises(ValueError, match="batch_test needs NaN-free data"):
+        t_fast.batch_test([(0, 2, [1])])
+    # method="ols" with caching returned NaN p-values here and still does (a
+    # call that works today must not start raising); it now warns.
+    t_ols = ParCorr(X, method="ols")
+    with pytest.warns(UserWarning, match="for queries whose columns contain NaN"):
+        res = t_ols.batch_test([(0, 2, [1])])
+    assert np.isnan(res[0][0])
+    # Queries that do not touch the NaN column get finite p-values: no warning,
+    # whether the NaN column is X, Y, in Z, or absent.
+    X4 = np.random.default_rng(1).normal(size=(200, 4))
+    X4[5, 3] = np.nan
+    t_ols4 = ParCorr(X4, method="ols")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = t_ols4.batch_test([(0, 1, [2]), (1, 2, [])])
+    assert all(np.isfinite(p) for p, _ in res)
+    for query in [(3, 1, [2]), (0, 3, []), (0, 1, [2, 3])]:
+        with pytest.warns(UserWarning, match="columns contain NaN"):
+            res = t_ols4.batch_test([query])
+        assert np.isnan(res[0][0])
+    # Without caching, every method takes the precision fast path, which
+    # already failed (TypeError) on NaN data: now the same clear ValueError.
+    t_ols_fast = ParCorr(X, method="ols", enable_caching=False)
+    with pytest.raises(ValueError, match="batch_test needs NaN-free data"):
+        t_ols_fast.batch_test([(0, 2, [1])])
+
+
+def test_inf_in_an_untested_column_error_names_the_column():
+    from causalts.ci_tests import KCI
+
+    X = np.random.default_rng(0).normal(size=(100, 4))
+    X[3, 3] = np.inf
+    # Still an AssertionError (kept for callers that catch it); clearer text.
+    for cls in (ParCorr, KCI):
+        with pytest.raises(AssertionError, match=r"Inf in column\(s\) \[3\]"):
+            cls(X)
+
+
+def test_nan_column_flags_follow_data_assignment():
+    import warnings
+
+    X = np.random.default_rng(1).normal(size=(120, 4))
+    t = ParCorr(X, method="ols")
+    assert not t._has_nan and not t._nan_cols.any()
+    Xn = X.copy()
+    Xn[7, 3] = np.nan
+    t.data = Xn
+    assert t._has_nan and t._nan_cols.tolist() == [False, False, False, True]
+    # Only a query using column 3 warns; the flags are not rescanned per call.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        t.batch_test([(0, 1, [2])])
+    with pytest.warns(UserWarning, match="queries whose columns contain NaN"):
+        t.batch_test([(0, 3, [1])])
+    t.data = X
+    assert not t._has_nan and not t._nan_cols.any()

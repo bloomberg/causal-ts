@@ -17,6 +17,7 @@ from causalts.regime import (
     HMMRegimeDetector,
     KSRegimeDetector,
     LeveneRegimeDetector,
+    PeltRegimeDetector,
 )
 from causalts.regime.changepoint import (
     _auto_switch_cost,
@@ -353,6 +354,26 @@ def test_ensemble_detector_constant_signal_and_short_series():
         det.assign(pd.DataFrame({"a": np.zeros(30)}))
 
 
+def test_ensemble_detector_warns_on_unknown_features_and_keeps_known_ones():
+    with pytest.warns(UserWarning, match="unknown feature\\(s\\) 'skewness'"):
+        det = EnsembleRegimeDetector(
+            n_regimes=2,
+            features=("skewness", "variance"),
+            window=40,
+            pen=20,
+            min_segment=30,
+        )
+    # The known feature still runs, as before the warning was added.
+    df = _var_shift()
+    assert _near(det._find_breakpoints(det._get_signal(df)), CP, 15)
+
+
+def test_ensemble_detector_known_features_do_not_warn():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        EnsembleRegimeDetector(features=("mean", "variance", "slope", "kurtosis"))
+
+
 # ---------------------------------------------------------------------------
 # HMM
 # ---------------------------------------------------------------------------
@@ -423,3 +444,41 @@ def test_hmm_detector_sticky_decoding_limits_switches():
     labels = det.assign(df)
     # Without the penalty the 10-step blocks give ~29 switches.
     assert 0 < int((np.diff(labels) != 0).sum()) <= T // 100
+
+
+@pytest.mark.parametrize("n", [5, 120, 499])
+def test_pelt_short_series_raises_value_error(n):
+    """A series shorter than min_size raised a bare KeyError."""
+    df = pd.DataFrame({"a": np.random.default_rng(0).normal(size=n)})
+    with pytest.raises(
+        ValueError, match=f"min_size=500 samples, but the signal has {n}"
+    ):
+        PeltRegimeDetector().detect_segments(df)
+    with pytest.raises(ValueError, match="min_size=500"):
+        PeltRegimeDetector().assign(df)
+
+
+def test_ensemble_short_profile_raises_value_error():
+    """Rolling profiles shorter than PELT's min_size raised a bare KeyError."""
+    # One row fewer than the bound raises; exactly the bound runs.
+    df = pd.DataFrame({"a": np.random.default_rng(0).normal(size=123)})
+    with pytest.raises(ValueError, match="at least 124 rows"):
+        EnsembleRegimeDetector().detect_segments(df)
+    df = pd.DataFrame({"a": np.random.default_rng(0).normal(size=124)})
+    EnsembleRegimeDetector().detect_segments(df)
+
+
+def test_classify_breakpoints_labelling_rule():
+    """Pin the documented rule: time order with few segments, mean rank
+    otherwise; the label only looks at segment means."""
+    sig = np.r_[np.full(10, 5.0), np.full(10, 0.0)]
+    # Two segments, n_regimes=3: time order, although the first has the higher mean.
+    assert [s.regime for s in _classify_breakpoints(sig, [10], 3)] == [0, 1]
+    sig = np.r_[np.full(10, 5.0), np.full(10, 0.0), np.full(10, 9.0), np.full(10, 1.0)]
+    # Four segments, n_regimes=2: quantile bins of the means.
+    assert [s.regime for s in _classify_breakpoints(sig, [10, 20, 30], 2)] == [
+        1,
+        0,
+        1,
+        0,
+    ]

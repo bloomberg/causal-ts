@@ -138,6 +138,7 @@ def test_discover_json_names_and_flags_the_c_node(tmp_path, trend_csv):
         {k: e[k] for k in ("source", "target", "lag")} for e in edges
     ]
     assert any(e.get("c_node") for e in edges)
+    assert out["c_node_names"] == out["c_node_labels"] == ["C_lin"]
     diag = out["diagnostics"]
     assert diag["contemporaneous"] == 0 and diag["self_loops"] == 0
     assert diag["n_edges"] == int(g[:2, :2].astype(bool).sum())
