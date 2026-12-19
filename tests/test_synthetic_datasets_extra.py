@@ -268,3 +268,30 @@ def test_topology_scp_raises_when_no_attempt_passes():
         sd.topology_scp(
             "erdos_renyi", seed=0, n_vars=4, T=50, max_std_ratio=1e-6, max_tries=2
         )
+
+
+@pytest.mark.parametrize(
+    "name, knob, value",
+    [
+        ("scale_free", "ba_m", 3),
+        ("scale_free_dense", "ba_m", 3),
+        ("erdos_renyi", "er_p", 0.1),
+        ("erdos_renyi_dense", "er_p", 0.1),
+        ("small_world", "ws_k", 4),
+        ("small_world_dense", "ws_k", 4),
+    ],
+)
+def test_topology_preset_rejects_its_fixed_knob_clearly(name, knob, value):
+    # Passing the knob a preset fixes always failed; the message now names
+    # topology_scp instead of "got multiple values for keyword argument".
+    with pytest.raises(TypeError, match=rf"{name}\(\) fixes {knob}=.*topology_scp"):
+        getattr(sd, name)(seed=0, n_vars=6, T=50, **{knob: value})
+
+
+def test_small_world_preset_equals_ws_k_2():
+    # NetworkX uses ws_k // 2 neighbours per side, so the preset's ws_k=3 is
+    # the same graph and data as ws_k=2 (documented in the docstring).
+    a = sd.small_world(seed=1, n_vars=8, T=100)
+    b = sd.topology_scp("small_world", seed=1, n_vars=8, T=100, ws_k=2)
+    np.testing.assert_array_equal(a["ground_truth"], b["ground_truth"])
+    np.testing.assert_array_equal(a["df"].to_numpy(), b["df"].to_numpy())

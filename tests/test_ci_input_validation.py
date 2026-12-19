@@ -137,12 +137,12 @@ def test_stratified_wrapper_rejects_inf_in_a_row_without_a_stratum():
 @pytest.mark.parametrize("enable_caching", [True, False])
 def test_parcorr_gpu_batch_test_rejects_inf(enable_caching):
     """batch_test (CDNOTS's default path) bypasses __call__."""
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
     data = _dependent()
     data[:10, 2] = np.nan  # skips the constructor's check
     data[50, 1] = np.inf
-    ci = ParCorrGPU(data, device="cpu", enable_caching=enable_caching)
+    ci = ParCorr(data, device="cpu", enable_caching=enable_caching)
     with pytest.raises(ValueError, match="infinite"):
         ci.batch_test([(0, 2, []), (0, 1, [2])])
 
@@ -179,12 +179,12 @@ def test_stratified_wrapper_leaves_inf_to_a_tolerant_inner_test(name, Z):
 
 def test_stratified_wrapper_uses_the_inner_tests_inf_check(monkeypatch):
     """Wrapped parcorr-gpu keeps its O(k) check from cached flags."""
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
     from causalts.ci_tests.stratified_cit import StratifiedCIT
 
     data = _dependent()
     data[:, 2] = np.arange(300) % 2
-    inner = ParCorrGPU(data, device="cpu")
+    inner = ParCorr(data, device="cpu")
     ci = StratifiedCIT(data, [2], inner)
     calls = []
     real = inner._reject_inf
@@ -199,7 +199,7 @@ def test_stratified_wrapper_uses_the_inner_tests_inf_check(monkeypatch):
 
 
 def test_unset_data_keeps_the_data_not_set_error():
-    """The inf check must not preempt the clear error for missing data."""
+    """The inf check must not replace the clear error for missing data."""
     from causalts.ci_tests.causallearn_tests import CausalLearnFisherZ
 
     with pytest.raises(ValueError, match="Data not set"):
@@ -209,9 +209,9 @@ def test_unset_data_keeps_the_data_not_set_error():
 @pytest.mark.parametrize("caching", [True, False])
 def test_parcorr_gpu_with_data_unset_raises_instead_of_reusing_old_data(caching):
     """Setting .data to None left the old covariance cached, so tests kept answering."""
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
-    ci = ParCorrGPU(np.ones((50, 3)).cumsum(0), device="cpu", enable_caching=caching)
+    ci = ParCorr(np.ones((50, 3)).cumsum(0), device="cpu", enable_caching=caching)
     ci.data = None
     with pytest.raises(ValueError, match="Data not set"):
         ci(0, 1, [2])
@@ -229,13 +229,19 @@ def test_numpy_unsigned_indices_still_work(name):
     assert 0 <= p <= 1
 
 
-@pytest.mark.parametrize("name", ["parcorr", "cmiknn"])
-def test_run_test_raw_without_z_matches_an_empty_conditioning_set(name):
+@pytest.mark.parametrize(
+    "Z, expected",
+    [(2, [0, 1, 2]), (np.int64(2), [0, 1, 2]), (None, [0, 1]), ([], [0, 1])],
+)
+def test_test_columns_accepts_a_scalar_conditioning_set(Z, expected):
+    from causalts.ci_tests.cit_test import _test_columns
+
+    assert _test_columns(0, 1, Z) == expected
+
+
+def test_scalar_conditioning_column_is_checked_for_inf():
+    """An int conditioning set's column still gets the inf check."""
     data = _dependent()
-    x, y = data[:, :1], data[:, 1:2]
-    ci = create_ci_test(name, data)
-    empty = ci.run_test_raw(x, y, np.empty((len(x), 0)))
-    assert create_ci_test(name, data).run_test_raw(x, y) == empty
-    # z=None and an empty z are the same test, so they share one cache entry
-    assert ci.run_test_raw(x, y) == empty
-    assert len(ci.pvalue_cache) == 1
+    data[50, 2] = np.inf
+    with pytest.raises(ValueError, match="infinite"):
+        _make("kci", data)(0, 1, 2)

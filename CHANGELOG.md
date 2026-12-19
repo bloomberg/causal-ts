@@ -11,6 +11,84 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+* One-file HTML report of a discovery run: `result.report(path, df=None, ...)`
+  and `causal-ts discover --report` (optionally with the interactive viewer,
+  `--report-interactive`). Settings, data-health facts, the graph, an edge table
+  and a p-value histogram, with no external CSS or JavaScript by default.
+* `result.explain_edge(source, target, lag=None)` on CDNOTS, CDNOTS+ and Cedar
+  results: why an edge is present or absent and how it was oriented, read from
+  what each stage recorded (nothing is re-tested).
+* Graph converters: `result.to(fmt)` and `causalts.convert` export a result or a
+  bare graph to networkx, tigramite, causal-learn, DOT, GraphML, an edge table
+  or JSON, with `from_*` importers.
+* `result.algorithm` records the producing algorithm by its CLI name.
+* `causalts.utils.pag_metrics.evaluate_pag`: score a PAG endpoint by endpoint.
+* `run_jpcmciplus`: a wrapper for tigramite's J-PCMCI+, and `run_lpcmci` exposes
+  LPCMCI's cost options (`max_pds_set`, ...).
+* `block_id=` on `run_cdnots` and `run_cdnots_plus` for pooled multi-dataset
+  input: the lag embedding shifts within blocks, so no row spans a seam.
+* `run_cdnots_plus(c_condition="always")` conditions every CI test between
+  observed variables on the lag-0 C columns.
+* Synthetic stochastic-process datasets where value-based CI tests fail
+  (`causalts.synthetic_data.process_datasets`).
+* Docs: an *Extending causal-ts* guide (`docs/extending.md`) with runnable
+  plugin examples in `examples/extending/` (a custom algorithm, a custom CI
+  test, a small benchmark), and a *Converting graphs* page (`docs/convert.md`).
+* Docs tooling: `docs/scripts/run_notebooks.py` executes the example notebooks
+  (a fast set by default), `check_version.py` checks the version the docs show,
+  and `check_internal_links.py` checks links between pages. A strict docs-build
+  workflow (`sphinx-build -W`) runs on pull requests.
+* `load_dataset("tutorial")` (`tutorial_system`): the six-variable system
+  behind the rebuilt tutorial, with one lag-0 link, one nonlinear link, a time
+  trend in one variable and a planted lagged effect whose true value is
+  returned. `tutorial.ipynb` is rebuilt around it: inspect, discover, read
+  and score the graph, a CI-test overview, CDNOTS+ with REAP, background
+  knowledge and one native effect estimate; it runs in seconds on a CPU.
+* "Open in Colab" badges on the example notebooks. A first code cell installs
+  causal-ts from the GitHub `main` branch, with the extras the notebook needs,
+  only when it runs in Google Colab.
+* `generate_scp`, a benchmark generator for structural causal processes: one
+  call sets the mechanism (linear, nonlinear, MLP, threshold, spline,
+  interaction), the topology, the noise regime, latent confounding, an optional
+  interaction add-on, interventional blocks and three coefficient knobs
+  (`auto_range`, `no_self_frac`, `coupling_scale`). All options are off by
+  default. Also `generate_noise_scp`, `subsample_scp`, `select_common_seeds`
+  and `make_confounding_plan`.
+* `causalts.plotting.plot_interactive` and `CausalResult.plot_interactive()`:
+  an interactive graph viewer (Cytoscape.js from a pinned CDN build with an
+  SRI hash, or a local copy via `js_source=` for offline pages). Summary mode
+  merges the lags of one link into one labelled edge; time-series mode shows
+  `X(t-k)` columns. Hover tooltips list each lag's mark and statistics; search,
+  lag and threshold filters, neighbourhood highlighting and a C-node toggle; a
+  settings panel (theme, sizes, label position, edge colour by statistic,
+  layout); PNG and HTML export, and exported positions reusable through
+  `load_positions`. Renders inline in Jupyter and saves to one HTML file. No new
+  dependency. New example `plotting_interactive.ipynb`; the tutorial and the API
+  reference notebook demo it.
+* A NumPy backend for the array CI tests (`ParCorr`, `GCMI`, `KCI`, `SplitKCI`,
+  `RCoT`, `DFCIT`, `LinSig`, `CMIknn`, `CMIknnMixed`): `backend="auto"` (the
+  default), `"numpy"` or `"torch"` on the classes and `create_ci_test`, and
+  `causal-ts discover --ci-backend`. `"auto"` runs NumPy on the CPU and torch
+  on a GPU. New example `ci_backends.ipynb`: choosing, pinning and recording the
+  backend, and how close and how fast the two are on the CPU.
+* `device="auto"` for the array CI tests: the first call times a few CI tests on
+  CPU and CUDA and keeps the faster device. `probe_device` and `device_record`
+  report the choice. With `device=None` (the default) on a CUDA machine, `kci`,
+  `splitkci`, `cmiknn`, `cmiknn-mixed` and `dfcit` move to CUDA only above
+  per-test row counts where CUDA was faster.
+* `parcorr-hac` (`ParCorrHAC`): partial correlation with a HAC (Bartlett) variance,
+  for autocorrelated or heteroskedastic residuals where `parcorr`'s t-test is
+  over-confident.
+* `resolve_ci_test(name)` returns a `CITestSpec` (registry name, the name as given,
+  and whether the test is linear, takes `discrete_cols` or is expensive);
+  `ci_test_class(name)` gives the class; `list_ci_tests(aliases=True)` also lists
+  the former names. `register_ci_test` takes `override=`, `linear=`,
+  `auto_discrete_cols=` and `expensive=`.
+* The PCMCI wrappers take `"tigramite:<name>"` (e.g. `"tigramite:parcorr"`,
+  `"tigramite:cmiknn"`) for tigramite's own CI test, in Python and in
+  `causal-ts discover --ci-test`.
+* `CMIknn` (`"cmiknn"`) takes `knn=` as an alias of `k=`, and `workers=` (numba
+  threads for the neighbour counts).
 * `causal-ts discover --knowledge PATH` reads background knowledge from a JSON
   file (forbidden and required edges with lag ranges, exogenous and sink
   variables, tiers, ancestor constraints) and passes it to `cdnots`, `cdnots+`,
@@ -42,7 +120,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `run_cdnots_plus`, `run_cedar` (experimental), `run_pcmci` and `run_pcmciplus`, and
   `--impute mi` in the CLI. `causalts.imputation.mi_impute` draws completions from a
   Bayesian VAR and `MIPooledCIT` pools each CI test over them (Rubin's rules for
-  `ParCorrGPU`; experimental pooled p-values for the nonlinear tests). Assumes data
+  `ParCorr`; experimental pooled p-values for the nonlinear tests). Assumes data
   missing at random. `causalts.imputation` is now a package (same imports) with
   `mi_bands`, an experimental spline imputer and `plot_imputation`.
 * `run_pcmci` and `run_pcmciplus` take `impute="pairwise_complete"`, `"mi"` or
@@ -130,6 +208,118 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+* `CausalResult.to_marks()`, `plot()` and `to_binary(undirected=...)` read a
+  numeric `cg_tig` (e.g. a plugin's weights; float, int, complex, or an object
+  array of numbers) as its finite, nonzero cells, so a NaN cell is no longer an
+  edge; `to_binary()` with no arguments still returns `cg_tig` unchanged.
+* A custom `c_array` whose length differs from the data's rows now raises
+  `ValueError` in Cedar and the local skeleton search instead of being padded
+  or cut, as CDNOTS already did.
+* CDNOTS / CDNOTS+ `pvalue_matrix` (and `plot_pvalues`, the CLI's `pvalues.npy`)
+  holds each link's largest p-value over the conditioning sets tested, the one
+  that decides whether the link is kept (it held the smallest).
+* The `dowhy` extra needs `dowhy>=0.13`.
+* The test suite runs in parallel by default (`pytest -n auto`); `-n 0` runs it
+  serially. The `dev` extra adds `nbformat` and `nbclient`.
+* Docs: the API reference covers the new discovery, data, plotting, lead-lag
+  and confounders functions; `llms.txt` is rewritten against the current API;
+  `CONTRIBUTING.md` gains *Adding a CI test* and *Docs CI* sections.
+* Example notebooks refreshed against this release: Graphviz-free `"auto"`
+  layouts, the current CI-test names and options, and re-run outputs (the
+  tutorial's p-value column now shows each link's largest p-value). The
+  example notebooks marked `slow` or `skip_ci` in their metadata are left out
+  of the per-PR notebook run.
+* `result.plot()` fills C nodes with a colour of their own (theme key
+  `c_node`, the interactive viewer's C-node yellow), since the algorithm adds
+  them. Passing `special_nodes` or `val_matrix` keeps the previous look, as
+  does Cedar's plot, which colours nodes by its `val_matrix` by default.
+* `dfcit` and `linsig` are now marked slow per call (`CITestSpec.expensive`),
+  like `kci` and the `cmiknn` tests; at T=2000 they cost as much per call as
+  `kci`. `inspect_df` reports `cost_class="expensive"` for them.
+* `inspect_df` / `causal-ts inspect` now call data nonlinear when one lagged
+  pair is significant after correcting for all lagged pairs, instead of when
+  RESET rejects in more than 20% of pairs. A single strong nonlinear link
+  (such as `1.2*cos(X2(t-2))` in an otherwise linear system) now gets
+  `raft`; before it got `parcorr`. `check_linearity` adds a polynomial test
+  given every variable's past and a quadratic trend (each pair must pass both
+  an F-test and an HC3 robust Wald test), combined across pairs by Simes at
+  `global_alpha=0.01`; inspect tests lags 0 to min(suggested max lag, 3),
+  not 0 to 1, and controls for 5 past lags (`control_lag`). Over 83
+  simulated linear settings (50 seeds each, including trends, random walks,
+  heavy tails, GARCH noise and VAR orders up to 5) it flags at most 6% of
+  runs in any setting (the old rule flagged 36% on average), and it catches
+  85% of runs across 25 nonlinear settings (was 20%). Lag-0 pairs are left
+  out of the new test, since with non-Gaussian noise a linear contemporaneous
+  link reads as curved; links acting only at lag 0, and any link at T=200, are
+  caught less often. With `max_lag=0`, too few complete rows or only binary
+  or constant causes, it falls back to the 20% rule and warns. New keys:
+  `global_pvalue`, `any_nonlinear`, `is_nonlinear`, `strongest`, per-pair
+  `poly_pvalue`, the `control_lag` parameter, and `global_pvalue`, `strongest`, `max_lag` in
+  `facts["linearity"]`; `fraction_nonlinear` now spans the tested lags.
+* `apply_confounding`: `ground_truth_ancestral` closes every path whose interior
+  is latent (chains of any length, not one hidden node); paths whose summed lag
+  exceeds `max_lag` are left out and listed in `ancestral_truncated_pairs`.
+  Each latent keeps two observed children, `confound_fraction` is a share of
+  what can be hidden (nested across fractions), and `confounder_plan=` (from
+  `make_confounding_plan`) fixes the latents across bundles.
+* Without Graphviz, the Graphviz layouts (`neato`, the default, and `fdp`,
+  `sfdp`, `dot`, ...) of `plot_graph` and `compare_graphs` fall back to the
+  `auto` layout instead of a circle, still with a warning (above 500 nodes they
+  stay circular). Plots on machines with Graphviz do not change.
+* Docs: the examples gallery has a Visualization section, and `plotting.ipynb`
+  is split into graph plotting, `plotting_evaluation.ipynb`,
+  `plotting_lags.ipynb` and `plotting_data.ipynb`. The CEDAR and GRACE deep
+  dives are grouped under Algorithm Deep Dives at the end of the page.
+* PyTorch and PyTorch Lightning are now optional. `pip install causalts` no longer
+  installs them: CDNOTS, CDNOTS+, Cedar, REAP, the PCMCI wrappers and every CI test
+  (on its NumPy backend) run without them. `pip install "causalts[torch]"` adds the
+  torch backend of the CI tests (GPU); `pip install "causalts[grace]"` adds torch and
+  Lightning for GRACE's neural gates (`run_grace`, `grace-ss`), which raise an
+  `ImportError` naming the extra when they are missing.
+* `backend="auto"` picks NumPy on the CPU, also when torch is installed. Deterministic
+  tests give the same p-values up to float rounding. The randomised tests (`rcot`,
+  `splitkci`, `dfcit`) draw NumPy's random streams, so their p-values for a given seed
+  (and possibly the edges found) differ from earlier releases; `backend="torch"` gives
+  the previous values. CDNOTS's kernel orientation score follows the CI test's backend.
+* The CI-test classes and modules lose their `GPU` / `_gpu` suffix, since they run on
+  the CPU too: `ParCorrGPU` is now `ParCorr`, `CMIknnGPU` is `CMIknn`,
+  `CMIknnMixedGPU` is `CMIknnMixed`, `KCIGPU` is `KCI`, `SplitKCIGPU` is `SplitKCI`,
+  `DFCITGPU` is `DFCIT`, `GCMIGPU` is `GCMI`, `RCOTGPU` is `RCoT` and `LinSigCIGPU` is
+  `LinSig`; `causalts.ci_tests.parcorr_gpu` is now `causalts.ci_tests.parcorr`, and so
+  on (`pyRcot_gpu` is `rcot`). The old names and module paths still work, with a
+  `FutureWarning`, and objects pickled under them still load.
+* One registry name per CI test, with the device and backend deciding where it runs:
+  `"parcorr"` now builds `ParCorr` (it was the CPU `PartialCorr`), `"cmiknn"` builds
+  `CMIknn` (it was `CMIKNN`) and `"cmiknn-mixed"` is the new name of
+  `"cmiknn-mixed-gpu"`. `"parcorr-gpu"`, `"cmiknn-gpu"` and `"cmiknn-mixed-gpu"`
+  still work as aliases, with a `FutureWarning`. On the CPU, `ParCorr`'s p-values agree
+  with `PartialCorr`'s to about 1e-6. The CLI's default `--ci-test` is `parcorr`, and
+  `inspect` / `recommend_config` print the new names.
+* With the PCMCI algorithms (`run_pcmci`, `run_pcmciplus`, `run_lpcmci`,
+  `run_tigramite`, `discover_df`, `causal-ts discover --algorithm pcmci...`), a
+  causal-ts CI-test name means the causal-ts test, run through an adapter; `"parcorr"`,
+  `"cmiknn"` and `"gsquared"` ran tigramite's tests before. The default (no
+  `ci_test`) is now the causal-ts `"parcorr"` too. Use `"tigramite:<name>"` for
+  tigramite's own test; names only tigramite has (`"gpdc"`, `"robust_parcorr"`, ...)
+  work as before. `run_rpcmci` keeps `"tigramite:parcorr"` as its default and takes
+  tigramite tests only. `ci_kwargs` the causal-ts test does not take, and capitalised
+  spellings such as `"ParCorr"`, now raise `ValueError` pointing to
+  `"tigramite:<name>"`. `info["ci_test"]` and `summary.json` (`ci_test_provider`)
+  record which library's test ran.
+* GRACE's default candidate-graph test is `ParCorr` on every machine (it was
+  `PartialCorr` without CUDA).
+* `register_ci_test` refuses a built-in name or alias unless `override=True`.
+* `CMIknn` (`"cmiknn"`) runs its shuffle test as tigramite's `CMIknn` does (the same
+  Z-neighbours, ties broken by row index, each surrogate jittered and re-ranked), so
+  the NumPy and torch backends give the same p-value for a seed. p-values of
+  conditional queries change for a given seed, and earlier cached results are not
+  reused.
+* Faster CI tests on the CPU: numba kernels for `cmiknn` and `cmiknn-mixed`
+  neighbour counts, a partial eigensolve for `kci`, and faster `linsig`, `splitkci`,
+  `gcm`, `wgcm`, `raft` and `rift`. `dfcit` sums its permutation statistics in
+  O(n^2) memory (at n=3000, 4 MiB instead of 3.35 GiB). p-values are unchanged.
+* `GCMI` (`"gcmi"`) on the torch backend draws its tie-breaking jitter from NumPy's
+  generator, so both backends agree on tied data; torch p-values on tied data change.
 * SplitKCI wild-bootstrap p-value computation (`_wild_bootstrap_pvalue`, used when
   `pval_method="bootstrap"` / `"wild_bootstrap"`) now evaluates the quadratic form
   `((Q @ KL) * Q).sum(dim=1) / n**2` after computing `KL = K * L` once outside the
@@ -179,16 +369,74 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 * `compare_graphs`: the default `legend_loc="best"` also avoids edges and lag labels,
   and moves the legend below the graph when no spot inside the axes is clear.
 
+### Removed
+
+* `PartialCorr`, `CMIKNN` and their base `CondIndTest`, with the module
+  `causalts.ci_tests.independence_tests_base`: copies of tigramite code. Importing
+  them raises an `ImportError` naming the replacement: `ParCorr` / `CMIknn` (or the
+  names `"parcorr"` / `"cmiknn"`), tigramite's own tests via
+  `ci_test="tigramite:parcorr"` / `"tigramite:cmiknn"`, or `CIT_Base` to write a
+  causal-ts CI test. Tests built as `"parcorr"` / `"cmiknn"` no longer have
+  `CondIndTest` methods such as `run_test_raw`.
+* The deprecated `sigkci` name, `SigKCIGPU` class and `causalts.ci_tests.sigkci_gpu`
+  module: use `linsig` / `LinSig`. Each raises an error that says so.
+
 ### Fixed
 
-* `causal-ts discover` writes `edge_marks.npy` for every algorithm (CDNOTS,
-  CDNOTS+, Cedar and GRACE-SS included) and gives every `--json` edge its `mark`,
-  looked up by numeric index so C-node edges and column names that collide with
-  C labels stay attached to the right edge. An unoriented lag-0 edge stays listed
-  in both directions, now each with `"mark": "o-o"`, so it can be told apart from
-  a two-cycle; `n_edges` still counts graph cells. Marks the binary graph does
-  not hold (`x-x`, or an `o-o` it dropped) are listed in `unresolved_links`, as
-  tigramite runs already did (#276).
+* `causal-ts discover` writes `edge_marks.npy` for every algorithm (before, only
+  tigramite runs and GRACE / baseline runs with lag-0 edges did) and gives every
+  `--json` edge its `mark`, looked up by numeric index so C-node edges and column
+  names that collide with C labels stay attached to the right edge. An
+  unoriented lag-0 edge stays listed in both directions, now each with
+  `"mark": "o-o"`, so it can be told apart from a two-cycle; `n_edges` still
+  counts graph cells. Marks the binary graph does not hold (`x-x`, or an `o-o`
+  it dropped) are listed in `unresolved_links`, and `diagnostics.empty` is then
+  false, as tigramite runs already did (#276).
+* The on-disk CI test cache (`cache_dir=`) read p-values back up to one ulp off
+  under pandas < 3, so a cache hit could differ from the computed value; it now
+  reads them exactly.
+* Cedar lag selection: one NaN lag p-value made every BH-FDR adjusted p-value
+  NaN, so no lag was selected for any pair. Untestable cells now sit outside
+  the family and are never selected, with a warning that counts them.
+* `refute_effect` returns a no-verdict result with a `reason` instead of a
+  DoWhy error when the graph has no directed path from the lagged treatment to
+  the outcome.
+* The `dowhy` subcommands refuse a graph from `discover --lag-list` with gaps,
+  whose lag axis holds window slots rather than lags.
+* Many smaller fixes across CDNOTS, Cedar, GRACE / REAP, LUCID, the CI tests,
+  the CLI and plotting: clearer errors for invalid inputs, knowledge
+  constraints enforced at the real lags of a gapped `lag_list`, and CI-test
+  edge cases (constant or redundant columns, ties, CUDA numerics).
+* `plot_interactive` now renders in Google Colab. Colab rebuilds each output
+  `<script>` without its attributes, so the viewer found neither its graph
+  data nor the Cytoscape.js URL and showed "could not be loaded". Notebook
+  output now has no script that depends on its attributes: the data and the
+  library (URL or inlined code) sit in the scripts' own code. The saved
+  viewer outputs in the tutorial, API reference and interactive plotting
+  notebooks are rebuilt.
+* `plot_graph`'s automatic node size (`node_size=None`) no longer lets nodes
+  cover each other: the height grows past 0.2 only up to half the distance
+  between the two closest nodes (divided by `node_aspect` above 1), a node
+  widens for its label only into its share of the room beside the nodes level
+  with it, and labels overflow instead. In tight layouts (Graphviz `fdp`
+  clusters, small subplots) nodes had grown to fit their labels and hidden the
+  short links between them.
+* CDNOTS / CDNOTS+ phase 3 and the KCI, SplitKCI and LinSig tests no longer crash on
+  Linux (Intel MKL) with 2895 or more rows ("linalg.eigh: Argument 8 has illegal
+  value"), and on CUDA no longer stop with `LinAlgError` when a float32 eigensolve
+  fails: those solves fall back to float64. Results are unchanged otherwise.
+* `KCI(approx="bootstrap")` left the largest eigenvalues out of its null whenever there
+  were more than about `1e6 / T` of them, returning p = 0 on true nulls.
+* `CMIknn` on CUDA (and on the CPU above 4096 rows) no longer under-estimates the
+  statistic: float32 made the strict-radius shrink a no-op, so ties on the radius were
+  counted.
+* `ParCorr` runs its least-squares paths (complete-case tests on data with NaN, the
+  fallback for near-singular tests, `method="ols"` on the CPU) in float64 on centred
+  data, where float32 could give p-values far from `PartialCorr`'s.
+* CI-test results computed on CUDA or MPS are cached under their own key, so a CPU
+  run no longer reads a value computed on a GPU.
+* CDNOTS's kernel orientation score returns NaN (and phase 3 abstains) for a constant
+  column instead of failing on CUDA.
 * `inspect_df` / `causal-ts inspect` run the variance-dependence and latent-factor
   checks on data with a few missing values, with the gaps linearly interpolated (rows
   before a series starts or after it ends left out) and a

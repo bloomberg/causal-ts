@@ -12,7 +12,7 @@ import pytest
 from causalts.cdnots.phase3_utils import run_cdnots, run_cdnots_plus
 from causalts.cdnots.skeleton_discovery import c_lag_cnst, initialize_graph
 from causalts.cdnots.uc_sepset import uc_sepset
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 
 # x = 0, y = 1, z = 2; the skeleton separated x and z by {3, 4} (+ more), so
 # the vote runs over the subsets of {y, 3, 4, ...}.
@@ -152,6 +152,6 @@ def test_entry_points_forward_gamma(monkeypatch, fn):
     monkeypatch.setattr(p3, "uc_sepset", spy)
     rng = np.random.default_rng(0)
     df = pd.DataFrame(rng.standard_normal((120, 3)))
-    test = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    test = ParCorr(np.zeros((2, 2)), device="cpu")
     fn(df, test, majority_gamma=0.3, include_C=False, show_progress=False)
     assert seen == [0.3]

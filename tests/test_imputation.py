@@ -296,7 +296,7 @@ def test_markov_blanket_maps_lag_slots_to_lag_list():
 
 
 def test_iterative_causal_impute_stepped_lag_list():
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
     rng = np.random.default_rng(7)
     x = rng.normal(size=300)
@@ -306,7 +306,7 @@ def test_iterative_causal_impute_stepped_lag_list():
     missing = np.arange(20, 280, 9)
     df.loc[missing, "Y"] = np.nan
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     out = iterative_causal_impute(
         df, ci, lag_list=[2], include_C=False, n_iter=1, var_em_kwargs={"max_iter": 10}
     )
@@ -317,7 +317,7 @@ def test_iterative_causal_impute_stepped_lag_list():
 def test_iterative_causal_impute_uses_lagged_regressors():
     # Y(t) = 2 X(t-1): regressing Y on X(t) instead of X(t-1) wrecked the
     # VAR warm start (RMSE 0.0103 -> 2.37 on this seed).
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
     rng = np.random.default_rng(2026)
     x = rng.normal(size=200)
@@ -327,7 +327,7 @@ def test_iterative_causal_impute_uses_lagged_regressors():
     missing = np.arange(20, 180, 8)
     df.loc[missing, "Y"] = np.nan
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     out = iterative_causal_impute(
         df,
         ci,
@@ -343,7 +343,7 @@ def test_iterative_causal_impute_uses_lagged_regressors():
 
 def test_cdnots_discovery_impute_var_em():
     from causalts.cdnots.phase3_utils import run_cdnots
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
     rng = np.random.default_rng(0)
     T, K = 80, 3
@@ -354,7 +354,7 @@ def test_cdnots_discovery_impute_var_em():
     arr_masked[mask] = np.nan
     df_masked = pd.DataFrame(arr_masked, columns=df.columns)
 
-    ci = ParCorrGPU(data=np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(data=np.zeros((2, 2)), device="cpu")
     res = run_cdnots(
         df=df_masked,
         indep_test=ci,
@@ -371,11 +371,11 @@ def test_cdnots_discovery_impute_var_em():
 
 def test_cdnots_discovery_warns_no_nans():
     from causalts.cdnots.phase3_utils import run_cdnots
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
     rng = np.random.default_rng(1)
     df = pd.DataFrame(rng.standard_normal((60, 3)), columns=["A", "B", "C"])
-    ci = ParCorrGPU(data=np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(data=np.zeros((2, 2)), device="cpu")
 
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
@@ -407,3 +407,64 @@ def test_cli_bad_impute_kwargs(tmp_path):
         ],
     )
     assert result.exit_code != 0
+
+
+def _nullable_frame():
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(rng.normal(size=(80, 3)), columns=["a", "b", "c"])
+    df.iloc[5, 0] = np.nan
+    return df
+
+
+@pytest.mark.parametrize("cols", [["a", "b", "c"], ["b"]])
+def test_var_em_impute_nullable_float_names_columns(cols):
+    """statsmodels' "cast to numpy dtype of object" became a named error."""
+    df = _nullable_frame()
+    df[cols] = df[cols].astype("Float64")
+    with pytest.raises(ValueError, match=r"extension dtypes.*astype\(\"float64\"\)"):
+        var_em_impute(df)
+    # The NumPy-float frame imputes.
+    assert not var_em_impute(df.astype("float64")).isna().any().any()
+
+
+def test_var_em_impute_nullable_int_mean_fill_names_column():
+    """pandas' "Invalid value ... for dtype 'Int64'" became a named error."""
+    df = pd.DataFrame(
+        {
+            "a": pd.array([1, 2, None, 4] * 20, dtype="Int64"),
+            "b": np.random.default_rng(1).normal(size=80),
+        }
+    )
+    with pytest.raises(TypeError, match="column 'a' of dtype Int64"):
+        var_em_impute(df)
+
+
+def test_var_em_impute_single_nullable_column_still_fills():
+    """The column-mean fallback already worked for one Float64 column; unchanged."""
+    df = _nullable_frame()[["a"]].astype("Float64")
+    with pytest.warns(UserWarning, match="at least two non-constant columns"):
+        out = var_em_impute(df)
+    assert not out.isna().any().any()
+
+
+@pytest.mark.parametrize("bad_test", ["parcorr", object()])
+def test_iterative_causal_impute_rejects_a_non_causalts_test_clearly(bad_test):
+    # A tigramite test (or a name) failed with an AttributeError on the first
+    # cache clear; now a TypeError says what to pass.
+    df = pd.DataFrame({"X": [0.0, 1.0, np.nan, 3.0] * 10, "Y": np.arange(40.0)})
+    with pytest.raises(TypeError, match="needs a causal-ts CI test instance"):
+        iterative_causal_impute(df, bad_test, n_iter=1)
+
+
+def test_iterative_causal_impute_rejects_a_tigramite_test_clearly():
+    tig = pytest.importorskip("tigramite.independence_tests.parcorr")
+    df = pd.DataFrame({"X": [0.0, 1.0, np.nan, 3.0] * 10, "Y": np.arange(40.0)})
+    with pytest.raises(TypeError, match="ParCorr, which has no pvalue_cache"):
+        iterative_causal_impute(df, tig.ParCorr(), n_iter=1)
+
+
+def test_iterative_causal_impute_without_missing_values_accepts_any_test():
+    # Unchanged: with nothing to impute the test is never used.
+    df = pd.DataFrame({"X": np.arange(10.0), "Y": np.arange(10.0) ** 2})
+    out = iterative_causal_impute(df, "parcorr")
+    pd.testing.assert_frame_equal(out, df)

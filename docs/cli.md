@@ -13,7 +13,7 @@ causal-ts [OPTIONS] COMMAND [ARGS]...
 | `-o, --output-dir PATH` | `./causal_ts_output` | Base directory; each command writes a new timestamped folder in it (`generate_<timestamp>/`, `discover_<algorithm>_<timestamp>/`, …) |
 | `-s, --seed INT` | random (`generate`: 42) | Global random seed |
 | `-d, --device TEXT` | auto | Compute device (`cpu`, `cuda`, `cuda:0`, `mps`) |
-| `-v, --verbose` | off | Verbose logging; repeat (`-vv`) for more |
+| `-v, --verbose` | off | Verbose logging; repeating it (`-vv`) adds nothing more |
 | `-q, --quiet` | off | Suppress non-error output |
 | `--version` | | Show the version and exit |
 
@@ -39,14 +39,14 @@ The report has six blocks:
 |-----|----------|
 | `schema_version` | Integer, bumped on breaking changes to this contract |
 | `data` | `n_rows`, `n_vars`, `var_names`, `missing_by_col`, `constant_cols`, `discrete_cols` |
-| `facts` | Linearity fraction, per-column ADF+KPSS (non)stationarity and its `form`, PACF-suggested max lag, `latent_factor` (`detected`, `spectral_ratio`, `tau`), `variance_dependence` (`detected`, `n_pairs`, `pairs`: lagged variables that change another's noise scale only; `reason` when `detected` is null: `not_applicable`, `too_large` or `unavailable`) |
+| `facts` | `linearity` (`is_nonlinear`: one lagged pair significant after correcting for all lagged pairs, by a polynomial test given the full past; when that test cannot run, the RESET share above 0.2 instead, and `global_pvalue` is null: `max_lag` is 0, too few complete rows for the full-past design (wide or short data, or heavy missingness), or every lagged pair's polynomial p-value is NaN (all causes binary or constant); `global_pvalue`, `strongest` pair, `fraction_nonlinear` of RESET tests, `max_lag` tested, `control_lag` used: past lags controlled for, fewer on short or wide data, and lags above it are not tested), per-column ADF+KPSS (non)stationarity and its `form`, PACF-suggested max lag, `latent_factor` (`detected`, `spectral_ratio`, `tau`), `variance_dependence` (`detected`, `n_pairs`, `pairs`: lagged variables that change another's noise scale only; `reason` when `detected` is null: `not_applicable`, `too_large` or `unavailable`) |
 | `recommendation` | `algorithm`, `ci_test`, `refine`, `refine_params`, `include_C`, `c_preset`, `max_lag`, `params`, `rationale` |
 | `cost_class` | `cheap`, `moderate`, or `expensive` — how heavy the recommended run is |
-| `warnings` | Data-health flags (heavy missingness, constant columns, too few rows, more variables than time steps), and a note when the variance-dependence or latent-factor check ran with a few missing values interpolated |
+| `warnings` | Data-health flags (heavy missingness, constant columns, too few rows, more variables than time steps), and a note when the linearity, variance-dependence or latent-factor check ran with a few missing values interpolated |
 
 The recommendation is always `algorithm: cdnots`, with a CI test chosen from the
-facts (`cmiknn-mixed-gpu` for discrete/mixed columns, `rcot` when variance-only
-parents are detected, `raft` for nonlinear data, otherwise `parcorr-gpu`).
+facts (`cmiknn-mixed` for discrete/mixed columns, `rcot` when variance-only
+parents are detected, `raft` for nonlinear data, otherwise `parcorr`).
 `refine` names an optional second step that refines that graph's lagged edges:
 `reap` (with `refine_params` `{"contemporaneous": true}`, i.e. `--contemporaneous`,
 which re-adds lag-0 edges), or `grace` when variance-only parents are detected
@@ -67,7 +67,7 @@ The same report is available in Python as
 ## `discover`
 
 Run causal discovery on a `.csv` (including compressed `.csv.gz`, `.csv.bz2`, `.csv.zip`, `.csv.xz`, `.csv.zst`), `.tsv`, `.parquet`/`.pq`, or `.feather` file.
-Parquet and feather need `pip install causalts[parquet]`.
+Parquet and feather need `pip install "causalts[parquet]"`.
 Every column is a variable and must be numeric (Booleans are read as 0/1);
 any other column, such as a date, is a usage error that names it before
 anything runs. Pass a date or time column as `--index-col`, and drop the rest.
@@ -81,10 +81,11 @@ causal-ts discover DATA.csv [OPTIONS]
 | Flag | Default | Description |
 |------|---------|-------------|
 | `-a, --algorithm` | `cdnots` | `cdnots`, `cdnots+`, `cedar`, `grace`, `grace-ss`, `reap`, the score-based `lges`, `tges`, `ges`, `lasso-var`, `granger`, `varlingam`, and tigramite's `pcmci`, `pcmciplus`, `lpcmci` |
-| `--ci-test` | `parcorr-gpu` | CI test — see `ci-test-info`. For `grace`, `grace-ss` and `reap` it builds the candidate graph; unset, they pick `parcorr-gpu` on CUDA, else CPU `parcorr` |
+| `--ci-test` | `parcorr` | CI test — see `ci-test-info`. For `grace`, `grace-ss` and `reap` it builds the candidate graph. The former names `parcorr-gpu`, `cmiknn-gpu` and `cmiknn-mixed-gpu` are accepted as aliases (`summary.json` then records `ci_test_requested`) |
+| `--ci-backend` | `auto` | Array library of the CI test: `auto` (NumPy on the CPU, torch on a GPU), `numpy` or `torch` (needs `pip install "causalts[torch]"`). Recorded in `summary.json` as `ci_backend`, with the test's resolved device and backend under `ci_execution` |
 | `--max-lag INT` | `3` | Maximum time lag |
 | `--alpha FLOAT` | `0.01` for `cdnots+`, else `0.05` | Significance level for `cdnots`, `cdnots+`, `grace`, `grace-ss`, `reap`; Cedar uses `--alpha-cond1`/`--alpha-cond2`; for `pcmci`, `pcmciplus`, `lpcmci` see [Tigramite methods](#tigramite-methods) |
-| `--lag-list TEXT` | — | Comma-separated explicit lags, e.g. `1,3,12` (`cdnots` and `cdnots+` only; other algorithms use `--max-lag`) |
+| `--lag-list TEXT` | — | Comma-separated explicit lags, e.g. `1,3,12` (`cdnots` and `cdnots+` only, an error with the others, which use `--max-lag`). Edges and `max_lag` in `summary.json` give real lags; `estimated_graph.npy`'s lag axis holds `[0] + lag_list` (`evaluate` and `plot` read `lag_list` from the `summary.json` next to it; `deconfound` and `dowhy` refuse a graph from a gapped lag list: use `--max-lag` for those) |
 | `--var-names TEXT` | from CSV | Comma-separated variable names |
 | `--index-col NAME_OR_POSITION` | — | Column to read as the index (e.g. a date column) instead of a variable: a name or a 0-based position |
 
@@ -105,7 +106,7 @@ assumed (`assume_ar1=True`).
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--lag-method` | `partial_dcor` | Lag importance metric: `partial_dcor`, `dcor`, `dcor_biased`, `pearson`, `lasso`. `--lag-sel-algo` also accepted for legacy. |
+| `--lag-method` | `partial_dcor` | Lag importance metric: `partial_dcor`, `dcor`, `dcor_biased`, `pearson`, `lasso`. `dcor_biased` and `lasso` have no t-test null, so they need `--lag-pvalue-method circular_shift`. `--lag-sel-algo` also accepted for legacy. |
 | `--lag-pvalue-method` | `t_test` | Lag significance: `t_test` (~200× faster) or `circular_shift` (permutation) |
 | `--lag-alpha FLOAT` | `0.05` | P-value threshold for lag significance |
 | `--alpha-cond1 FLOAT` | `0.05` | Significance threshold for dependence test (Condition 1). `--p-cond1` also accepted. |
@@ -124,7 +125,7 @@ assumed (`assume_ar1=True`).
 
 ### GRACE- and REAP-specific
 
-`--algorithm reap` is REAP, the regression-based refinement; it is the same as `--algorithm grace --refine shrink`. Algorithms registered by third-party packages through the `causalts.algorithms` entry point also appear as `--algorithm` choices.
+`--algorithm reap` is REAP, the regression-based refinement; it is the same as `--algorithm grace --refine shrink`. The neural gates (`grace`, `grace-ss`) need `pip install "causalts[grace]"`; REAP needs no extra. Algorithms registered by third-party packages through the `causalts.algorithms` entry point also appear as `--algorithm` choices.
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -193,17 +194,17 @@ values, `pcmci` and `pcmciplus` take `--impute pairwise_complete`, `mi` or
   `pc_alpha=0.2`) and the `pc_alpha` of PCMCI+ (default `0.01`) and LPCMCI
   (default `0.05`). Unset, each method keeps its default; `summary.json`
   records the value as `alpha` and the parameter it set as `alpha_parameter`.
-- **`--ci-test`**: left at its default, tigramite's own ParCorr runs; an explicit
-  `--ci-test parcorr-gpu` runs causal-ts ParCorrGPU through an adapter (a note is
-  logged).
-  `gpdc`, `gpdc_torch`, `robust_parcorr` and `parcorr_mult` are tigramite's
-  own tests, valid only with these three methods. `parcorr`, `cmiknn` and
-  `gsquared` are names both tigramite and causal-ts use; with these methods
-  they run **tigramite's** test (a note is logged), seeded by `-s`. `--device`
-  does not apply to tigramite's tests. Any other `--ci-test` is a causal-ts
-  test, run through an adapter. Tests that track discrete columns
-  (`cmiknn-mixed-gpu`) are an error here; use them with `cdnots`, `cdnots+`,
-  `grace` or `reap`.
+- **`--ci-test`**: a causal-ts name (`parcorr`, the default, `cmiknn`, `kci`,
+  ...) runs the causal-ts test through an adapter, as with every other algorithm.
+  `tigramite:<name>` runs tigramite's own test of that name
+  (`tigramite:parcorr`, `tigramite:cmiknn`, `tigramite:gsquared`, `tigramite:gpdc`,
+  ...; hyphens or underscores), seeded by `-s`; `gpdc`, `gpdc_torch`,
+  `robust_parcorr` and `parcorr_mult`, which only tigramite has, also work
+  without the prefix. These are valid only with the three PCMCI methods.
+  `--device` does not apply to tigramite's tests. `summary.json` records the
+  name as `ci_test` and who implements it as `ci_test_provider` (`causal-ts`
+  or `tigramite`). Tests that track discrete columns (`cmiknn-mixed`) are an
+  error here; use them with `cdnots`, `cdnots+`, `grace` or `reap`.
 - **`dfcit`** sizes its block-shuffle null from its own significance level, so
   it is built at the smallest level the method tests at (`--alpha` if given,
   else the method's defaults: `0.01` for PCMCI+, `0.05` for PCMCI and LPCMCI).
@@ -313,10 +314,14 @@ Not every strategy works with every algorithm:
 | `--ground-truth PATH` | — | `.npy` ground truth for instant evaluation |
 | `--save-plot / --no-plot` | on | Save graph plot images |
 | `--plot-format` | `png` | `png`, `pdf`, or `svg` |
-| `--json` | off | Echo the run summary — including a named edge list and a `diagnostics` block — as JSON to stdout. Stdout then carries only the JSON (progress and warnings go to stderr), so it can be piped straight to `jq` or `json.loads`. Every edge has a `mark` (`-->`, `o-o`, ...) from `edge_marks.npy`, which every `discover` run writes: an unoriented lag-0 edge is listed in both directions, each with `"mark": "o-o"`, so it can be told apart from a two-cycle. `n_edges` and `diagnostics.contemporaneous` count graph cells, so such a pair counts as 2. Marks the binary graph does not hold (an `x-x` orientation conflict, or an `o-o` the graph dropped) are listed in `unresolved_links`. For Cedar, GRACE and GRACE-SS the marks come from the binary graph (`CausalResult.to_marks()`), so a symmetric lag-0 pair shows as `o-o` even where those algorithms mean a conflict |
+| `--json` | off | Echo the run summary — including a named edge list and a `diagnostics` block — as JSON to stdout. Stdout then carries only the JSON (progress and warnings go to stderr), so it can be piped straight to `jq` or `json.loads`. Every edge has a `mark` (`-->`, `o-o`, ...) from `edge_marks.npy`, which every `discover` run writes: an unoriented lag-0 edge is listed in both directions, each with `"mark": "o-o"`, so it can be told apart from a two-cycle. `n_edges` and `diagnostics.contemporaneous` count graph cells, so such a pair counts as 2. Marks the binary graph does not hold (an `x-x` orientation conflict, or an `o-o` the graph dropped) are listed in `unresolved_links` (and `diagnostics.empty` is then false). For Cedar, GRACE and GRACE-SS the marks come from the binary graph (`CausalResult.to_marks()`), so a symmetric lag-0 pair shows as `o-o` even where those algorithms mean a conflict |
+| `--report PATH` | — | Also write a one-file HTML report to `PATH` (see below) |
+| `--report-interactive MODE` | — | Also embed the interactive graph viewer in the `--report` page: `offline`, `cdn` or a path to `cytoscape.min.js` (see below) |
+| `--report-preview` | off | Also show the data's first and last 5 rows in the `--report` page (raw values; see below) |
 | `--pvalues / --no-pvalues` | off | Include per-edge p-values (CDNOTS family and CEDAR). Off by default as a memory safeguard on very high-dimensional data; safe to enable at low/moderate `d`. Not available for GRACE, GRACE-SS or REAP (GRACE emits gate values; REAP always writes `edge_pvalue.npy`). |
+| `--explain EDGE` | — | Print why an edge is present or absent and how it was oriented, e.g. `--explain "X->Y@1"` (`"X->Y"` for every lag); repeatable. CDNOTS, CDNOTS+ and CEDAR only; records the CI-test p-values for the CDNOTS family (`pvalues.npy` is still only written with `--pvalues`). Unknown variable names are refused before discovery; the C node is named by its `--c-preset` label (e.g. `C_lin`). Also written to `explanations.txt` and, with `--json`, to `explanations` in the summary. See `result.explain_edge` in the discovery API. |
 
-With `--json`, the `edges` list gives `{source, target, lag, pvalue}` per edge
+With `--json`, the `edges` list gives `{source, target, lag, pvalue, mark}` per edge
 (`pvalue` is `null` unless `--pvalues` was passed), and `diagnostics` carries
 `n_edges`, `density`, `self_loops`, `contemporaneous`/`lagged`,
 `max_in_degree` + `hub`, and the `empty` / `saturated` flags.
@@ -325,11 +330,55 @@ When the exported graph holds C (nonstationarity) nodes (CDNOTS, CDNOTS+ and
 CEDAR with the C node on), each edge to or from a C node is named after the
 result's `c_node_names` (e.g. `C_lin`; `C`, or `C1`, `C2`, ... when unnamed),
 with a `_1`, `_2`, ... suffix if that name is already a data column, and carries
-`"c_node": true`. Those edges stay in `edges` and in the top-level `n_edges`,
+`"c_node": true`; `c_node_labels` in the summary lists the names the edges use
+(`c_node_names` stays the result's own). Those edges stay in `edges` and in the top-level `n_edges`,
 but every count in `diagnostics` covers the edges between data variables only;
 `diagnostics.nonstationary_vars` lists the variables linked to a C node. GRACE,
 GRACE-SS and REAP export the observed variables only, so their output has no
 C-node entries.
+
+### HTML report
+
+`--report out.html` writes a single self-contained HTML file to share with
+someone who does not run Python: images are embedded as PNG and, by default,
+there is no external CSS or JavaScript. It lists the run settings (algorithm,
+CI test, alpha, max lag, C preset, causalts version, runtime), a data summary
+(the index span and `describe()` per numeric column: aggregates only, no raw
+rows), the data-health facts and recommendation of [`inspect`](#inspect), the
+graph figure, an edge
+table with one row per adjacency (source, target, lag, mark, p-value) and, when
+the run saved p-values (`--pvalues`, or REAP's `edge_pvalue.npy`, which it
+always writes), a histogram of the recorded p-values (a lag-0 pair counts
+once). Its threshold line is at the level they were compared with:
+`--alpha-cond1` for CEDAR, REAP's `shrink_alpha` (0.001), else `--alpha`. The
+report is built from the files the run saved, so it works with every
+algorithm; `summary.json` records its path under `output_files.report`. If it
+cannot be written, a warning is printed and the other outputs are kept.
+
+`--report-interactive MODE` also embeds the interactive viewer of
+{func}`~causalts.plotting.interactive.plot_interactive` below the static
+figure, which stays for printing. `offline` inlines Cytoscape.js, so the report
+is still one file that opens without a network: the pinned build is downloaded
+once and cached, and the command stops before the run, with a message saying
+how to pass a local copy, when that download fails. `cdn` loads the library
+from the pinned CDN build when the page is opened. A path to a local
+`cytoscape.min.js` inlines that file.
+
+`--report-preview` adds the data's first and last 5 rows as pandas prints them
+(columns past 12 are elided). It is off by default because it puts raw values
+in a file meant for sharing.
+
+```bash
+causal-ts discover data.csv --pvalues --report run.html
+causal-ts discover data.csv --pvalues --report run.html --report-interactive offline
+```
+
+From Python, `result.report("run.html", df=df, interactive="offline")` writes a
+report for any discovery result (see the
+[Discovery API](api/discovery.md#html-report)). It has the same sections, but
+it only knows what the result object records: settings the CLI knows from its
+own options, such as the CI test, the runtime or a CEDAR C preset, may show as
+"not recorded" unless passed as `settings=`.
 
 ### Stability check
 
@@ -370,7 +419,7 @@ causal-ts generate [OPTIONS]
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--dataset` | — | Built-in dataset: `ex1` (5-Node Nonlinear System), `ex2` (6-Node Linear VAR), `ex3` (Cascade Network 11-Node), `henon` (Hénon Chain), `lorenz96` (Lorenz-96), `ex1_nonstationary` (5-Node Nonstationary System), `confounded_trends` (Confounded Trends 7-Node), `mixed_a` / `mixed_b` / `mixed_c` (mixed discrete-continuous), `ercot_weather` (ERCOT Wind & Cloud), and topology presets `scale_free` / `scale_free_dense` / `erdos_renyi` / `erdos_renyi_dense` / `small_world` / `small_world_dense` |
+| `--dataset` | — | Built-in dataset: `ex1` (5-Node Nonlinear System), `ex2` (6-Node Linear VAR), `ex3` (Cascade Network 11-Node), `henon` (Hénon Chain), `lorenz96` (Lorenz-96), `ex1_nonstationary` (5-Node Nonstationary System), `confounded_trends` (Confounded Trends 7-Node), `tutorial` (Tutorial System 6-Node), `mixed_a` / `mixed_b` / `mixed_c` (mixed discrete-continuous), `ercot_weather` (ERCOT Wind & Cloud), and topology presets `scale_free` / `scale_free_dense` / `erdos_renyi` / `erdos_renyi_dense` / `small_world` / `small_world_dense` |
 | `-n, --n-vars INT` | `5` | Number of variables (random generation) |
 | `--n-links INT` | auto | Number of cross-variable links |
 | `--max-lag INT` | `3` | Maximum lag |
@@ -415,7 +464,13 @@ causal-ts evaluate ground_truth.npy discovered.npy --var-names X0,X1,X2,X3
 Apply LUCID latent-confounder corrections to an already-discovered graph.
 
 ```bash
-causal-ts deconfound GRAPH --data data.csv
+causal-ts deconfound GRAPH --data DATA [OPTIONS]
+```
+
+`GRAPH` is the `estimated_graph.npy` written by `discover`:
+
+```bash
+causal-ts deconfound estimated_graph.npy --data data.csv --json
 ```
 
 | Option | Default | Description |
@@ -436,7 +491,16 @@ Print a selection guide for CI tests with indicative performance notes.
 causal-ts ci-test-info [--test TEST_NAME|all]
 ```
 
-Run without arguments for the selection guide; pass `--test raft` for the summary of a single test, or `--test all` for every test.
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--test` | `all` | A causal-ts CI test name (the `--ci-test` choices of `discover` other than tigramite's own tests and `tigramite:` names, including the former names) for that test's summary, or `all` for the full guide |
+
+Run without arguments (or with `--test all`) for the full selection guide;
+pass `--test raft` for the summary of a single test.
+
+```bash
+causal-ts ci-test-info --test raft
+```
 
 ## `plot`
 
@@ -458,6 +522,11 @@ causal-ts plot GRAPH [options]
 | `--positions` | — | JSON file mapping each node (name, or index) to `[x, y]`, in any units (rescaled to -1..1, keeping the aspect), e.g. `{"X": [0, 0], "Y": [1, 0.5]}`; `network` only |
 | `--self-loops` / `--no-self-loops` | off | Draw lagged self-links as loops on the nodes; `network` only |
 
+```bash
+causal-ts plot estimated_graph.npy --plot-format pdf --save-name graph
+causal-ts plot estimated_graph.npy --type time-series --var-names X0,X1,X2,X3,X4
+```
+
 ## `install-skill`
 
 Install the packaged `causal-ts-discovery` agent skill so a coding agent can
@@ -475,6 +544,12 @@ causal-ts install-skill [OPTIONS]
 | `--force` | off | Replace an existing non-symlink target |
 | `--dry-run` | off | Print what would happen without changing anything |
 
+```bash
+# See where the skill would go, then install it
+causal-ts install-skill --dry-run
+causal-ts install-skill
+```
+
 The skill is installed into `~/.claude/skills/` (Claude Code) and
 `~/.agents/skills/` (Codex and other Agent-Skills harnesses). The default
 symlink stays current across `pip install -U causalts`; `--copy` pins a static
@@ -483,22 +558,36 @@ skill can be added as a Claude Code plugin from a checkout.
 
 ## `dowhy` — Effect Estimation
 
-Requires `pip install causalts[dowhy]`. Every subcommand takes a saved graph (the `estimated_graph.npy` written by `discover`); most also take a data file via `--data`, except `drift`, which compares two periods with `--data-old` / `--data-new`. All subcommands except `effect` accept `--mechanism [auto|linear|gp]` (default `auto`).
+Requires `pip install "causalts[dowhy]"`. Every subcommand takes a saved graph (the `estimated_graph.npy` written by `discover`); most also take a data file via `--data`, except `drift`, which compares two periods with `--data-old` / `--data-new`. All subcommands except `effect` accept `--mechanism [auto|linear|gp]` (default `auto`).
 
 The data is read as `discover` reads it: CSV (also compressed), TSV, parquet or feather, and every column must be numeric. Pass the `--index-col` you discovered with, so that a date column is the index rather than a variable; a non-numeric column left in the data is a usage error naming it. In `drift`, one `--index-col` applies to both files.
+
+These options are shared by the subcommands below that list them:
+
+| Option | Default | Description |
+|---|---|---|
+| `--data PATH` | *required* | Data file the graph was discovered from (all but `drift`) |
+| `--mechanism [auto\|linear\|gp]` | `auto` | Causal mechanism type (all but `effect`) |
+| `--index-col NAME_OR_POSITION` | — | Column to read as the index, as in `discover` (all) |
 
 ### `dowhy effect`
 
 Estimate the average treatment effect (ATE) via the backdoor criterion.
 
 ```bash
-causal-ts dowhy effect GRAPH --data data.csv --index-col date \
+causal-ts dowhy effect estimated_graph.npy --data data.csv --index-col date \
   --treatment X0 --outcome X2 --lag 1 \
   --method backdoor.linear_regression
 ```
 
-`--lag` (default 1) is the treatment's lag; confidence intervals use `--bootstraps`
-replications (default 100), or pass `--no-ci` to skip them.
+| Option | Default | Description |
+|---|---|---|
+| `--data`, `--index-col` | | As above |
+| `--treatment NAME`, `--outcome NAME` | *required* | Treatment and outcome variables |
+| `--lag INT` | `1` | Treatment lag |
+| `--method` | `backdoor.linear_regression` | DoWhy estimation method |
+| `--bootstraps INT` | `100` | Bootstrap replications for the confidence interval |
+| `--no-ci` | off | Skip the confidence interval |
 
 ### `dowhy fit-scm`
 
@@ -507,28 +596,42 @@ Counterfactual queries are run from Python (`res.counterfactual(...)` or
 `causalts.effects.counterfactual`).
 
 ```bash
-causal-ts dowhy fit-scm GRAPH --data data.csv --mechanism linear --outdir scm/
+causal-ts dowhy fit-scm estimated_graph.npy --data data.csv --mechanism linear --outdir scm/
 ```
+
+| Option | Default | Description |
+|---|---|---|
+| `--data`, `--mechanism`, `--index-col` | | As above |
+| `--outdir PATH` | `.` | Directory to save the fitted SCM in |
 
 ### `dowhy root-cause`
 
 Attribute an observed anomaly to root-cause variables using Shapley-based intrinsic causal contribution.
 
 ```bash
-causal-ts dowhy root-cause GRAPH --data data.csv --target X2
+causal-ts dowhy root-cause estimated_graph.npy --data data.csv --target X2
 ```
 
-The anomalous observation is a row of `--data` (`--anomaly-index`, default the
-last row) or a JSON dict passed as `--anomaly-row`; `--n-samples` (default 2000)
-sets the Monte Carlo samples for the attribution.
+| Option | Default | Description |
+|---|---|---|
+| `--data`, `--mechanism`, `--index-col` | | As above; `--data` holds the normal (training) data |
+| `--target NAME` | *required* | Variable whose anomaly to explain |
+| `--anomaly-index INT` | `-1` (last row) | Row of `--data` to use as the anomaly |
+| `--anomaly-row JSON` | — | The anomalous observation as a JSON dict instead, e.g. `'{"X0": 2.1, "X1": -0.5}'` |
+| `--n-samples INT` | `2000` | Monte Carlo samples for the attribution |
 
 ### `dowhy validate`
 
 Validate the graph structure against data — no ground truth needed.
 
 ```bash
-causal-ts dowhy validate GRAPH --data data.csv
+causal-ts dowhy validate estimated_graph.npy --data data.csv
 ```
+
+| Option | Default | Description |
+|---|---|---|
+| `--data`, `--mechanism`, `--index-col` | | As above |
+| `--test [transition\|history\|refute\|evaluate\|all\|falsify]` | `all` | Which validation to run, see below |
 
 `--test` selects what runs. The default `all` covers:
 
@@ -549,18 +652,28 @@ of whether the graph is right.
 Compute arrow strength and parent relevance for one target's incoming arrows.
 
 ```bash
-causal-ts dowhy strength GRAPH --data data.csv --target Mek
+causal-ts dowhy strength estimated_graph.npy --data data.csv --target Mek
 ```
+
+| Option | Default | Description |
+|---|---|---|
+| `--data`, `--mechanism`, `--index-col` | | As above |
+| `--target NAME` | *required* | Variable whose incoming arrows to measure |
 
 ### `dowhy drift`
 
 Attribute a distribution shift in one target between two periods.
 
 ```bash
-causal-ts dowhy drift GRAPH --data-old before.csv --data-new after.csv --target Mek
+causal-ts dowhy drift estimated_graph.npy --data-old before.csv --data-new after.csv --target Mek
 ```
 
-`--robust` uses the multiply-robust estimator.
+| Option | Default | Description |
+|---|---|---|
+| `--data-old PATH`, `--data-new PATH` | *required* | Data files of the reference and the new period |
+| `--target NAME` | *required* | Variable whose shift to explain |
+| `--robust` | off | Use the multiply-robust estimator |
+| `--mechanism`, `--index-col` | | As above; one `--index-col` applies to both files |
 
 ## Typical Full Workflow
 

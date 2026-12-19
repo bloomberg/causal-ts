@@ -23,11 +23,9 @@ from ._lag_adjust import (
 from ._theme import theme_color, tweak
 
 _METHODS = ("dcor", "dcor_biased", "pearson", "partial_dcor", "lasso")
-# compute_lag_pvalues tests dependence with distance correlation: the t-test
-# reads the score as the unbiased squared dcor; the permutation tests rank the
-# biased dcor of the raw columns (a valid independence test, but of a
-# different statistic). So only the dcor scores get markers, and partial_dcor
-# (residualised target) only the t-test. The first entry is the default test.
+# compute_lag_pvalues tests the plotted score itself (lag_method=method). Only
+# the dcor scores get markers, and partial_dcor only the t-test. The first
+# entry is the default test.
 _PVALUE_METHODS = {
     "dcor": ("circular_shift", "t_test", "permutation"),
     "partial_dcor": ("t_test",),
@@ -370,9 +368,8 @@ def plot_lag_dependence(
         Variable labels. Defaults to the DataFrame columns, else ``X0, X1, ...``.
     alpha : float, optional
         If given, highlight lags with p-value below ``alpha`` in ``sig_color``.
-        Supported for ``method="dcor"`` and ``"partial_dcor"`` (the tests are
-        distance-correlation tests; the permutation tests rank the biased dcor
-        rather than the plotted unbiased score). Requires finite data (no NaN).
+        Supported for ``method="dcor"`` and ``"partial_dcor"``; the tests
+        test the plotted score. Requires finite data (no NaN).
         P-values are not multiplicity-corrected, and the diagonal
         (autodependence) is not tested.
     pvalue_method : {"circular_shift", "t_test", "permutation", "block"}, optional
@@ -403,7 +400,8 @@ def plot_lag_dependence(
     seed : int, default 42
         Seed for the permutation tests.
     n_jobs : int, default 1
-        Parallel workers for the scores.
+        Parallel workers for the scores and the permutation tests (the
+        p-values do not depend on it).
     figsize : tuple, optional
         Figure size; defaults to ``(1.5 d + 0.6, 1.4 d + 0.9)``.
     minimum, maximum : float, optional
@@ -625,6 +623,8 @@ def plot_lag_dependence(
                 n_permutations=n_permutations,
                 seed=seed,
                 include_lag0=include_lag0,
+                lag_method=method,
+                n_jobs=n_jobs,
             )
         sig = pvalues < alpha
         if min_score is not None:

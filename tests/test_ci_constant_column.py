@@ -5,10 +5,14 @@
 
 import numpy as np
 import pytest
-import torch
+
+try:
+    import torch
+except ImportError:  # optional: the tests that need it are marked torch
+    torch = None
 
 from causalts.ci_tests import create_ci_test
-from causalts.ci_tests.kci_gpu import kci_cind
+from causalts.ci_tests.kci import kci_cind
 
 NAMES = ["kci", "cmiknn", "cmiknn-gpu", "cmiknn-mixed-gpu"]
 C = 0.1  # not representable in binary: centring it leaves round-off
@@ -91,6 +95,7 @@ def test_multivariate_tested_vector(name):
 
 
 @pytest.mark.parametrize("approx", ["hbe", "sw", "bootstrap"])
+@pytest.mark.torch
 def test_kci_cind_without_positive_eigenvalue(approx):
     # Defence in depth: a constant y reaching kci_cind directly leaves no
     # eigenvalue above the threshold (max() of an empty tensor raised).

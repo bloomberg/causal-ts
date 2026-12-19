@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/effect_estimation.ipynb)
+
+# %% [markdown]
 # # Effect Estimation with DoWhy
 #
 # Demonstrates all `causalts.effects` features on the **ex3** dataset (Cascade Network (11-Node), linear, max_lag=3).
@@ -28,6 +31,12 @@
 # 8. Distribution change detection (concept drift)
 # 9. The same methods on a GRACE result
 # 10. Direct and mediated effects via Tigramite
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[dowhy,grace,tigramite] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings
@@ -70,10 +79,10 @@ print(f'True edges: {int(true_graph.sum())}')
 
 # %%
 from causalts import run_cdnots
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 from causalts.utils import evaluate_graph
 
-ci = PartialCorr(data=np.zeros((2, 2)))
+ci = ParCorr(data=np.zeros((2, 2)))
 _res = run_cdnots(
     df, ci, num_lags=3, include_C=False, alpha=0.05, stable=True
 )

@@ -14,7 +14,7 @@ from causalts import run_cdnots, run_cdnots_plus
 from causalts.cdnots.ancestral import CausalKnowledge
 from causalts.cdnots.phase3_utils import make_background_knowledge
 from causalts.cedar import run_cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.lges import lges_discovery
 
 L = 2
@@ -36,7 +36,7 @@ def df():
 
 
 def _ci():
-    return ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    return ParCorr(np.zeros((2, 2)), device="cpu")
 
 
 def _graph(alg, df, k):
@@ -290,12 +290,14 @@ def test_unsupported_algorithms_refuse(df):
             df, _ci(), num_lags=L, include_C=False, knowledge=k, background_knowledge=bk
         )
     pytest.importorskip("tigramite")
-    from causalts.tigramite_discovery import run_lpcmci
+    from causalts.tigramite_discovery import run_jpcmciplus, run_lpcmci
 
     with pytest.raises(
         NotImplementedError, match=r"exogenous / sink / tiers.*not supported by LPCMCI"
     ):
         run_lpcmci(df, L, knowledge=k)
+    with pytest.raises(NotImplementedError, match="not supported by J-PCMCI"):
+        run_jpcmciplus(df, L, {i: "system" for i in range(4)}, knowledge=k)
 
 
 @pytest.mark.parametrize("case", list(CASES))

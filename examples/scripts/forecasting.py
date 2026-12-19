@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/forecasting.ipynb)
+
+# %% [markdown]
 # # Causal Forecasting
 #
 # Demonstrates `CausalForecaster` — graph-informed time series forecasting using discovered causal structure.
@@ -26,6 +29,12 @@
 # 4. Comparison: causal features vs all-lags baseline
 # 5. Custom sklearn models (Ridge, Random Forest)
 # 6. Feature importance from the causal model
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings
@@ -364,11 +373,11 @@ plt.show()
 
 # %%
 from causalts import run_cdnots
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 from causalts.utils import evaluate_graph
 
 # Discover
-ci = PartialCorr(data=np.zeros((2, 2)))
+ci = ParCorr(data=np.zeros((2, 2)))
 _res = run_cdnots(
     df_train, ci, num_lags=3, include_C=False, alpha=0.05, stable=True
 )

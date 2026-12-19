@@ -142,7 +142,7 @@ def check_ci_test(ci_test):
 
     names = ["spline", *list_ci_tests()]
     if isinstance(ci_test, str):
-        if ci_test not in names:
+        if ci_test != "spline" and ci_test not in list_ci_tests(aliases=True):
             raise ValueError(
                 f"Unknown contemporaneous_test {ci_test!r}. Available: {names}"
             )

@@ -14,7 +14,7 @@ from causalts.cdnots.skeleton_discovery import (
     lag_verification_pass,
     mci_skeleton,
 )
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 from causalts.grace.contemporaneous import _PinnedLagKnowledge
 
 
@@ -88,7 +88,7 @@ def test_run_cdnots_plus_never_tests_a_required_edge():
         x[t, 2] += 0.5 * x[t - 1, 1]
     seen = []
 
-    class _Rec(ParCorrGPU):
+    class _Rec(ParCorr):
         def __call__(self, X, Y, condition_set=None):
             seen.append(frozenset((X, Y)))
             return super().__call__(X, Y, condition_set)
@@ -120,7 +120,7 @@ def test_a_required_shifted_copy_protects_its_edge():
     )
     seen = []
 
-    class _Rec(ParCorrGPU):
+    class _Rec(ParCorr):
         def __call__(self, X, Y, condition_set=None):
             seen.append(frozenset((X, Y)))
             return super().__call__(X, Y, condition_set)
@@ -165,7 +165,7 @@ def test_run_cdnots_batched_skeleton_never_tests_a_required_edge():
         x[t, 1] += 0.5 * x[t - 1, 0]
     seen = []
 
-    class _Rec(ParCorrGPU):
+    class _Rec(ParCorr):
         def __call__(self, X, Y, condition_set=None):
             seen.append(frozenset((X, Y)))
             return super().__call__(X, Y, condition_set)

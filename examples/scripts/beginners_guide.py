@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/beginners_guide.ipynb)
+
+# %% [markdown]
 # # Beginner's Guide to Causal Discovery
 #
 # This guide is for anyone who wants to understand what causal discovery is, why it matters, and how to use the `causal-ts` library — without needing a background in statistics or machine learning.
@@ -29,6 +32,12 @@
 #
 # > **Prerequisites:** Basic Python, NumPy, and Pandas. No statistics background needed.
 
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
+
 # %%
 import warnings
 warnings.filterwarnings("ignore")
@@ -44,7 +53,7 @@ from sklearn.linear_model import LinearRegression
 from causalts.synthetic_data.synthetic_datasets import ex2, ex1_nonstationary, confounded_trends
 from causalts.baselines import ges_discovery
 from causalts import run_cdnots, make_c_array
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 from causalts.plotting import plot_graph, compare_graphs, corrplot
 from causalts.utils import evaluate_graph
 
@@ -588,7 +597,7 @@ plt.show()
 
 # %%
 # Constraint-based: CDNOTS
-ci_test   = PartialCorr(data=df.values)
+ci_test   = ParCorr(data=df.values)
 result_cb = run_cdnots(df, indep_test=ci_test, num_lags=max_lag,
                        include_C=False, alpha=0.05,
                        verbose=False, show_progress=False)
@@ -643,7 +652,7 @@ plt.show()
 # | Situation | Recommended |
 # |---|---|
 # | Linear, Gaussian, small graphs | Either (GES is often faster) |
-# | Time series, any number of variables | CDNOTS, with the CI test `causal-ts inspect` / `inspect_df` recommends: `parcorr-gpu` for linear data, `raft` for nonlinear mean effects, `rcot` when parents act only through the variance, `cmiknn-mixed-gpu` for discrete or mixed data |
+# | Time series, any number of variables | CDNOTS, with the CI test `causal-ts inspect` / `inspect_df` recommends: `parcorr` for linear data, `raft` for nonlinear mean effects, `rcot` when parents act only through the variance, `cmiknn-mixed` for discrete or mixed data |
 # | Refining a discovered graph | REAP by default; GRACE when some parents act only through the variance |
 # | Every variable autoregressive, lagged links of interest | CEDAR (O(d²) pairwise tests; assumes an autoregressive design) |
 # | Need p-values | Constraint-based |
@@ -738,7 +747,7 @@ T_ns = len(df_ns)
 t_ns = np.arange(T_ns, dtype=float)
 c_ns = np.column_stack([t_ns ** 2 / T_ns, np.sin(t_ns / 20)])  # quadratic + sinusoidal
 
-ci_ns = PartialCorr(data=df_ns.values)
+ci_ns = ParCorr(data=df_ns.values)
 result_cdnots = run_cdnots(
     df_ns, indep_test=ci_ns,
     num_lags=max_lag_ns, include_C=True, c_array=c_ns,
@@ -805,7 +814,7 @@ plt.show()
 # | [`ci_test_comparison.ipynb`](ci_test_comparison.ipynb) | Choosing the right CI test (linear vs nonlinear, GPU) |
 # | [`cedar_deep_dive.ipynb`](cedar_deep_dive.ipynb) | CEDAR internals and lag selection |
 # | [`cdnots_or_cdnots_plus.ipynb`](cdnots_or_cdnots_plus.ipynb) | CDNOTS vs CDNOTS+ |
-# | [`plotting.ipynb`](plotting.ipynb) | Full visualisation options |
+# | [`plotting.ipynb`](plotting.ipynb) | Graph plotting; the Visualization section of the examples gallery also covers evaluation, lag and data plots |
 #
 # ---
 #
@@ -813,7 +822,7 @@ plt.show()
 #
 # ```python
 # from causalts.synthetic_data.synthetic_datasets import ex2, ex1_nonstationary
-# from causalts.ci_tests import PartialCorr
+# from causalts.ci_tests import ParCorr
 # from causalts import run_cdnots
 # from causalts.baselines import ges_discovery
 # from causalts.plotting import plot_graph, compare_graphs
@@ -823,7 +832,7 @@ plt.show()
 # df, gt, max_lag = ds["df"], ds["ground_truth"], ds["max_lag"]
 #
 # # Constraint-based
-# ci = PartialCorr(data=df.values)
+# ci = ParCorr(data=df.values)
 # result = run_cdnots(df, indep_test=ci, num_lags=max_lag, include_C=False, alpha=0.05)
 # G_hat = result.cg_tig          # shape (d, d, max_lag+1)
 #

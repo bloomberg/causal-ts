@@ -63,13 +63,18 @@ net-harmful on the unified base.
 
 from __future__ import annotations
 
+import numbers
+import warnings
+
 import numpy as np
+import pandas as pd
 import statsmodels.api as sm
 from sklearn.cluster import KMeans
 from sklearn.linear_model import LassoLarsIC
 
+from .._warnings import external_stacklevel
 from ..cdnots.phase3_utils import run_cdnots, run_cdnots_plus
-from ..ci_tests.parcorr_gpu import ParCorrGPU
+from ..ci_tests.parcorr import ParCorr
 from ..utils.tetrad import apply_tetrad_lag0_filter
 from .result import LucidResult
 
@@ -315,7 +320,7 @@ def _route(
             "vol_clustering_p": p_arch,
         }
     else:
-        raise ValueError(f"unknown router {router!r} (use 'mp' or 'spectral')")
+        raise ValueError(f"unknown router {router!r} (use 'auto', 'spectral' or 'mp')")
 
 
 # ── Edge filters ─────────────────────────────────────────────────────────────
@@ -941,7 +946,7 @@ def orient_lag0_pair(xa, xb, ua, ub, rule=None):
 
     (1) A 20-seed ablation (`run_orient_lag0only.py`) reported llcca beating "leadlag" by
     +0.032 on the lag-0 slice, and the default was switched on it. That ablation called
-    `routed_deconfound_lucid(df, ml, ci=ParCorrGPU(...))` with NO `base_discovery`, building
+    `routed_deconfound_lucid(df, ml, ci=ParCorr(...))` with NO `base_discovery`, building
     its own skeleton instead of the shipped `base_discovery=_reuse_base("naive_cdnots",
     cdnots@alpha=0.05)`. A different skeleton yields a different lag-0 candidate set, and the
     rules ranked differently on it. Fix: any orientation comparison MUST run the shipped
@@ -967,8 +972,9 @@ def orient_lag0_pair(xa, xb, ua, ub, rule=None):
     lead-lag / cross-lag statistic). ``ua, ub``: the deconfounded VAR(1) innovation residuals
     (temporally white by construction -- used for the non-Gaussian pairwise-LiNGAM statistic).
 
-    DEFAULT = joint bivariate VAR(1) Granger-direction asymmetry on the RAW series
-    (`_bivar_var1_asymmetry`, research-loop idea 008). In a FAITHFUL structural SVAR a
+    The rest of this docstring is the history of the FORMER default, ``"leadlag"``: it
+    starts from the joint bivariate VAR(1) Granger-direction asymmetry on the RAW series
+    (`_bivar_var1_asymmetry`, now ``rule="bivar"``). In a FAITHFUL structural SVAR a
     contemporaneous edge a->b makes the target b accumulate a's influence and persist it
     through b's own AR, so the lead-lag becomes asymmetric even for GAUSSIAN edges -- which
     pairwise LiNGAM cannot orient. The joint-regression form additionally controls each
@@ -1022,7 +1028,8 @@ def orient_lag0_pair(xa, xb, ua, ub, rule=None):
     if rule == "lingam":
         return _pairwise_lingam_lr(ua, ub)
     if rule == "llcca":
-        # multi-lag pairwise lead-lag asymmetry on the raw series (max_lag=1 window)
+        # pairwise lead-lag correlation asymmetry on the raw series, lag 1 only
+        # (_llcca_asymmetry with max_lag=1)
         X = np.column_stack([np.asarray(xa), np.asarray(xb)])
         return _llcca_asymmetry(X, 0, 1, 1)
     if rule == "bivar":
@@ -1060,9 +1067,14 @@ def sl_lag0_recover(
     precision skeleton, thresholded by the edge-free-null max-T rule (do-no-harm by construction,
     self-calibrating via ``alpha`` -- no magic amplitude constant). lag>=1 is returned untouched.
 
-    Orientation: where the deconfounded residuals are non-Gaussian, orient each edge by pairwise
-    LiNGAM; where ~Gaussian (unorientable), keep it undirected (both directions). Skeleton recovery
-    is the principled part; lag-0 orientation is identifiability-limited to the non-Gaussian case.
+    Orientation (``orient=True``): each recovered pair is scored by :func:`orient_lag0_pair`
+    with ``orient_rule`` (None = the shipped ``_ORIENT_RULE``, ``"llcca"``: the lag-1 lead-lag
+    correlation asymmetry of the RAW observed series). A positive score orients a -> b, a
+    negative one b -> a, and a score with ``abs(score) < 1e-6`` leaves the pair undirected
+    (both directions). Only ``orient_rule="lingam"`` orients by pairwise LiNGAM on the
+    deconfounded residuals, which needs non-Gaussian residuals. ``orient=False`` keeps every
+    recovered pair undirected. Skeleton recovery is the principled part; lag-0 orientation is
+    heuristic.
 
     ``ktrim_margin`` (research, default 0 = original behavior): see `_sl_deconf_pcorr`'s
     docstring. Ported from the profile="sl" full-replacement research loop's idea-020. TESTED
@@ -1249,12 +1261,13 @@ def _discover(
     )
     kw.update(engine_kw)
     result = fn(df_obs, ci, **kw)
-    # `keep_undirected=False` means "whatever the engine does", NOT "drop":
-    # the two engines disagree, with the naive route (`run_cdnots`) keeping
-    # o-o and the tetrad route (`run_cdnots_plus`) dropping it. Requesting
-    # "drop" here would change the naive route, which is the one LUCID runs
-    # by default. `keep_undirected=True` is therefore a no-op on the naive
-    # route and flips CDNOTS+ output to keep on the tetrad route.
+    # `keep_undirected=False` means "whatever the engine does", NOT "drop" --
+    # that is what shipped, and the two engines disagree: the naive route
+    # (`run_cdnots`) keeps o-o, the tetrad route (`run_cdnots_plus`) drops it.
+    # Asking for "drop" here would silently change the naive route, which is
+    # the one LUCID actually runs. `keep_undirected=True` is a no-op on the
+    # naive route and, now that CDNOTS+ output can be re-rendered, finally
+    # works on the tetrad route instead of raising.
     cg = (
         result.to_binary(undirected="bidirected")
         if keep_undirected
@@ -1314,7 +1327,14 @@ def deconfound(
     llcca_threshold=_LLCCA_THRESHOLD,
 ):
     """Post-hoc layer: apply the regime-appropriate edge filters to an already
-    discovered `graph` (d,d,max_lag+1). Works with any base discovery method."""
+    discovered `graph` (d,d,max_lag+1). Works with any base discovery method.
+
+    ``regime`` is given, not routed: ``"sparse"`` applies the PDS filter, ``"sf"``
+    PDS then LLCCA, ``"pervasive"`` PDS then volatility invariance. These are the
+    ``profile="unconditional"`` filters of :func:`routed_deconfound`; there is no
+    S-L lag-0 recovery, so this is not the correction that ``run_lucid`` or a
+    result's ``.deconfound()`` applies by default.
+    """
     if regime == "sparse":
         return pds_filter(df_obs, graph, max_lag, alpha=alpha_pds_sparse)
     g = pds_filter(df_obs, graph, max_lag, alpha=alpha_pds_pervasive)
@@ -1323,6 +1343,25 @@ def deconfound(
     if regime == "pervasive":
         return vol_invariance_filter(df_obs, g, max_lag, alpha=alpha_vol)
     raise ValueError(f"unknown regime {regime!r}")
+
+
+#: ``deconfound``'s options: all that ``profile="unconditional"`` accepts.
+_DECONFOUND_KW = frozenset(
+    {"alpha_pds_sparse", "alpha_pds_pervasive", "alpha_vol", "llcca_threshold"}
+)
+
+#: Options ``routed_deconfound`` reads from ``**filter_kw`` under
+#: ``profile="adaptive"``: ``deconfound``'s and the S-L lag-0 ones.
+_FILTER_KW = _DECONFOUND_KW | frozenset(
+    {
+        "sl_ktrim_margin",
+        "sl_lag0_threshold_rule",
+        "sl_lag0_block_len",
+        "sl_cov_estimator",
+        "sl_gate_tau",
+        "sl_orient_rule",
+    }
+)
 
 
 def routed_deconfound(
@@ -1365,7 +1404,15 @@ def routed_deconfound(
     different base engine (CD-NOTS+ with a tetrad deconfounding filter) instead; this
     is a research configuration, not the shipped default.
 
-    ``profile="adaptive"`` (default):
+    In the default configuration (``pervasive_filters=False``) the pervasive
+    routes ("sf" and "pervasive") run none of the lagged-edge filters described
+    next: their lag >= 1 edges are the base skeleton's, unfiltered, and only the
+    lag-0 slice is changed (S-L recovery, ``recover_lag0``). The sparse route
+    always gets its PDS filter. The filter stack below runs on the pervasive
+    routes only with ``pervasive_filters=True`` (or ``profile="unconditional"``);
+    a benchmark ablation found it over-prunes on the shipped base.
+
+    ``profile="adaptive"`` with ``pervasive_filters=True``:
 
     - sparse: CD-NOTS + PDS-Granger.
     - pervasive, volatility clustering present (heteroskedastic latent factor):
@@ -1379,6 +1426,8 @@ def routed_deconfound(
     Gating the volatility-based filters on actual heteroskedasticity keeps the
     strong heteroskedastic-factor performance without over-pruning true edges on
     homoskedastic factors. Fully parameter-free (conventional 0.05 levels).
+    With the default ``pervasive_filters=False`` this gate and its filters are
+    skipped.
 
     ``profile="unconditional"`` applies the full deconfounding stack on every
     pervasive route without the heteroskedasticity gate — stronger on
@@ -1390,12 +1439,25 @@ def routed_deconfound(
     ----------
     df_obs : DataFrame (T, d) of observed variables only.
     max_lag : int.
-    ci : optional CI test; defaults to ParCorrGPU(df_obs.values).
+    ci : optional CI test; defaults to ParCorr(df_obs.values).
     router : "auto" (default; MP-null sparse boundary + robust sub-regime split),
         "spectral" (fixed calibrated thresholds), or "mp" (factor count; ablation).
     thresholds : optional (tau, tau2); with router="auto" only tau2 is used (expert).
+    router_k : int, default 2. Number of leading eigenvalues in the spectral-gap
+        statistic (``router="auto"`` and ``"spectral"``). With ``router="auto"`` the
+        sparse threshold is computed for the same k, so the two largely cancel;
+        ``router="spectral"`` keeps its fixed thresholds.
+    gamma : float, default 1.3. Margin over the Marchenko-Pastur null for the
+        sparse boundary of ``router="auto"`` (``tau = gamma * MP-null top mass``).
+    factor_count_margin : float, default 1.02. Multiplicative slack on the
+        Marchenko-Pastur edge when counting factors (``router="mp"`` and
+        ``pervasive_lagged="factor_adjusted"``): borderline bulk eigenvalues are not
+        counted.
     profile : "adaptive" (default) or "unconditional".
-    alpha_factor_pds, arch_alpha : factor-PDS significance level and ARCH-gate level.
+    alpha_factor_pds, arch_alpha : factor-PDS significance level and ARCH-gate level
+        of the pervasive filters; both are used only with ``pervasive_filters=True``.
+        ``router="mp"`` splits "sf" from "pervasive" with its own volatility-
+        clustering test at a fixed 0.05 and does not read ``arch_alpha``.
     drop_lag0 : if True (default, shipped behavior), zero out lag-0 edges on the
         pervasive route (Section on undirectable contemporaneous confounder
         footprint); set False for the T0.2 lag-0-contamination ablation.
@@ -1412,15 +1474,40 @@ def routed_deconfound(
         branch's lag-0 slice via S-L (`sl_lag0_recover`) instead of blanket-dropping
         it. If False, `drop_lag0` decides whether the lag-0 slice is dropped or kept
         as discovered.
+    lag0_engine : "sl" (default, the only engine). Any other value raises
+        ``ValueError`` when ``recover_lag0`` runs.
+    alpha_sl : float, default 0.05. Level of the S-L lag-0 recovery: lag-0 edges are
+        kept above the (1 - alpha_sl) quantile of the edge-free null's max statistic,
+        so an edge-free lag 0 gets any edge with probability at most alpha_sl.
+    n_boot_sl : int, default 200. Number of null draws (circular shifts of the
+        idiosyncratic innovations) for that threshold.
+    orient_lag0 : bool, default True. Orient each recovered lag-0 edge with the
+        pairwise rule of ``orient_lag0_pair`` (default ``"llcca"``, lead-lag
+        correlation asymmetry; ``filter_kw["sl_orient_rule"]`` picks another); an
+        edge the rule cannot orient stays undirected (both directions). False keeps
+        every recovered edge undirected.
+    seed_sl : int, default 0. Seed of the null draws.
     pervasive_base : "naive" (default, shipped) uses plain CD-NOTS -- the SAME base
         engine as the sparse branch -- so both branches share one discovery method,
         differing only in which correction runs downstream. "tetrad" (research
         configuration) switches the pervasive branch to CD-NOTS+ with a tetrad
         deconfounding filter as its base skeleton engine instead.
+    tetrad_threshold : float, default 0.25. Threshold of the tetrad lag-0 filter
+        (``pervasive_base="tetrad"`` only, on the pervasive routes).
+    alpha_ci : float, default 0.05. Significance level of the base CDNOTS (or
+        CDNOTS+) discovery, and of the factor-adjusted re-run under
+        ``pervasive_lagged="factor_adjusted"``.
+    base_discovery : optional callable ``(df_obs, max_lag) -> graph`` returning an
+        edge array of shape ``(d, d, max_lag + 1)``; used instead of the built-in
+        base discovery (``ci``, ``alpha_ci``, ``pervasive_base`` and
+        ``keep_undirected`` then do not apply to it).
+    pervasive_filters : if True, run the lagged-edge filter stack described above
+        on the pervasive routes ("sf" and "pervasive"). Default False (shipped):
+        their lagged edges pass through unfiltered.
     pervasive_lagged : where the pervasive route takes its lag >= 1 edges from.
         "observed" (default, shipped) keeps the base skeleton's lagged edges, which
         are not adjusted for the latent factors. "factor_adjusted" re-runs plain
-        CDNOTS with LUCID's private ``FactorParCorr``: partial
+        CDNOTS with LUCID's internal ``FactorParCorr``: partial
         correlation that also partials out ``k`` PCA factor scores (``k`` = LUCID's MP
         count, at least 1), estimated without the two tested series and taken only at
         the older time point of the pair and before. It applies only when the
@@ -1432,7 +1519,12 @@ def routed_deconfound(
         ``pervasive_filters=True``, ``base_discovery``, ``pervasive_base="tetrad"`` or
         ``profile="unconditional"``.
     return_info : if True, also return the routing/gate diagnostics dict.
-    **filter_kw : optional alpha/threshold overrides passed to `deconfound`.
+    **filter_kw : optional alpha/threshold overrides. ``profile="unconditional"``
+        passes them to `deconfound` and takes only its options
+        (``alpha_pds_sparse``, ``alpha_pds_pervasive``, ``alpha_vol``,
+        ``llcca_threshold``; others raise ``TypeError`` before discovery).
+        ``profile="adaptive"`` also reads the ``sl_*`` lag-0 options and warns
+        about, then ignores, unknown ones.
 
     Returns
     -------
@@ -1441,8 +1533,47 @@ def routed_deconfound(
         ``[cause, effect, lag]``.
     info : dict
         Routing/gate diagnostics; returned (as ``(graph, info)``) only when
-        ``return_info=True``.
+        ``return_info=True``. On the pervasive routes under
+        ``profile="adaptive"``, ``info["vol_clustering_p"]`` is the ARCH-gate
+        p-value of the pervasive filters: ``None`` without
+        ``pervasive_filters``. It replaces the value ``router="mp"`` stored
+        there, so it is not necessarily the p-value that chose the route.
     """
+    if not isinstance(df_obs, pd.DataFrame):
+        raise TypeError(
+            f"df_obs must be a pandas DataFrame, got {type(df_obs).__name__}"
+        )
+    if base_discovery is None:
+        # The base skeleton search would fail on these later, with a cryptic
+        # error (range() of a float, a bare AssertionError).
+        if isinstance(max_lag, bool) or not isinstance(max_lag, numbers.Integral):
+            raise TypeError(
+                f"max_lag must be an integer, got {type(max_lag).__name__} "
+                f"{max_lag!r}"
+            )
+        if isinstance(alpha_ci, bool) or not (
+            isinstance(alpha_ci, numbers.Real) and 0 < alpha_ci < 1
+        ):
+            raise ValueError(f"alpha_ci must be in (0, 1), got {alpha_ci!r}")
+    if profile == "unconditional":
+        # Every option goes to deconfound(): reject what it does not take here,
+        # before discovery, rather than with its TypeError afterwards.
+        bad = set(filter_kw) - _DECONFOUND_KW
+        if bad:
+            raise TypeError(
+                f"routed_deconfound: profile='unconditional' passes filter "
+                f"options to deconfound(), which does not take {sorted(bad)}; "
+                f"it takes {sorted(_DECONFOUND_KW)}"
+            )
+    else:
+        unknown = set(filter_kw) - _FILTER_KW
+        if unknown:
+            warnings.warn(
+                f"routed_deconfound: unknown option(s) {sorted(unknown)} are "
+                f"ignored; known filter options: {sorted(_FILTER_KW)}",
+                UserWarning,
+                stacklevel=external_stacklevel(),
+            )
     X = df_obs.values
     if pervasive_lagged not in ("observed", "factor_adjusted"):
         raise ValueError(
@@ -1470,9 +1601,14 @@ def routed_deconfound(
                 f"lagged edges and cannot be combined with pervasive_base="
                 f"{pervasive_base!r} (e.g. 'tetrad', which uses CDNOTS+)"
             )
+    if profile not in ("adaptive", "unconditional"):
+        # Checked before the skeleton search, which it would otherwise follow.
+        raise ValueError(
+            f"unknown profile {profile!r} (use 'adaptive' or 'unconditional')"
+        )
     user_ci = ci is not None
     if ci is None:
-        ci = ParCorrGPU(X)
+        ci = ParCorr(X)
     regime, info = _route(
         X,
         router=router,
@@ -1733,7 +1869,7 @@ def run_lucid(df_obs, max_lag, ci=None, discovery=None, **kwargs):
         Maximum lag to consider.
     ci : ~causalts.ci_tests.cit_test.CIT_Base, optional
         Conditional-independence test for the base skeleton search. Defaults to
-        :class:`ParCorrGPU` on ``df_obs``.
+        :class:`ParCorr` on ``df_obs``.
     discovery : CausalResult | ndarray | callable, optional
         Skip LUCID's own skeleton search and reuse an existing discovery. Because both
         branches run the *same* base engine, reuse is exact -- the routing decision does
@@ -1754,10 +1890,23 @@ def run_lucid(df_obs, max_lag, ci=None, discovery=None, **kwargs):
 
     Examples
     --------
-    >>> res = run_lucid(df, max_lag=2)              # doctest: +SKIP
-    >>> res.regime, res.n_factors                   # doctest: +SKIP
-    ('pervasive', 3)
-    >>> res.plot()                                  # doctest: +SKIP
+    Two latent factors load on all six series, on top of two lag-1 edges:
+
+    >>> import numpy as np
+    >>> import pandas as pd
+    >>> rng = np.random.default_rng(0)
+    >>> X = 2.0 * (rng.standard_normal((500, 2)) @ rng.standard_normal((2, 6)))
+    >>> X[1:, 1] += 0.6 * X[:-1, 0]
+    >>> X[1:, 3] += 0.6 * X[:-1, 2]
+    >>> X += 0.3 * rng.standard_normal((500, 6))
+    >>> df = pd.DataFrame(X, columns=[f"X{i}" for i in range(6)])
+    >>> res = run_lucid(df, max_lag=2)
+    >>> res.regime, res.n_factors
+    ('pervasive', 2)
+
+    Not run as a doctest, as it draws a figure:
+
+    >>> res.plot()  # doctest: +SKIP
     """
     import time as _time
 

@@ -192,6 +192,17 @@ def test_check_matrices_validation(kwargs, match):
         _check_matrices(g, val, width, attr)
 
 
+def test_check_matrices_names_a_symmetric_nan_at_lag_zero():
+    # A NaN on both sides is symmetric but NaN != NaN; the message says so
+    # instead of calling the matrix "not symmetric".
+    g = _lag0_string_graph("-->")
+    g = np.concatenate([g, np.full((2, 2, 1), "", dtype="<U3")], axis=2)
+    val = _sym()
+    val[0, 1, 0] = val[1, 0, 0] = np.nan
+    with pytest.raises(ValueError, match=r"both NaN.*Replace the NaN"):
+        _check_matrices(g, val, None, None)
+
+
 def test_check_matrices_validates_4d_graphs():
     g = np.full((2, 2, 2, 2), "", dtype="<U3")
     g[0, 1, 1, 0] = "-->"

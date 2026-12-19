@@ -690,12 +690,112 @@ def test_plot_graph_node_size_grows_with_label_length(loops):
     assert sizes[0] == pytest.approx(0.2)  # short names keep the old size
     assert sizes[0] < sizes[1] < sizes[2] <= 0.35
     # A long name at a big font hits the maximum (LINE spans 3, so the
-    # range scales by 1.5).
+    # range scales by 1.5), here just under it: the nodes stop at half the
+    # distance between neighbours (sqrt(1 + 0.3**2) apart).
     _, ax = plot_graph(
         g, var_names=["A", "B", "C", "Temperature"], node_pos=LINE, node_label_size=30
     )
     (h,) = _node_heights(ax)
-    assert h == pytest.approx(0.35 * 1.5)
+    assert h == pytest.approx(min(0.35 * 1.5, 0.5 * np.hypot(1.0, 0.3)))
+
+
+@pytest.mark.parametrize("gap, expected", [(0.3, 0.2), (0.5, 0.25)])
+def test_auto_node_size_leaves_room_between_close_nodes(gap, expected):
+    """Auto-sized nodes grow past 0.2 only up to half the closest distance.
+
+    Close nodes used to grow to fit their labels (up to 0.35) and cover
+    each other and the links between them; closer than 0.4 they keep 0.2.
+    """
+    from matplotlib.patches import Ellipse
+
+    from causalts.plotting import plot_graph
+
+    # Spans 2 (like a computed layout), so the size range stays 0.2-0.35.
+    close = {"x": np.array([0.0, gap, 2 * gap, 2.0]), "y": np.zeros(4)}
+    _, ax = plot_graph(
+        _chain_graph(),
+        var_names=["KCRP", "KIAH", "KDFW", "KSPS"],
+        node_pos=close,
+        node_label_size=14,
+    )
+    (h,) = _node_heights(ax)
+    assert h == pytest.approx(expected)
+    # The labels would widen the three close nodes into each other; they
+    # stop at half the gap (or at the node height, the narrowest a node gets).
+    widths = [
+        p.width
+        for p in ax.patches
+        if isinstance(p, Ellipse) and p.center[0] < 2 * gap + 1e-9
+    ]
+    assert len(widths) == 3
+    assert max(widths) <= max(expected, gap / 2) + 1e-9
+
+
+def test_auto_node_size_spacing_cap_counts_node_aspect():
+    """With node_aspect=2 the width (2 x height) stays within the spacing."""
+    from causalts.plotting import plot_graph
+
+    # Closest pair 1.2 apart; span 2.4, so the size range is 0.24-0.42.
+    close = {"x": np.array([0.0, 1.2, 2.4, 1.2]), "y": np.array([0, 0, 0, 1.5])}
+    _, ax = plot_graph(
+        _chain_graph(),
+        var_names=["KCRP", "KIAH", "KDFW", "KSPS"],
+        node_pos=close,
+        node_label_size=20,
+        node_aspect=2.0,
+    )
+    (h,) = _node_heights(ax)
+    # Half the spacing over the aspect: 0.6 / 2 (0.42 without the aspect).
+    assert h == pytest.approx(0.3)
+
+
+def test_side_room_counts_only_nodes_level_with_each_node():
+    from causalts.plotting._core import _side_room
+
+    pos = {0: (0.0, 0.0), 1: (0.4, 0.05), 2: (0.2, 1.0)}
+    # 0 and 1 are level (offset 0.05 < 0.2) and split their 0.4 evenly;
+    # 2 sits above both.
+    assert _side_room(pos, 0.2, [1, 1, 1]) == pytest.approx([0.2, 0.2, np.inf])
+    # A node that wants three times its neighbour's width gets 3/4 of the room.
+    assert _side_room(pos, 0.2, [3, 1, 1]) == pytest.approx([0.3, 0.1, np.inf])
+    # A neighbour that cannot get narrower than the floor keeps that much.
+    assert _side_room(pos, 0.2, [3, 1, 1], floor=0.15) == pytest.approx(
+        [0.25, 0.1, np.inf]
+    )
+    # Positions that are not the nodes 0..n-1 give no limit.
+    assert np.all(np.isinf(_side_room({0: (0, 0), 1: (1, 1)}, 0.2, [1] * 4)))
+
+
+def test_long_label_widens_into_the_room_a_short_neighbour_leaves():
+    """'Temperature' next to 'C' widens past its height, within the gap."""
+    from matplotlib.patches import Ellipse
+
+    from causalts.plotting import plot_graph
+
+    # Like LINE, with 'Temperature' 2 to the right of 'C'.
+    pos = {"x": np.array([0.0, 1.0, 2.0, 4.0]), "y": np.array([0, 0.3, 0, 0.3])}
+    _, ax = plot_graph(
+        _chain_graph(),
+        var_names=["A", "B", "C", "Temperature"],
+        node_pos=pos,
+        node_label_size=30,
+    )
+    nodes = sorted(
+        (p for p in ax.patches if isinstance(p, Ellipse)), key=lambda p: p.center[0]
+    )
+    c, temp = nodes[2], nodes[3]
+    assert temp.width > temp.height * 1.2  # widened for the label
+    # The two still leave half their horizontal distance (2) visible.
+    assert c.width / 2 + temp.width / 2 <= 1.0 + 1e-9
+
+
+def test_spacing_cap_is_half_the_closest_distance():
+    from causalts.plotting._core import _spacing_cap
+
+    assert _spacing_cap({0: (0, 0), 1: (3, 4), 2: (10, 0)}) == pytest.approx(2.5)
+    # Coincident nodes are ignored; one distinct position has no cap.
+    assert _spacing_cap({0: (0, 0), 1: (0, 0), 2: (1, 0)}) == pytest.approx(0.5)
+    assert _spacing_cap({0: (1, 1)}) == np.inf
 
 
 def test_plot_graph_explicit_node_size_is_kept():
@@ -1556,8 +1656,9 @@ def test_axes_size_points_matches_for_figure_and_subfigure():
 
 
 def test_latent_links_render_without_zero_width_dashes():
-    # Drawing the figure, not only building it: a dashed zero-width helper
-    # arrow raises "dash list must be positive" on matplotlib < 3.11.
+    # Drawing the figure, not only building it: plot_graph's dashed zero-width
+    # helper arrow raised "dash list must be positive" on matplotlib < 3.11.
+    # compare_graphs draws its own arrows; it is checked so it doesn't regress.
     from causalts.plotting import compare_graphs, plot_graph
 
     gt, found = _hidden3()
@@ -1572,4 +1673,6 @@ def test_latent_links_render_without_zero_width_dashes():
         gt, found, var_names=["X", "Y", "H"], node_pos=HIDDEN_POS, latent_nodes=["H"]
     )
     fig.canvas.draw()
-    plt.close("all")
+    for a in ax.patches + ax.artists:
+        if a.get_linewidth() == 0:
+            assert a.get_linestyle() in ("solid", "-")

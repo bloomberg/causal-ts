@@ -16,6 +16,8 @@ myst:
 getting_started/index
 algorithms
 ci_tests
+convert
+extending
 examples/index
 api/index
 cli
@@ -113,7 +115,7 @@ Causal Edge Discovery for Autoregressive processes. Per-pair minimum-lag selecti
 
 **Hybrid · grow-shrink refinement**
 ^^^
-Refine the lagged edges of a directed candidate graph (CDNOTS by default, or any method's graph): a shrink step prunes, then grow rounds add missed lagged parents. **GRACE** prunes with neural L0 gates and can keep parents that change only a target's noise scale; **REAP** prunes by regression (partial F-tests), with no training.
+Refine the lagged edges of a directed candidate graph (CDNOTS by default, or any method's graph): a shrink step prunes, then grow rounds add missed lagged parents. **GRACE** prunes with neural L0 gates and can keep parents that change only a target's noise scale; **REAP** prunes by regression (partial F-tests), with no training. GRACE needs the `grace` extra (PyTorch + Lightning); REAP needs none.
 
 +++
 {bdg-light}`any candidate graph` {bdg-primary-line}`gates (GRACE)` {bdg-secondary-line}`regression (REAP)`
@@ -145,7 +147,7 @@ Refine the lagged edges of a directed candidate graph (CDNOTS by default, or any
 :link-type: doc
 :shadow: sm
 
-Linear (`parcorr-gpu`), fast nonlinear-mean (`raft`), full conditional independence (`rcot`, `kci`), residual-score (`gcm`, `pcm`), distribution-free (`dfcit`) and discrete-aware (`cmiknn-mixed-gpu`) tests behind one interface; most run on CUDA, MPS or CPU.
+Linear (`parcorr`), fast nonlinear-mean (`raft`), full conditional independence (`rcot`, `kci`), residual-score (`gcm`, `pcm`), distribution-free (`dfcit`), signature-based (`linsig`) and discrete-aware (`cmiknn-mixed`) tests behind one interface; most run on CUDA, MPS or CPU.
 :::
 
 :::{grid-item-card} {fas}`stethoscope;1.1em;sd-text-primary` &nbsp; Inspect & Recommend
@@ -193,7 +195,7 @@ Pairwise-complete masking, VAR-EM imputation, and automatic discrete-column dete
 :link-type: doc
 :shadow: sm
 
-`causal-ts inspect`, `discover`, `deconfound`, `evaluate`, `plot` and the `dowhy` commands — the full pipeline from the terminal. Network graphs and time-unrolled DAGs.
+`causal-ts inspect`, `generate`, `discover`, `deconfound`, `evaluate`, `plot` and the `dowhy` group — the full pipeline from the terminal. Network graphs and time-unrolled DAGs.
 :::
 
 :::{grid-item-card} {fas}`plug;1.1em;sd-text-primary` &nbsp; Integrations
@@ -201,7 +203,7 @@ Pairwise-complete masking, VAR-EM imputation, and automatic discrete-column dete
 :link-type: doc
 :shadow: sm
 
-PCMCI, PCMCI+ and LPCMCI through tigramite (`pip install causalts[tigramite]`), plus plugin registries for your own algorithms and CI tests.
+PCMCI, PCMCI+ and LPCMCI through tigramite (`pip install "causalts[tigramite]"`), plus plugin registries for your own algorithms and CI tests.
 :::
 
 :::{grid-item-card} {fas}`book-open;1.1em;sd-text-primary` &nbsp; Examples & Tutorials
@@ -218,7 +220,7 @@ Hands-on notebooks covering the algorithms, CI tests, effect estimation, and the
 
 ```python
 from causalts.synthetic_data.synthetic_datasets import load_dataset
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts import run_cdnots
 from causalts.utils import evaluate_graph
 from causalts.plotting import compare_graphs
@@ -228,7 +230,7 @@ data = load_dataset("ex2", seed=42, T=500)
 df, ground_truth = data["df"], data["ground_truth"]
 
 # 2. Run CDNOTS causal discovery
-ci_test = ParCorrGPU(df.values, device="cpu")
+ci_test = ParCorr(df.values, device="cpu")
 res = run_cdnots(
     df=df, indep_test=ci_test, num_lags=data["max_lag"],
     include_C=True, alpha=0.05, stable=True,
@@ -243,6 +245,7 @@ print(f"F1={metrics['F1']:.3f}, SHD={metrics['SHD']}")
 res.plot()
 compare_graphs(ground_truth, res.cg_tig[:d, :d, :],
                var_names=list(df.columns))
+res.plot_interactive()  # Jupyter: last in the cell; or .save("graph.html")
 ```
 
 Not sure which CI test or settings fit your data? `inspect_df(df)["recommendation"]`
@@ -310,6 +313,6 @@ If you use Causal-TS in your research, please cite:
 
 ---
 
-```{div} text-muted text-center small
-Last updated: {sub-ref}`today`
-```
+:::{div} text-muted text-center
+<small>Last updated: {sub-ref}`today`</small>
+:::

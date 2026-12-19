@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/background_knowledge.ipynb)
+
+# %% [markdown]
 # # Background knowledge for causal discovery
 #
 # `CausalKnowledge` stores constraints that a supported discovery algorithm enforces
@@ -36,8 +39,17 @@
 # 6. CEDAR (Example 10)
 # 7. GRACE and REAP (Example 11)
 # 8. When lag-0 knowledge removes an adjacency (Example 12)
+#
+# The GRACE comparison needs the `grace` extra (PyTorch and Lightning): `pip install "causalts[grace]"`; everything else runs on a plain install.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[grace,tigramite] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
+import importlib.util
 import warnings
 
 import matplotlib.lines as mlines
@@ -50,10 +62,17 @@ import pandas as pd
 warnings.filterwarnings("ignore", message="IProgress not found")
 
 from causalts import CausalKnowledge, run_cdnots_plus, run_cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.plotting.compare import compare_graphs
 from causalts.synthetic_data.synthetic_datasets import load_dataset
 from causalts.utils import evaluate_graph
+
+# GRACE (Part 7) needs the grace extra: PyTorch and Lightning
+HAS_GRACE = all(importlib.util.find_spec(m) is not None
+                for m in ("torch", "pytorch_lightning"))
+if not HAS_GRACE:
+    print("PyTorch or Lightning is not installed: Part 7 skips GRACE and runs "
+          'REAP only (pip install "causalts[grace]" to run GRACE).')
 
 # %% [markdown]
 # ## Algorithm support
@@ -75,7 +94,7 @@ groups = {
     "PCMCI / PCMCI+": ["PCMCI", "PCMCI+"],
     "LGES / TGES / GES": ["LGES / TGES / GES"],
     "GRACE / REAP": ["GRACE", "REAP"],
-    "LPCMCI / RPCMCI": ["LPCMCI", "RPCMCI"],
+    "LPCMCI / J-PCMCI+ / RPCMCI": ["LPCMCI", "J-PCMCI+", "RPCMCI"],
 }
 cols = [
     ("Exact edge (incl. tiers / exogenous / sink)", KIND_LAG_EDGE),
@@ -107,7 +126,7 @@ d, var_names, max_lag = df.shape[1], list(df.columns), gt.shape[2] - 1
 def run_ex2(knowledge=None):
     "CDNOTS+ on ex2: the result, its oriented graph, its marks and its scores."
     res = run_cdnots_plus(
-        df=df, indep_test=ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        df=df, indep_test=ParCorr(np.zeros((2, 2)), device="cpu"),
         num_lags=max_lag, include_C=False, alpha=0.05, lag_verify=True,
         verbose=False, show_progress=False, knowledge=knowledge,
     )
@@ -371,7 +390,7 @@ def simulate_weak(seed, T=250, coef=0.18):
 
 
 def _ci():
-    return ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    return ParCorr(np.zeros((2, 2)), device="cpu")
 
 
 LR_ALGS = {
@@ -799,6 +818,8 @@ GR_ALGS = {
     "REAP": lambda k: run_reap(df_g, max_lag, include_C=False, knowledge=k,
                               verbose=False),
 }
+if not HAS_GRACE:
+    del GR_ALGS["GRACE"]
 
 
 def edges(mask):

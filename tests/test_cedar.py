@@ -14,7 +14,7 @@ from causalts.cedar.lag_selection import (
     select_all_significant_lags,
     select_lags,
 )
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.result import CausalResult
 
 DEVICE = "cpu"
@@ -36,7 +36,7 @@ def small_df():
 
 @pytest.fixture
 def ci_test():
-    return ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    return ParCorr(np.zeros((2, 2)), device=DEVICE)
 
 
 @pytest.fixture
@@ -155,7 +155,7 @@ def test_old_sypi_still_works(small_df, tmp_path):
     """Old SYPI class is still importable and functional."""
     from causalts.cedar import SYPI
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     sypi = SYPI(
         data=small_df,
         ci_test=ci,
@@ -206,7 +206,7 @@ def test_max_prune_path_is_deprecated(small_df, ci_test):
 
 
 def test_impute_kwargs_docstring_example_runs(small_df, ci_test):
-    """The run_cedar docstring example must use max_iter, which var_em accepts."""
+    """the run_cedar docstring example used n_iter, which var_em rejects."""
     import ast
     import re
 
@@ -269,7 +269,7 @@ def test_include_c_keeps_lagged_edge_whose_strongest_lag_is_0(
     """include_C blanked an X-X pair whose top lag was 0 instead of
     falling back to its significant lag 1, dropping the true edge."""
     df = _shared_shock_trend(0)
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     for include_C in (False, True):
         res = run_cedar(
             df,
@@ -285,7 +285,7 @@ def test_include_c_keeps_lagged_edge_whose_strongest_lag_is_0(
 
 
 def test_mci_pruning_never_conditions_on_the_target_itself():
-    """Pruning X -> Y at lag 0 conditioned on Y(t) via Y -> X and
+    """pruning X -> Y at lag 0 conditioned on Y(t) via Y -> X and
     removed the true contemporaneous adjacency."""
     rng = np.random.default_rng(0)
     T = 500
@@ -294,7 +294,7 @@ def test_mci_pruning_never_conditions_on_the_target_itself():
     z = rng.standard_normal(T)
     z[1:] += 0.6 * y[:-1]
     df = pd.DataFrame({"X": x, "Y": y, "Z": z})
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     kw = dict(max_lag=1, include_lag0=True, include_C=False, n_permutations=50)
     unpruned = run_cedar(df, ci, prune=False, **kw).cg_tig
     assert unpruned[0, 1, 0] and unpruned[1, 0, 0]  # the setting of the issue
@@ -332,7 +332,7 @@ def test_include_c_lag_selection_uses_the_same_fdr_family(monkeypatch, multi_lag
     monkeypatch.setattr(cd, "compute_lag_pvalues", fake_pvalues)
     rng = np.random.default_rng(0)
     df = pd.DataFrame(rng.standard_normal((200, 2)), columns=["X0", "X1"])
-    ci = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
     for include_C in (False, True):
         res = run_cedar(
             df,
@@ -395,9 +395,7 @@ def test_partial_dcor_regression_f1(ci_test):
         )
         res = gen.sample(seed=seed, T=300, max_tries=10000)
         df, gt = res["df"], res["ground_truth"]
-        from causalts.ci_tests import PartialCorr
-
-        ci = PartialCorr(df.values)
+        ci = ParCorr(df.values, device="cpu")
         r = run_cedar(df, ci, alpha_cond1=0.01, alpha_cond2=0.01, max_lag=2)
         f1_values.append(_eval(r.cg_tig, gt))
 
@@ -412,7 +410,7 @@ def test_partial_dcor_regression_f1(ci_test):
 
 
 def test_autoreg_self_loops_have_no_pvalue(ar_df, ci_test):
-    """Self-loops added without a test report p = NaN, not 1.0 ("no evidence")."""
+    """self-loops added without a test reported p = 1.0 ("no evidence")."""
     from causalts.inspection import edges_from_graph
 
     result = run_cedar(ar_df, ci_test, max_lag=1, n_permutations=50)
@@ -472,6 +470,400 @@ def test_compute_lag_pvalues_rejects_unknown_method(small_df):
     importance = compute_lag_importance(data, max_lag=2)
     with pytest.raises(ValueError, match="circular-shift"):
         compute_lag_pvalues(data, importance, max_lag=2, method="circular-shift")
+
+
+def _trend_df(seed=0, T=300):
+    """X0 and X2 trend (driven by C), X0 -> X1 at lag 1, all AR(1)."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(T) / T
+    x = np.zeros((T, 3))
+    for i in range(1, T):
+        x[i, 0] = 0.5 * x[i - 1, 0] + 0.3 * rng.standard_normal()
+        x[i, 1] = 0.4 * x[i - 1, 1] + 0.6 * x[i - 1, 0] + 0.3 * rng.standard_normal()
+        x[i, 2] = 0.5 * x[i - 1, 2] + 0.3 * rng.standard_normal()
+    x[:, 0] += 3 * t
+    x[:, 2] += 3 * t
+    return pd.DataFrame(x, columns=["X0", "X1", "X2"])
+
+
+def test_filter_children_keeps_c_to_x(ci_test):
+    """filter_children flagged the C node as a "child" of the trending
+    variables it drives (X -> C scores high, C -> X near 0 under partial_dcor),
+    so filter_children=True with include_C=True dropped C -> X0."""
+    df = _trend_df()
+    kw = dict(max_lag=3, include_C=True, lag_method="partial_dcor")
+    without = run_cedar(df, ci_test, filter_children=False, **kw).cg_tig
+    with_filter = run_cedar(df, ci_test, filter_children=True, **kw).cg_tig
+    assert without[3, 0, 0] and without[3, 2, 0]
+    assert with_filter[3, 0, 0] and with_filter[3, 2, 0]
+
+
+def test_children_mask_never_flags_c():
+    """C columns are exogenous, so the children mask has no C rows."""
+    from causalts.cedar.discovery import _compute_children_mask
+
+    imp = np.zeros((3, 3, 2))
+    imp[0, 2, 1] = 0.8  # X0 -> C strong
+    imp[2, 0, 1] = 0.03  # C -> X0 weak
+    imp[0, 1, 1] = 0.8  # X0 -> X1 strong
+    imp[1, 0, 1] = 0.03  # X1 -> X0 weak
+    plain = _compute_children_mask(imp, 2.0, False)
+    assert plain[2, 0] and plain[1, 0]  # without c_start, C looks like a child
+    mask = _compute_children_mask(imp, 2.0, False, c_start=2)
+    assert not mask[2:].any()
+    assert mask[1, 0]  # X-X children are still flagged
+
+
+def _ar1_pair_df(seed, T=300):
+    """Two independent AR(1) series (coefficient 0.5)."""
+    rng = np.random.default_rng(seed)
+    x = np.zeros((T, 2))
+    for i in range(1, T):
+        x[i] = 0.5 * x[i - 1] + rng.standard_normal(2)
+    return pd.DataFrame(x, columns=["A", "B"])
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4])
+def test_ar_order_minmax(ci_test, seed):
+    """under min-max scaling (mean ~0.5) the AR(k) fits had no intercept,
+    so true AR(1) series came out AR(0), AR(2) or AR(3) (all five seeds were
+    wrong before; seed 3 gave AR(0) and AR(3))."""
+    res = run_cedar(
+        _ar1_pair_df(seed), ci_test, max_lag=3, assume_ar1=False, normalize="minmax"
+    )
+    assert res.ar_order == {0: 1, 1: 1}
+
+
+def test_ar_order_shift_invariant(ci_test):
+    """the AR order of a series does not depend on its level (every
+    AR(k) fit has an intercept)."""
+    df = _ar1_pair_df(3)
+    cedar = Cedar(df, ci_test, max_lag=3, assume_ar1=False)
+    x = df.to_numpy(dtype=float)
+    st, end = 4, len(x) - 4
+    for col in range(2):
+        order = cedar._estimate_ar_order(x, col, st, end)
+        assert order == 1
+        for shift in (5.0, -5.0, 1e3):
+            assert cedar._estimate_ar_order(x + shift, col, st, end) == order
+
+
+def test_ar_order_bic_searches_all_orders(ci_test):
+    """BIC is minimised over every order; stopping at the first increase
+    read x(t) = 0.6 x(t-2) + e (no lag-1 term) as AR(0)."""
+    rng = np.random.default_rng(0)
+    T = 400
+    x = np.zeros(T)
+    for i in range(2, T):
+        x[i] = 0.6 * x[i - 2] + rng.standard_normal()
+    df = pd.DataFrame({"S": x, "N": rng.standard_normal(T)})
+    res = run_cedar(df, ci_test, max_lag=3, assume_ar1=False)
+    assert res.ar_order == {0: 2, 1: 0}
+
+
+@pytest.mark.parametrize("test", ["t_test", "circular_shift", "permutation"])
+@pytest.mark.parametrize("lag_method", ["dcor", "partial_dcor", "pearson"])
+def test_lag_pvalues_null_calibration(lag_method, test):
+    """on independent white noise the lag p-values reject at about the
+    nominal 5%, from above and below. (Before the fix the t-test passed 92% of
+    independent pearson cells.) 10 seeds x 12 pairs x 3 lags = 360 cells;
+    the band is the central 99.9% of Binomial(360, 0.05), approximate because
+    cells within a seed share the series (and the shuffles). With 99
+    permutations, p <= 0.05 has size exactly 5% under exchangeability."""
+    from scipy.stats import binom
+
+    off = ~np.eye(4, dtype=bool)
+    n_cells = 10 * 12 * 3
+    rejections = 0
+    for seed in range(10):
+        x = np.random.default_rng(seed).standard_normal((300, 4))
+        imp = compute_lag_importance(x, 3, method=lag_method)
+        p = compute_lag_pvalues(
+            x, imp, 3, method=test, n_permutations=99, lag_method=lag_method
+        )
+        rejections += int((p[:, :, 1:][off] <= 0.05).sum())
+    lo = binom.ppf(0.0005, n_cells, 0.05)
+    hi = binom.isf(0.0005, n_cells, 0.05)
+    assert lo <= rejections <= hi, (rejections, lo, hi)
+
+
+@pytest.mark.parametrize("lag_method", ["pearson", "partial_dcor"])
+def test_cedar_lag_pvalues_test_lag_method(ci_test, lag_method):
+    """Cedar tests its lag scores with their own null (it passes
+    lag_method to compute_lag_pvalues)."""
+    from causalts.cedar.discovery import _normalize
+
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(rng.standard_normal((300, 4)), columns=list("ABCD"))
+    res = run_cedar(df, ci_test, max_lag=3, lag_method=lag_method)
+    data = _normalize(df.to_numpy(dtype=float), "minmax")
+    np.testing.assert_array_equal(
+        res.lag_pvalues,
+        compute_lag_pvalues(data, res.lag_importance, 3, lag_method=lag_method),
+    )
+
+
+@pytest.mark.parametrize("test", ["circular_shift", "permutation"])
+def test_lag_permutation_tests_lag_method_score(test):
+    """the permutation paths always ranked raw dcor. y(t) = x(t-1)^2 is
+    strongly dependent but uncorrelated, so its Pearson score must not test
+    significant, while its dcor score must."""
+    rng = np.random.default_rng(0)
+    T = 300
+    x = rng.standard_normal(T)
+    y = np.zeros(T)
+    y[1:] = x[:-1] ** 2 + 0.1 * rng.standard_normal(T - 1)
+    data = np.column_stack([x, y])
+    kw = dict(method=test, n_permutations=99)
+    p = {}
+    for lm in ("pearson", "dcor"):
+        imp = compute_lag_importance(data, 1, method=lm)
+        imp[0, 1, 1] = max(imp[0, 1, 1], 1e-6)  # keep the cell tested
+        p[lm] = compute_lag_pvalues(data, imp, 1, lag_method=lm, **kw)[0, 1, 1]
+    assert p["pearson"] > 0.05
+    assert p["dcor"] == pytest.approx(0.01)
+
+
+@pytest.mark.parametrize("lag_method", ["dcor_biased", "lasso"])
+def test_lag_t_test_rejects_scores_without_null(small_df, ci_test, lag_method):
+    """t_test has no null for the biased dcor or a Lasso
+    coefficient, so it raises (as for a callable) instead of testing a
+    different statistic; Cedar refuses the combination at construction."""
+    data = small_df.values
+    imp = compute_lag_importance(data, 2, method=lag_method)
+    with pytest.raises(ValueError, match="no null distribution"):
+        compute_lag_pvalues(data, imp, 2, lag_method=lag_method)
+    with pytest.raises(ValueError, match="no null distribution"):
+        Cedar(small_df, ci_test, max_lag=2, lag_method=lag_method)
+    p = compute_lag_pvalues(
+        data, imp, 2, method="circular_shift", n_permutations=9, lag_method=lag_method
+    )
+    assert ((p > 0) & (p <= 1)).all()
+
+
+def test_lag_t_test_rejects_callable(small_df):
+    """a callable score has no known null; t_test refuses it."""
+    data = small_df.values
+
+    def metric(a, b):
+        return abs(np.corrcoef(a, b)[0, 1])
+
+    imp = compute_lag_importance(data, 2, method=metric)
+    with pytest.raises(ValueError, match="circular_shift"):
+        compute_lag_pvalues(data, imp, 2, lag_method=metric)
+    p = compute_lag_pvalues(
+        data, imp, 2, method="circular_shift", n_permutations=19, lag_method=metric
+    )
+    assert ((p > 0) & (p <= 1)).all()
+
+
+@pytest.mark.parametrize("test", ["circular_shift", "permutation"])
+def test_lag_permutation_n_jobs_same_pvalues(small_df, test):
+    """the permutation pair loop honours n_jobs; same p-values."""
+    data = small_df.values
+    imp = compute_lag_importance(data, 2, method="dcor")
+    kw = dict(method=test, n_permutations=19, lag_method="dcor")
+    serial = compute_lag_pvalues(data, imp, 2, n_jobs=1, **kw)
+    np.testing.assert_array_equal(
+        compute_lag_pvalues(data, imp, 2, n_jobs=2, **kw), serial
+    )
+
+
+def test_lasso_permutation_reruns_lasso_cv_per_shuffle(small_df, monkeypatch):
+    """the lasso resampling null reruns the full LassoCV on
+    every shuffled target (a penalty frozen from the observed data is a
+    different statistic), one fit per shuffle for all lags of a pair."""
+    import causalts.cedar.lag_selection as ls
+
+    data = small_df.values
+    imp = compute_lag_importance(data, 2, method="lasso")
+    calls = []
+    real = ls._lasso_pair
+
+    def counting(sources, target, n_lags):
+        calls.append(n_lags)
+        return real(sources, target, n_lags)
+
+    monkeypatch.setattr(ls, "_lasso_pair", counting)
+    p = compute_lag_pvalues(
+        data, imp, 2, method="circular_shift", n_permutations=9, lag_method="lasso"
+    )
+    tested = sum(
+        (imp[c, e, 1:] > 0).any() for c in range(3) for e in range(3) if c != e
+    )
+    assert tested > 0
+    assert calls == [2] * (9 * tested)  # one all-lags LassoCV per shuffle
+    assert p[0, 1, 1] == pytest.approx(0.1)  # X0(t-1) -> X1 beats every shuffle
+
+
+def test_lag_pvalues_without_lag_method_keep_legacy():
+    """without lag_method, compute_lag_pvalues keeps its
+    legacy behaviour and warns: the permutation tests rank the biased dcor
+    of the raw columns (lag_importance only selects the lags to test)."""
+    import dcor
+
+    rng = np.random.default_rng(0)
+    T = 300
+    x = rng.standard_normal(T)
+    y = np.zeros(T)
+    y[1:] = x[:-1] ** 2 + 0.1 * rng.standard_normal(T - 1)
+    data = np.column_stack([x, y])
+    imp = compute_lag_importance(data, 1, method="pearson")
+    imp[0, 1, 1] = max(imp[0, 1, 1], 1e-6)  # keep the cell tested
+    with pytest.warns(DeprecationWarning, match="lag_method"):
+        p = compute_lag_pvalues(data, imp, 1, method="permutation", n_permutations=49)
+
+    # The legacy random permutation test, written out.
+    src, tgt = x[:-1], y[1:]
+    perm_rng = np.random.default_rng(42)
+    perms = [perm_rng.permutation(T - 1) for _ in range(49)]
+    observed = dcor.distance_correlation(src, tgt, method="avl")
+    count = sum(
+        dcor.distance_correlation(src, tgt[idx], method="avl") >= observed
+        for idx in perms
+    )
+    assert p[0, 1, 1] == (count + 1) / 50
+    assert p[0, 1, 1] == pytest.approx(0.02)  # dcor sees y = x(t-1)^2
+    for method in ("circular_shift", "t_test"):
+        with pytest.warns(DeprecationWarning, match="lag_method"):
+            compute_lag_pvalues(data, imp, 1, method=method, n_permutations=9)
+
+
+def test_cedar_rejects_callable_t_test_at_construction(small_df, ci_test):
+    """a callable lag_method with t_test fails in __init__, before
+    any lag scoring; an unknown lag_method name is rejected too."""
+
+    def metric(a, b):
+        return abs(np.corrcoef(a, b)[0, 1])
+
+    with pytest.raises(ValueError, match="circular_shift"):
+        Cedar(small_df, ci_test, max_lag=2, lag_method=metric)
+    with pytest.raises(ValueError, match="lag_method must be one of"):
+        Cedar(small_df, ci_test, max_lag=2, lag_method="pearsn")
+    res = run_cedar(
+        small_df,
+        ci_test,
+        max_lag=2,
+        lag_method=metric,
+        lag_pvalue_method="circular_shift",
+        n_permutations=19,
+    )
+    assert isinstance(res, CedarResult)
+
+
+def test_lag_t_test_uses_observed_row_count():
+    """with missing values (in the source and the target) each
+    score is computed on the rows where its source lag and target are both
+    observed; its t-test uses that count, not T - max_lag (which made the
+    p-values too small)."""
+    from scipy.stats import pearsonr
+
+    from causalts.cedar.lag_selection import (
+        _dcor_t_pvalue,
+        _residualize_targets,
+    )
+
+    rng = np.random.default_rng(0)
+    T = 200
+    x = rng.standard_normal(T)
+    y = np.zeros(T)
+    y[1:] = 0.2 * x[:-1] + rng.standard_normal(T - 1)
+    y[rng.random(T) < 0.3] = np.nan
+    x[rng.random(T) < 0.2] = np.nan
+    data = np.column_stack([x, y])
+
+    imp = compute_lag_importance(data, 1, method="pearson")
+    p = compute_lag_pvalues(data, imp, 1, lag_method="pearson")[0, 1, 1]
+    ok = ~np.isnan(x[:-1]) & ~np.isnan(y[1:])
+    assert ok.sum() < T - 1 - 40  # gaps in both columns
+    assert p == pytest.approx(pearsonr(x[:-1][ok], y[1:][ok]).pvalue, rel=1e-8)
+
+    imp = compute_lag_importance(data, 1, method="partial_dcor")
+    p = compute_lag_pvalues(data, imp, 1, lag_method="partial_dcor")[0, 1, 1]
+    resid = _residualize_targets(data, 1)[1:, 1]
+    n = int((~np.isnan(x[:-1]) & ~np.isnan(resid)).sum())
+    assert p == pytest.approx(_dcor_t_pvalue(imp[0, 1, 1], n), rel=1e-12)
+
+
+def test_lag_method_lists(small_df, ci_test, monkeypatch):
+    """valid lag_method names and the t_test-capable ones are
+    separate lists. A named method without an asymptotic null is accepted by
+    Cedar but refused under t_test (not sent to the dcor formula)."""
+    import causalts.cedar.discovery as cd
+    from causalts.cedar.lag_selection import LAG_METHODS, T_TEST_LAG_METHODS
+    from causalts.cli import LAG_SEL_CHOICES
+
+    assert set(T_TEST_LAG_METHODS) <= set(LAG_METHODS)
+    assert set(LAG_SEL_CHOICES) == set(LAG_METHODS)
+    monkeypatch.setattr(cd, "LAG_METHODS", LAG_METHODS + ("no_null",))
+    with pytest.raises(ValueError, match="no null distribution"):
+        Cedar(small_df, ci_test, max_lag=2, lag_method="no_null")
+    Cedar(
+        small_df,
+        ci_test,
+        max_lag=2,
+        lag_method="no_null",
+        lag_pvalue_method="circular_shift",
+    )
+
+
+def test_lag_permutation_scores_only_tested_lags(small_df, monkeypatch):
+    """per-lag scores are recomputed only for the lags with a
+    positive importance (the rest keep p = 1 without being scored)."""
+    import causalts.cedar.lag_selection as ls
+
+    data = small_df.values
+    imp = np.zeros((3, 3, 3))
+    imp[0, 1, 2] = 0.5  # one tested lag in one pair
+    sizes = []
+    real = ls._compute_one_pair
+
+    def counting(sources, target, n_lags, method):
+        sizes.append(n_lags)
+        return real(sources, target, n_lags, method)
+
+    monkeypatch.setattr(ls, "_compute_one_pair", counting)
+    p = compute_lag_pvalues(
+        data, imp, 2, method="circular_shift", n_permutations=9, lag_method="dcor"
+    )
+    assert sizes == [1] * 9
+    assert (np.delete(p.ravel(), np.ravel_multi_index((0, 1, 2), p.shape)) == 1).all()
+
+
+def test_resampling_skips_c_cells(ci_test, monkeypatch):
+    """with include_C the resampling lag tests skip the cells
+    outside the lag-selection family (C rows/columns, forced X-X lag 0), which
+    no decision reads; they rerun the lag score per shuffle, so this is not
+    free. Those cells are reported as NaN, and C stays a lag-0 cause only.
+
+    Whether C -> X0 is kept is not asserted: with a linear C basis, Cond2 for a
+    C cause conditions C(t) on another C value, an exact affine function of
+    it, so that test's p-value is rounding noise."""
+    import causalts.cedar.discovery as cd
+
+    seen = {}
+    real = cd.compute_lag_pvalues
+
+    def spy(data, lag_importance, max_lag, **kw):
+        seen["imp"] = lag_importance.copy()
+        return real(data, lag_importance, max_lag, **kw)
+
+    monkeypatch.setattr(cd, "compute_lag_pvalues", spy)
+    res = run_cedar(
+        _trend_df(),
+        ci_test,
+        max_lag=3,
+        include_C=True,
+        filter_children=True,
+        lag_pvalue_method="circular_shift",
+        n_permutations=19,
+    )
+    imp, p = seen["imp"], res.lag_pvalues
+    assert not imp[3].any() and not imp[:, 3].any() and not imp[:3, :3, 0].any()
+    assert np.isnan(p[3]).all() and np.isnan(p[:, 3]).all()
+    assert np.isnan(p[:3, :3, 0]).all()
+    assert np.isfinite(p[:3, :3, 1:]).all()
+    assert not res.cg_tig[:, 3].any() and not res.cg_tig[3, :, 1:].any()
 
 
 if __name__ == "__main__":

@@ -4,6 +4,8 @@
 """Behavioural tests for ``causalts.plotting.corrplot`` (glyphs, overlays,
 ordering, labels, colorbar) and the ``corr_table`` helpers (Agg backend)."""
 
+import warnings
+
 import matplotlib
 
 matplotlib.use("Agg")
@@ -892,3 +894,55 @@ def test_corrplot_diagonal_labels_respect_explicit_cl_pos():
     cbar = fig.axes[1].get_position()
     assert cbar.height > cbar.width  # upper-triangle labels sit on the left
     plt.close("all")
+
+
+def test_corrplot_pvalue_frame_in_another_label_order_warns_unchanged():
+    # P-values are matched by position; a frame with the matrix's labels
+    # in another order warns, and the plot is the same as for its array.
+    names = ["a", "b", "c"]
+    m = pd.DataFrame(VALUES.copy(), index=names, columns=names)
+    shuffled = pd.DataFrame(PVALS, index=names, columns=names).loc[
+        ["c", "a", "b"], ["c", "a", "b"]
+    ]
+    with pytest.warns(UserWarning, match="matched by position"):
+        _, ax, _ = _plot(m, pvalues=shuffled, insig="pch")
+    _, ax_arr, _ = _plot(m, pvalues=shuffled.to_numpy(), insig="pch")
+    assert _texts(ax) == _texts(ax_arr)
+
+
+def test_corrplot_pvalue_frame_in_matrix_order_does_not_warn():
+    names = ["a", "b", "c"]
+    m = pd.DataFrame(VALUES.copy(), index=names, columns=names)
+    p = pd.DataFrame(PVALS, index=names, columns=names)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _plot(m, pvalues=p, insig="pch")
+        _plot(m, pvalues=PVALS, insig="pch")
+
+
+@pytest.mark.parametrize("labels", [None, [3, 7, 9]])
+def test_corrplot_integer_labelled_pvalue_frame_in_another_order_warns(labels):
+    # Integer labels (default RangeIndex or custom) are renamed V0, V1, ...
+    # after the check, so a permuted integer-labelled frame still warns.
+    m = pd.DataFrame(VALUES.copy(), index=labels, columns=labels)
+    order = list(m.columns)[::-1]
+    p = pd.DataFrame(PVALS, index=m.columns, columns=m.columns).loc[order, order]
+    with pytest.warns(UserWarning, match="matched by position"):
+        _plot(m, pvalues=p, insig="pch")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _plot(m, pvalues=p.loc[list(m.columns), list(m.columns)], insig="pch")
+
+
+def test_corrplot_pvalue_label_check_is_na_safe():
+    # Codex review: labels holding pd.NA must not make the order check raise
+    # ("boolean value of NA is ambiguous"); a reordered frame still warns.
+    names = pd.Index(["a", "b", pd.NA], dtype="string")
+    m = pd.DataFrame(VALUES.copy(), index=names, columns=names)
+    p = pd.DataFrame(PVALS, index=names, columns=names)
+    order = names[::-1]
+    with pytest.warns(UserWarning, match="matched by position"):
+        _plot(m, pvalues=p.loc[order, order], insig="pch")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        _plot(m, pvalues=p, insig="pch")

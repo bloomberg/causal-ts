@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/score_based_step_by_step.ipynb)
+
+# %% [markdown]
 # # How Score-Based Causal Discovery Works — Step by Step
 #
 # **Score-based causal discovery** treats graph learning as model selection. Instead of
@@ -82,6 +85,12 @@
 # > **Score equivalence.** A well-behaved score such as Gaussian BIC gives the *same* score
 # > to every DAG in a Markov equivalence class. That is a feature: observational data
 # > contain no basis for preferring one member over another.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings
@@ -417,6 +426,12 @@ acyclic = is_dag          # defined in section 2: no cycles allowed
 CAND_EVALS = []            # bookkeeping: how many candidates we scored per round
 
 
+def gain(new, old):
+    """ΔBIC rounded to 6 decimals, so two mathematically tied moves compare equal
+    even when floating-point noise (~1e-13) separates them."""
+    return round(new - old, 6)
+
+
 def candidates(parents, lam=LAMBDA):
     """Every legal single-edge ADDITION, with its ΔBIC. Best first."""
     out = []
@@ -427,7 +442,7 @@ def candidates(parents, lam=LAMBDA):
         trial[j].add(i)
         if not acyclic(trial):
             continue
-        out.append(((i, j), local(j, trial[j], lam) - local(j, parents[j], lam)))
+        out.append(((i, j), gain(local(j, trial[j], lam), local(j, parents[j], lam))))
     CAND_EVALS.append(len(out))
     return sorted(out, key=lambda t: -t[1])
 
@@ -439,7 +454,7 @@ def deletions(parents, lam=LAMBDA):
         for i in sorted(parents[j]):
             trial = {v: set(p) for v, p in parents.items()}
             trial[j].discard(i)
-            out.append(((i, j), local(j, trial[j], lam) - local(j, parents[j], lam)))
+            out.append(((i, j), gain(local(j, trial[j], lam), local(j, parents[j], lam))))
     return sorted(out, key=lambda t: -t[1])
 
 
@@ -529,8 +544,9 @@ step_figure({v: set(p) for v, p in parents.items()}, cands, winner, 0, trajector
 #
 # **So why did the search pick `C → D` and not `D → C`?** Nothing statistical.
 # `candidates()` walks `itertools.permutations(VARS, 2)` and `VARS` is alphabetical, so
-# `(C, D)` is generated before `(D, C)`. Python's `sorted` is *stable*, so an exact tie
-# keeps enumeration order, and we take `cands[0]`. The winner is decided by the order the
+# `(C, D)` is generated before `(D, C)`. Python's `sorted` is *stable*, so a tie keeps
+# enumeration order, and we take `cands[0]`. (`gain()` rounds ΔBIC to six decimals, so
+# floating-point noise cannot split a mathematical tie.) The winner is decided by the order the
 # variables happen to be listed in — nothing else.
 #
 # Be careful with the scope of that statement. It does **not** mean that the score is
@@ -558,13 +574,13 @@ def greedy(order, lam=LAMBDA):
             trial = {v: set(p) for v, p in pa.items()}
             trial[j].add(i)
             if acyclic(trial):
-                moves.append(((i, j), local(j, trial[j], lam) - local(j, pa[j], lam)))
+                moves.append(((i, j), gain(local(j, trial[j], lam), local(j, pa[j], lam))))
         moves.sort(key=lambda t: -t[1])
         if not moves or moves[0][1] <= 0:
             break
         pa[moves[0][0][1]].add(moves[0][0][0])
     while True:                                            # backward phase
-        drops = [((i, j), local(j, pa[j] - {i}, lam) - local(j, pa[j], lam))
+        drops = [((i, j), gain(local(j, pa[j] - {i}, lam), local(j, pa[j], lam)))
                  for j in VARS for i in sorted(pa[j])]
         drops.sort(key=lambda t: -t[1])
         if not drops or drops[0][1] <= 0:
@@ -791,7 +807,7 @@ def greedy_two_phase(data, lam=LAMBDA, verbose=True):
             trial[j].add(i)
             if not acyclic(trial):
                 continue
-            delta = loc(j, trial[j]) - loc(j, pa[j])
+            delta = gain(loc(j, trial[j]), loc(j, pa[j]))
             if best is None or delta > best[0]:
                 best = (delta, i, j)
         if best is None or best[0] <= 0:
@@ -807,7 +823,7 @@ def greedy_two_phase(data, lam=LAMBDA, verbose=True):
             for i in sorted(pa[j]):
                 trial = {v: set(p) for v, p in pa.items()}
                 trial[j].discard(i)
-                delta = loc(j, trial[j]) - loc(j, pa[j])
+                delta = gain(loc(j, trial[j]), loc(j, pa[j]))
                 if best is None or delta > best[0]:
                     best = (delta, i, j)
         if best is None or best[0] <= 0:
@@ -923,9 +939,9 @@ print("truth:         ", sorted(TRUE_ARROWS))
 # [companion notebook](pc_step_by_step.ipynb) — and put the answers side by side.
 
 # %%
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
-cit = ParCorrGPU(X, device="cpu")
+cit = ParCorr(X, device="cpu")
 n_ci_tests = 0
 
 

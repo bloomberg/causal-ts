@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for causal feature selection (causalts.feature_selection)."""
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from causalts.cdnots.phase3_utils import run_cdnots
 from causalts.cedar.discovery import run_cedar
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 from causalts.feature_selection import (
     Feature,
     FeatureSelectionResult,
@@ -103,7 +105,7 @@ def test_from_result_matches_fresh(data):
     """A slice of a full run should recover the same PC-set features as a fresh
     restricted run (the regression-test premise from the design)."""
     df = data["df"]
-    ci = ParCorrGPU(np.zeros((2, 2)))
+    ci = ParCorr(np.zeros((2, 2)))
     full = run_cedar(df, ci_test=ci, max_lag=data["max_lag"], verbose=False)
 
     sliced = select_features(df, "X3", max_lag=data["max_lag"], from_result=full)
@@ -147,7 +149,7 @@ def test_fastpc_matches_full_run_parents(data):
     edges (local-PC recall bias: may keep extras, must never miss a true one)."""
     df = data["df"]
     L = data["max_lag"]
-    ci = ParCorrGPU(np.zeros((2, 2)))
+    ci = ParCorr(np.zeros((2, 2)))
     full = run_cdnots(df, ci, num_lags=L, verbose=False)
     g = full.cg_tig
     cols = list(df.columns)
@@ -369,9 +371,9 @@ def test_markov_blanket_no_children_is_noop(data):
 
 def test_spouse_collider_honors_passed_ci_test(collider_data):
     """The spouse collider decision routes through the user's CI test (here an
-    explicit ParCorrGPU) rather than a hardcoded internal one — recovery still
+    explicit ParCorr) rather than a hardcoded internal one — recovery still
     works when a ci_test is supplied."""
-    ci = ParCorrGPU(np.zeros((2, 2)))
+    ci = ParCorr(np.zeros((2, 2)))
     r = select_features(
         collider_data,
         "X0",
@@ -389,13 +391,13 @@ def test_cdnots_score_honors_nonlinear_ci_test(data):
     a nonlinear CI test they must come from that test's conditional statistic,
     not the linear-residualize + dcor default — so the two paths yield different
     (populated) scores for the same edges."""
-    from causalts.ci_tests.kci_gpu import KCIGPU
+    from causalts.ci_tests.kci import KCI
 
     df = data["df"]
     L = data["max_lag"]
     r_lin = select_features(df, "X3", max_lag=L, algo="cdnots")
     r_nl = select_features(
-        df, "X3", max_lag=L, algo="cdnots", ci_test=KCIGPU(np.zeros((2, 2)))
+        df, "X3", max_lag=L, algo="cdnots", ci_test=KCI(np.zeros((2, 2)))
     )
     lin = {(f.variable, f.lag): f.score for f in r_lin.by_role("parent")}
     nl = {(f.variable, f.lag): f.score for f in r_nl.by_role("parent")}
@@ -524,5 +526,189 @@ def test_cpdag_spouse_at_a_lagged_child_key_is_kept():
     assert list(X.columns) == ["E_lag0", "Z_lag1"]
 
 
+def test_self_dcor_scores_warn_on_interior_gaps_only():
+    # Lags are taken on the compacted series, so an interior gap
+    # misaligns them; the warning says so and the scores are unchanged.
+    from causalts.feature_selection import _self_dcor_scores
+
+    x = np.random.default_rng(0).normal(size=200).cumsum()
+    gappy = x.copy()
+    gappy[50:55] = np.nan
+    with pytest.warns(UserWarning, match="missing values inside the series"):
+        got = _self_dcor_scores(gappy, 3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert got == _self_dcor_scores(gappy[~np.isnan(gappy)], 3)
+        edges = x.copy()
+        edges[:4] = np.nan
+        edges[-2:] = np.nan
+        _self_dcor_scores(edges, 3)  # leading / trailing NaN keep the lags
+
+
+def test_self_dcor_scores_no_gap_warning_when_not_computed():
+    # Too short a series returns {} without warning about scores
+    # that were never computed.
+    from causalts.feature_selection import _self_dcor_scores
+
+    short = np.array([1.0, np.nan, 2.0, 3.0, 4.0, 5.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert _self_dcor_scores(short, 3) == {}
+
+
+def test_select_features_scores_self_lags_only_with_a_self_feature(monkeypatch):
+    # With no self feature the self-lag scores would be thrown
+    # away, so they are not computed (and a gappy target does not warn).
+    import causalts.feature_selection as fs
+
+    df = pd.DataFrame({"X": np.arange(50.0), "Y": np.arange(50.0)})
+    df.loc[20:22, "Y"] = np.nan
+    calls = []
+    monkeypatch.setattr(
+        fs,
+        "_self_dcor_scores",
+        lambda series, max_lag: calls.append(max_lag) or {1: 0.5},
+    )
+
+    def fake_cedar(feats):
+        return lambda *a, **k: (None, feats, ["X", "Y"], 0, None)
+
+    monkeypatch.setattr(
+        fs, "_select_cedar", fake_cedar([Feature("X", 1, fs.ROLE_PARENT, 0.3)])
+    )
+    r = select_features(df, "Y", max_lag=2, algo="cedar", ci_test=object())
+    assert calls == []
+    assert [(f.variable, f.lag, f.score) for f in r.features] == [("X", 1, 0.3)]
+
+    monkeypatch.setattr(
+        fs, "_select_cedar", fake_cedar([Feature("Y", 1, fs.ROLE_SELF, 0.1)])
+    )
+    r = select_features(df, "Y", max_lag=2, algo="cedar", ci_test=object())
+    assert calls == [2]
+    assert [(f.variable, f.lag, f.score) for f in r.features] == [("Y", 1, 0.5)]
+
+
+def test_cedar_c_preset_not_forwarded_warns(data):
+    """c_preset is not passed to cedar; say so instead of ignoring it."""
+    kw = dict(max_lag=data["max_lag"], algo="cedar", include_C=True)
+    with pytest.warns(UserWarning, match=r"c_preset='linear\+quad' is not passed"):
+        r = select_features(data["df"], "X3", c_preset="linear+quad", **kw)
+    # Results are those of the default preset, as before.
+    r_default = select_features(data["df"], "X3", **kw)
+    assert r.features == r_default.features
+
+
+def test_cedar_default_c_preset_does_not_warn(data):
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*c_preset.*")
+        select_features(
+            data["df"], "X3", max_lag=data["max_lag"], algo="cedar", include_C=True
+        )
+        select_features(
+            data["df"],
+            "X3",
+            max_lag=data["max_lag"],
+            algo="cedar",
+            c_preset="linear+quad",
+        )
+
+
+def test_cedar_custom_c_array_does_not_warn_about_c_preset(data):
+    """With c_array cedar uses that basis, so the preset warning would mislead."""
+    import warnings
+
+    T = len(data["df"])
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*c_preset.*")
+        select_features(
+            data["df"],
+            "X3",
+            max_lag=data["max_lag"],
+            algo="cedar",
+            include_C=True,
+            c_array=np.linspace(0, 1, T)[:, None],
+            c_preset="step",
+        )
+
+
+def test_cedar_c_preset_warning_points_at_the_caller_under_markov_blanket(data):
+    """The recursive per-candidate calls must not attribute it to causalts."""
+    import warnings
+
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        select_features(
+            data["df"],
+            "X3",
+            max_lag=data["max_lag"],
+            algo="cedar",
+            include_C=True,
+            c_preset="linear+quad",
+            markov_blanket=True,
+        )
+    hits = [w for w in rec if "c_preset=" in str(w.message)]
+    assert len(hits) > 1  # one per recursive call
+    assert {w.filename for w in hits} == {__file__}
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+# Arguments every backend already rejected, cryptically
+@pytest.mark.parametrize("algo", ["cedar", "fastpc", "cdnots"])
+@pytest.mark.parametrize(
+    "kwargs, exc, match",
+    [
+        (dict(max_lag=1.5), TypeError, "max_lag must be an int"),
+        (dict(max_lag="2"), TypeError, "max_lag must be an int"),
+        (dict(max_lag=-1), ValueError, "max_lag must be >= 0"),
+        (dict(max_lag=2, ci_test="parcorr"), TypeError, "not the name 'parcorr'"),
+    ],
+)
+def test_invalid_arguments_raise_clear_errors(data, algo, kwargs, exc, match):
+    with pytest.raises(exc, match=match):
+        select_features(data["df"], "X3", algo=algo, **kwargs)
+
+
+def test_non_string_algo_raises_type_error(data):
+    with pytest.raises(TypeError, match="algo must be a string"):
+        select_features(data["df"], "X3", max_lag=2, algo=None)
+
+
+def test_alpha_outside_unit_interval_raises_for_cdnots(data):
+    with pytest.raises(ValueError, match="alpha must be in \\(0, 1\\)"):
+        select_features(data["df"], "X3", max_lag=2, algo="cdnots", alpha=1.5)
+
+
+@pytest.mark.parametrize("algo", ["cedar", "fastpc"])
+def test_alpha_outside_unit_interval_warns_and_still_runs(data, algo):
+    # Still accepted, as before; only a warning is new.
+    import warnings
+
+    with pytest.warns(UserWarning, match="alpha=1.5 is outside"):
+        r = select_features(data["df"], "X3", max_lag=2, algo=algo, alpha=1.5)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        again = select_features(data["df"], "X3", max_lag=2, algo=algo, alpha=1.5)
+    assert r.features == again.features
+
+
+@pytest.mark.parametrize("algo", ["fastpc", "cdnots"])
+def test_max_lag_zero_is_still_accepted_where_it_was(data, algo):
+    select_features(data["df"], "X3", max_lag=0, algo=algo)
+
+
+def test_unknown_algo_is_reported_before_argument_checks(data):
+    # A misspelled backend hides behind no ci_test/max_lag error ...
+    with pytest.raises(ValueError, match="unknown algo 'cedr'"):
+        select_features(data["df"], "X3", max_lag=2.0, algo="cedr", ci_test="parcorr")
+    # ... and gets no alpha warning about a backend that never runs.
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match="unknown algo 'cedr'"):
+            select_features(data["df"], "X3", max_lag=2, algo="cedr", alpha=1.5)

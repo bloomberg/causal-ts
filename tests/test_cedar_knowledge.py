@@ -11,7 +11,7 @@ import pytest
 
 from causalts.cdnots.ancestral import CausalKnowledge
 from causalts.cedar import run_cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
 MAX_LAG = 4
 
@@ -29,7 +29,7 @@ def chain_df():
 
 
 def _run(df, **kw):
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     return run_cedar(df, ci, MAX_LAG, **kw)
 
 
@@ -184,7 +184,7 @@ def test_cdnots_rejects_lag_constraints_with_background_knowledge(chain_df):
     with pytest.raises(ValueError, match="background_knowledge"):
         run_cdnots(
             chain_df,
-            ParCorrGPU(chain_df.to_numpy(), device="cpu"),
+            ParCorr(chain_df.to_numpy(), device="cpu"),
             num_lags=2,
             include_C=False,
             knowledge=k,

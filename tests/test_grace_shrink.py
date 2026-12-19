@@ -232,6 +232,7 @@ def test_run_cdnots_gated_shrink_grow_adds_missed_edge():
     assert res.grow_history[0]["n_added"] >= 1 and res.grow_history[0]["n_kept"] >= 1
 
 
+@pytest.mark.grace
 def test_run_cdnots_gated_shrink_validation(small_df):
     from causalts.grace import run_cdnots_gated
 
@@ -255,6 +256,7 @@ def test_run_cdnots_gated_shrink_validation(small_df):
         run_cdnots_gated(df=df, max_lag=1, refine="shrink", verbose=False)
 
 
+@pytest.mark.grace
 def test_run_cdnots_gated_default_is_gates(small_df):
     from causalts.grace import run_cdnots_gated
 
@@ -474,6 +476,7 @@ def test_cli_grow_rounds_rejected_for_other_algorithms(small_df, tmp_path, algor
     assert result.exit_code != 0 and "--grow-rounds applies only" in result.output
 
 
+@pytest.mark.grace
 def test_cli_previous_gated_configuration_reachable(small_df, tmp_path):
     import json
 
@@ -497,6 +500,7 @@ def test_cli_previous_gated_configuration_reachable(small_df, tmp_path):
     assert "grow_history" not in summary
 
 
+@pytest.mark.grace
 def test_cli_default_summary_records_paper_configuration(small_df, tmp_path):
     import json
 

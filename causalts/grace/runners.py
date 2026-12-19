@@ -136,8 +136,9 @@ def _check_reap_options(prune_alpha, basis, interactions, effect_floor) -> None:
         isinstance(prune_alpha, numbers.Real) and 0 < prune_alpha < 1
     ):
         raise ValueError(f"prune_alpha must be in (0, 1), got {prune_alpha!r}")
-    if basis not in ("spline", "rff"):
-        raise ValueError(f"basis must be 'spline' or 'rff', got {basis!r}")
+    from .grow import _check_basis
+
+    _check_basis(basis)
     if effect_floor is None:
         return
     if interactions:
@@ -168,20 +169,26 @@ def _reject_foreign_kwargs(kwargs: dict, caller: str) -> None:
     run_cdnots_gated's options it lacks and REAP's options; ``run_reap`` takes no
     extra keywords at all.
     """
-    from .gated_discovery import GatedCausalDiscovery
-
     grace, reap = _params(run_grace), _params(run_reap)
     gated = _params(run_cdnots_gated)
     renamed_away = {"skeleton", "skeleton_runtime", "refine"}
     reap_only = (reap - grace) | set(_REAP_NAMES) | (gated - grace - renamed_away)
     reap_only -= {"effect_floor"}  # an option of both, with different meanings
-    grace_only = (grace - reap) | _params(GatedCausalDiscovery.__init__)
     if caller == "run_grace":
         foreign = set(kwargs) & ((gated - grace) | reap_only)
     else:
         foreign = set(kwargs)
     if not foreign:
         return
+    grace_only = grace - reap
+    try:  # the gated model's options; REAP runs without torch
+        from .gated_discovery import GatedCausalDiscovery
+
+        grace_only |= _params(GatedCausalDiscovery.__init__)
+    except ImportError:  # same names, kept in sync with the signature by a test
+        from .gated_discovery import _MODEL_PARAMS
+
+        grace_only |= _MODEL_PARAMS
     hints = []
     if foreign & {"skeleton", "skeleton_runtime"}:
         hints.append("pass candidate_graph= (and candidate_runtime=) instead")
@@ -347,10 +354,14 @@ def run_grace(
     verbose : bool, default True
         Print progress.
     ground_truth : numpy.ndarray or None
-        Evaluate the result against it; the metrics are printed when ``verbose``.
+        Evaluate the result against it; the metrics are printed when ``verbose``
+        and not stored on the result. To keep them, call
+        ``causalts.utils.helpers.evaluate_graph(result.cg_tig, ground_truth)``.
     candidate_runtime : float, default 0.0
-        Wall-clock time spent building a supplied ``candidate_graph`` (reported in
-        the result's runtime).
+        Wall-clock time spent building a supplied ``candidate_graph``. It is not
+        added to ``result.runtime``, which times this call only; the training (or
+        shrink) time printed under ``verbose`` is this call's time minus it, so a
+        ``candidate_runtime`` longer than the call prints a negative time.
     ci_test : object, optional
         Accepted so ``causalts.algorithms.run_algorithm`` can pass its CI-test
         instance; not used (a warning says so). Use ``ci_test_class``.
@@ -524,8 +535,14 @@ def run_reap(
         Significance level for keeping a parent. The p-values are approximate
         (fixed-basis F-tests) and become liberal at large T when effects are
         strongly curved.
-    basis : {"spline", "rff"}, default "spline"
+    basis : {"spline", "rff", "linear"}, default "spline"
         Feature block per lagged parent, for the pruning and the grow tests.
+        ``"linear"``: one column per continuous parent (linear partial F-tests),
+        for data whose lagged effects are linear; it misses effects with no
+        linear partial signal. For a fully linear REAP also pass
+        ``grow_nuisance_basis=None`` (or ``"linear"``), ``robust=False``,
+        ``data_transform=None`` and ``grow_transform=None``; ``interactions=True``
+        still adds products of the linear parents.
     robust : bool, default True
         Huber-clip residuals before each test.
     interactions : bool, default False
@@ -542,8 +559,9 @@ def run_reap(
         Benjamini-Hochberg level of the grow tests.
     grow_transform : {"rank", None}, default "rank"
         Run the grow tests on rank-Gaussianized data.
-    grow_nuisance_basis : {"spline", "rff", None}, default "spline"
-        Basis of the conditioning terms in the grow tests.
+    grow_nuisance_basis : {"spline", "rff", "linear", None}, default "spline"
+        Basis of the conditioning terms in the grow tests; None follows
+        ``basis``. The default stays ``"spline"`` under ``basis="linear"``.
     contemporaneous : bool, default False
         Add contemporaneous (lag-0) edges with CDNOTS+, lagged edges pinned.
     contemporaneous_test : str or CIT_Base, default "spline"
@@ -553,9 +571,14 @@ def run_reap(
     verbose : bool, default True
         Print progress.
     ground_truth : numpy.ndarray or None
-        Evaluate the result against it; the metrics are printed when ``verbose``.
+        Evaluate the result against it; the metrics are printed when ``verbose``
+        and not stored on the result. To keep them, call
+        ``causalts.utils.helpers.evaluate_graph(result.cg_tig, ground_truth)``.
     candidate_runtime : float, default 0.0
-        Wall-clock time spent building a supplied ``candidate_graph``.
+        Wall-clock time spent building a supplied ``candidate_graph``. It is not
+        added to ``result.runtime``, which times this call only; the training (or
+        shrink) time printed under ``verbose`` is this call's time minus it, so a
+        ``candidate_runtime`` longer than the call prints a negative time.
     ci_test : object, optional
         Accepted so ``causalts.algorithms.run_algorithm`` can pass its CI-test
         instance; not used (a warning says so). Use ``ci_test_class``.

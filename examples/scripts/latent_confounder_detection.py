@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/latent_confounder_detection.ipynb)
+
+# %% [markdown]
 # # Unobserved Confounders: Diagnosis and Repair
 #
 # Ice cream sales and shark attacks rise and fall together. Ban ice cream and nobody is
@@ -33,6 +36,12 @@
 # 3. Diagnose *which kind* of confounding a dataset has.
 # 4. Repair it with **LUCID**, the deconfounding layer in this library.
 
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
+
 # %%
 import warnings
 
@@ -43,17 +52,13 @@ import pandas as pd
 warnings.filterwarnings("ignore")
 
 from causalts.cdnots.phase3_utils import run_cdnots
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.confounders import run_lucid, tetrad_filter
 from causalts.plotting import plot_graph
 from causalts.utils.helpers import evaluate_graph
 
 # Colourblind-safe categorical order (Okabe-Ito), fixed - never cycled.
 C_BASE, C_FIXED, C_LUCID = "#0072B2", "#E69F00", "#009E73"
-
-# Lay graphs out with graphviz's sfdp, scaling nodes apart rather than invoking its
-# overlap-removal pass (which needs a triangulation library many builds omit).
-GV = {"args": "-Goverlap=scale -Gsplines=true"}
 
 # %% [markdown]
 # ---
@@ -90,7 +95,7 @@ print(f"corr(IceCream(t-1), Attacks(t)) = "
 
 # %%
 def discover(frame, k, max_lag=2):
-    r = run_cdnots(frame, ParCorrGPU(frame.values.copy()), num_lags=max_lag,
+    r = run_cdnots(frame, ParCorr(frame.values.copy()), num_lags=max_lag,
                    include_C=True, c_preset="linear", alpha=0.05, verbose=False)
     return np.asarray(r.cg_tig)[:k, :k, : max_lag + 1], r
 
@@ -241,7 +246,7 @@ town_local = beach_town(2)      # heat reaches 2 of 8 series  (Part 1, scaled up
 town_wide = beach_town(8)       # heat reaches all 8
 
 for name, town in [("heat reaches 2 of 8", town_local), ("heat reaches all 8", town_wide)]:
-    r = run_cdnots(town, ParCorrGPU(town.values.copy()), num_lags=2, include_C=True,
+    r = run_cdnots(town, ParCorr(town.values.copy()), num_lags=2, include_C=True,
                    c_preset="linear", alpha=0.05, verbose=False)
     g = np.asarray(r.cg_tig)[:8, :8, :3]
     found = int(sum(g[i, j, lag] for lag in range(3)
@@ -407,14 +412,14 @@ plot_graph(gt_full, val_matrix=None, var_names=names_full,
            target_node=[f"F{g}" for g in range(n_factors)],
            target_node_color="#E91E63", target_out_color="#E91E63",
            title="Cross-variable ground truth (AR self-history omitted)\npink nodes are LATENT - absent from the data",
-           node_layout="sfdp", node_layout_kwargs=GV);
+           node_layout="auto");
 
 # %% [markdown]
 # Run discovery and score it. Part 1's failure, multiplied by every pair inside every
 # group.
 
 # %%
-ci = ParCorrGPU(df.values.copy())
+ci = ParCorr(df.values.copy())
 base = run_cdnots(df, ci, num_lags=max_lag, include_C=True, c_preset="linear",
                   alpha=0.05, verbose=False)
 g_base = np.asarray(base.cg_tig)[:d, :d, : max_lag + 1]
@@ -429,7 +434,7 @@ print(f"  lag-0 edges predicted: {int(g_base[:, :, 0].sum())}   "
 
 plot_graph(g_base, val_matrix=None, var_names=list(df.columns),
            title=f"CDNOTS without deconfounding - F1={m_base['F1']:.2f}",
-           node_layout="sfdp", node_layout_kwargs=GV);
+           node_layout="auto");
 
 # %% [markdown]
 # On this seed CDNOTS recovers four of the six planted cross-variable edges, so recall
@@ -519,7 +524,7 @@ ax.spines[["top", "right"]].set_visible(False)
 ax.grid(axis="y", alpha=0.25); ax.set_axisbelow(True)
 plt.tight_layout(); plt.show()
 
-res.plot(title=f"LUCID - F1={m_lucid['F1']:.2f}", node_layout="sfdp", node_layout_kwargs=GV);
+res.plot(title=f"LUCID - F1={m_lucid['F1']:.2f}", node_layout="auto");
 
 # %% [markdown]
 # One panel is one draw. Before reading that ranking as a property of the methods,
@@ -529,7 +534,7 @@ res.plot(title=f"LUCID - F1={m_lucid['F1']:.2f}", node_layout="sfdp", node_layou
 seed_rows, regimes = [], []
 for s in range(42, 72):
     df_s, gt_s, *_ = make_garch_factor_data(seed=s)
-    base_s = run_cdnots(df_s, ParCorrGPU(df_s.values.copy()), num_lags=max_lag,
+    base_s = run_cdnots(df_s, ParCorr(df_s.values.copy()), num_lags=max_lag,
                         include_C=True, c_preset="linear", alpha=0.05, verbose=False)
     g_b = np.asarray(base_s.cg_tig)[:d, :d, : max_lag + 1]
     res_s = base_s.deconfound()
@@ -572,7 +577,7 @@ print(f"\nthe panel plotted above is seed 42: LUCID F1 {lu.loc[42]:.3f} against 
 # Over these thirty seeds LUCID's F1 is higher than the fixed filter's on 28 and tied on
 # the other two, never lower. The single panel above is a below-average draw: its recall,
 # `0.67`, sits under the `0.84` seed mean, and the gap it shows over the fixed filter
-# (`0.13`) is under half of the `0.29` mean gap.
+# (`0.13`) is a little under half of the `0.29` mean gap.
 #
 # All three rows share the same recall, and here that is mechanical rather than
 # coincidental. Every planted edge is lag-1; `tetrad_filter` only ever touches the lag-0
@@ -608,7 +613,7 @@ towns = [("quiet town\n(truly sparse)", town_local), ("busy town\n(truly pervasi
 
 def no_action(town):
     """Plain discovery: the graph you get if you ignore confounding entirely."""
-    r = run_cdnots(town, ParCorrGPU(town.values.copy()), num_lags=2, include_C=True,
+    r = run_cdnots(town, ParCorr(town.values.copy()), num_lags=2, include_C=True,
                    c_preset="linear", alpha=0.05, verbose=False)
     return np.asarray(r.cg_tig)[:8, :8, :3]
 

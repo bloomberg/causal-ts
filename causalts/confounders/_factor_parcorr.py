@@ -1,6 +1,6 @@
 # Copyright 2026 Bloomberg Finance L.P.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Partial correlation adjusted for leave-out common factors (private to LUCID).
+"""Partial correlation adjusted for leave-out common factors (LUCID-internal).
 
 Used only by ``run_lucid(pervasive_lagged="factor_adjusted")``; not a general
 conditional-independence test and not registered with ``create_ci_test``.

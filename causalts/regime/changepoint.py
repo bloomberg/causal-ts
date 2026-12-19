@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -55,7 +56,22 @@ def _classify_breakpoints(
     breakpoints: list[int],
     n_regimes: int,
 ) -> list[_CPSegment]:
-    """Quantile-classify segments by their mean values."""
+    """Label the segments between ``breakpoints`` with regime numbers.
+
+    The rule switches with the number of segments. With more than
+    ``n_regimes`` segments, labels come only from each segment's mean of
+    ``signal``, even for detectors that split on a change in variance or
+    distribution (Levene, KS, the ensemble's variance profile), so two
+    segments that differ only in variance can share a label. With at most
+    ``n_regimes``, each segment gets its own label in time order and the mean
+    plays no part:
+
+    - no breakpoints: one segment, regime 0;
+    - at most ``n_regimes`` segments: labels ``0, 1, ...`` in time order,
+      not ranked by mean;
+    - more segments: ``np.digitize`` of the means against their
+      ``n_regimes``-quantiles, so a higher label means a higher mean.
+    """
     if not breakpoints:
         return [
             _CPSegment(
@@ -183,7 +199,11 @@ class LeveneRegimeDetector:
     Parameters
     ----------
     n_regimes : int
-        Number of regimes to classify segments into.
+        Number of regimes to classify segments into. With at most
+        ``n_regimes`` segments, each segment gets its own label in time order
+        (``0, 1, ...``). With more, labels are quantile bins of the segment
+        means of the signal, whatever change was detected (see
+        :func:`_classify_breakpoints`).
     alpha : float
         Significance threshold for accepting a split.
     min_segment : int
@@ -278,7 +298,11 @@ class KSRegimeDetector:
     Parameters
     ----------
     n_regimes : int
-        Number of regimes to classify segments into.
+        Number of regimes to classify segments into. With at most
+        ``n_regimes`` segments, each segment gets its own label in time order
+        (``0, 1, ...``). With more, labels are quantile bins of the segment
+        means of the signal, whatever change was detected (see
+        :func:`_classify_breakpoints`).
     alpha : float
         Significance threshold for accepting a split.
     min_segment : int
@@ -360,7 +384,11 @@ class CusumRegimeDetector:
     Parameters
     ----------
     n_regimes : int
-        Number of regimes to classify segments into.
+        Number of regimes to classify segments into. With at most
+        ``n_regimes`` segments, each segment gets its own label in time order
+        (``0, 1, ...``). With more, labels are quantile bins of the segment
+        means of the signal, whatever change was detected (see
+        :func:`_classify_breakpoints`).
     target : str
         What type of shift to detect: ``"mean"``, ``"variance"``, or
         ``"both"`` (union of changepoints from both).
@@ -493,6 +521,9 @@ class CusumRegimeDetector:
 # ---------------------------------------------------------------------------
 
 
+_ROLLING_FEATURES = ("mean", "variance", "slope", "kurtosis")
+
+
 def _rolling_profiles(
     signal: np.ndarray,
     window: int,
@@ -584,10 +615,15 @@ class EnsembleRegimeDetector:
     Parameters
     ----------
     n_regimes : int
-        Number of regimes to classify segments into.
+        Number of regimes to classify segments into. With at most
+        ``n_regimes`` segments, each segment gets its own label in time order
+        (``0, 1, ...``). With more, labels are quantile bins of the segment
+        means of the signal, whatever change was detected (see
+        :func:`_classify_breakpoints`).
     features : tuple of str
         Rolling statistics to compute.  Options: ``"mean"``,
-        ``"variance"``, ``"slope"``, ``"kurtosis"``.
+        ``"variance"``, ``"slope"``, ``"kurtosis"``.  Other names are
+        ignored, with a ``UserWarning`` at construction.
     window : int
         Rolling window size for computing statistics.
     pen : float
@@ -619,6 +655,15 @@ class EnsembleRegimeDetector:
     ):
         self.n_regimes = n_regimes
         self.features = tuple(features)
+        unknown = [f for f in self.features if f not in _ROLLING_FEATURES]
+        if unknown:
+            warnings.warn(
+                f"EnsembleRegimeDetector ignores unknown feature(s) "
+                f"{', '.join(repr(f) for f in unknown)}; known features are "
+                f"{', '.join(repr(f) for f in _ROLLING_FEATURES)}.",
+                UserWarning,
+                stacklevel=2,
+            )
         self.window = window
         self.pen = pen
         self.min_segment = min_segment
@@ -645,6 +690,15 @@ class EnsembleRegimeDetector:
                 continue
             normed = (profile - profile.mean()) / std
             pelt_min = max(10, self.min_segment // 2)
+            if len(normed) < pelt_min:
+                raise ValueError(
+                    f"EnsembleRegimeDetector: the series has {len(signal)} rows, so "
+                    f"its rolling profiles (window={self.window}) have "
+                    f"{len(normed)} points, fewer than the {pelt_min} PELT needs "
+                    f"(max(10, min_segment // 2) with min_segment="
+                    f"{self.min_segment}). Pass a smaller window or min_segment, "
+                    f"or a series of at least {self.window + pelt_min - 1} rows."
+                )
             bkps = _pelt_l2(normed, min_size=pelt_min, pen=self.pen)
             cps = [b + half_w for b in bkps[:-1] if b + half_w < len(signal)]
             all_cps.append(cps)

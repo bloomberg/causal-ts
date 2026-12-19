@@ -6,7 +6,6 @@ came with it: Cedar's jointly acyclic lag-0 choices, legacy lag=None,
 a fixed require outside an any-lag range, duplicate names."""
 
 import dataclasses
-import importlib.util
 import warnings
 
 import numpy as np
@@ -21,20 +20,16 @@ from causalts.cdnots.ancestral import (
 )
 from causalts.cedar import run_cedar
 from causalts.cedar.discovery import Cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.lges import lges_discovery
 from causalts.tigramite_discovery import run_pcmci, run_pcmciplus
-
-needs_tigramite = pytest.mark.skipif(
-    importlib.util.find_spec("tigramite") is None, reason="needs tigramite"
-)
 
 NAMES = ["A", "B", "C", "D"]
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
 
 def _ci():
-    return ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    return ParCorr(np.zeros((2, 2)), device="cpu")
 
 
 @pytest.fixture
@@ -177,7 +172,7 @@ def test_plan_requested_lag_domain_is_kept():
 
 
 # ---------------------------------------------------------------------------
-# finding 8: a fixed require outside an any-lag range of the same pair
+# A fixed require outside an any-lag range of the same pair
 # ---------------------------------------------------------------------------
 
 
@@ -194,14 +189,11 @@ def test_fixed_require_outside_any_range_raises(first):
         k.compile(NAMES, range(4))
 
 
-@needs_tigramite
 def test_fixed_require_outside_any_range_raises_in_algorithms():
     rng = np.random.default_rng(1)
     df = pd.DataFrame(rng.standard_normal((200, 4)), columns=NAMES)
     k = CausalKnowledge().require_edge("A", "B", lags=[1, 2])
     k.require_edge("A", "B", lags=3, quantifier="all")
-    with pytest.raises(ValueError, match="outside the range"):
-        run_pcmciplus(df, 3, knowledge=k)
     with pytest.raises(ValueError, match="outside the range"):
         lges_discovery(df, 3, knowledge=k)
     # inside the range it satisfies the group
@@ -211,8 +203,18 @@ def test_fixed_require_outside_any_range_raises_in_algorithms():
     assert plan.any_groups == () and (0, 1, 2) in plan.required
 
 
+@pytest.mark.tigramite
+def test_fixed_require_outside_any_range_raises_in_pcmciplus():
+    rng = np.random.default_rng(1)
+    df = pd.DataFrame(rng.standard_normal((200, 4)), columns=NAMES)
+    k = CausalKnowledge().require_edge("A", "B", lags=[1, 2])
+    k.require_edge("A", "B", lags=3, quantifier="all")
+    with pytest.raises(ValueError, match="outside the range"):
+        run_pcmciplus(df, 3, knowledge=k)
+
+
 # ---------------------------------------------------------------------------
-# finding 7: legacy lag=None is expanded once, end to end
+# Legacy lag=None is expanded once, end to end
 # ---------------------------------------------------------------------------
 
 
@@ -246,7 +248,7 @@ def test_cdnots_legacy_none_lag(df3, runner):
 
 
 # ---------------------------------------------------------------------------
-# finding 9: duplicate names raise before any name lookup
+# Duplicate names raise before any name lookup
 # ---------------------------------------------------------------------------
 
 
@@ -266,7 +268,7 @@ def test_duplicate_names_raise(df3):
 
 
 # ---------------------------------------------------------------------------
-# finding 1: Cedar's dynamic any-lag choices are jointly acyclic at lag 0
+# Cedar's dynamic any-lag choices are jointly acyclic at lag 0
 # ---------------------------------------------------------------------------
 
 _CYCLE = {(0, 1), (1, 2), (2, 0)}
@@ -481,7 +483,6 @@ def test_cedar_required_list_lag0_cycle_raises_up_front(df3):
 # ---------------------------------------------------------------------------
 
 
-@needs_tigramite
 def test_results_carry_the_plan(df3):
     k = CausalKnowledge().forbid_edge("A", "B", lags=1)
     with warnings.catch_warnings():
@@ -490,24 +491,30 @@ def test_results_carry_the_plan(df3):
             run_cdnots(df3, _ci(), num_lags=2, knowledge=k),
             run_cdnots_plus(df3, _ci(), num_lags=2, knowledge=k),
             run_cedar(df3, _ci(), 2, knowledge=k),
-            run_pcmci(df3, 2, knowledge=k, tau_min=1, return_result=True),
         ):
             assert isinstance(res.knowledge_plan, ConstraintPlan)
             assert (0, 1, 1) in res.knowledge_plan.forbidden
         _, info = lges_discovery(df3, 2, knowledge=k)
         assert (0, 1, 1) in info["knowledge_plan"].forbidden
-        _, info = run_pcmciplus(df3, 2, knowledge=k)
-        assert info["knowledge_plan"].lags == (0, 1, 2)
-        for res in (
-            run_cdnots(df3, _ci(), num_lags=2),
-            run_cedar(df3, _ci(), 2),
-            run_pcmci(df3, 2, return_result=True),
-        ):
+        for res in (run_cdnots(df3, _ci(), num_lags=2), run_cedar(df3, _ci(), 2)):
             assert res.knowledge_plan is None
 
 
+@pytest.mark.tigramite
+def test_pcmci_results_carry_the_plan(df3):
+    k = CausalKnowledge().forbid_edge("A", "B", lags=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = run_pcmci(df3, 2, knowledge=k, tau_min=1, return_result=True)
+        assert isinstance(res.knowledge_plan, ConstraintPlan)
+        assert (0, 1, 1) in res.knowledge_plan.forbidden
+        assert run_pcmci(df3, 2, return_result=True).knowledge_plan is None
+        _, info = run_pcmciplus(df3, 2, knowledge=k)
+        assert info["knowledge_plan"].lags == (0, 1, 2)
+
+
 # ---------------------------------------------------------------------------
-# round-4 fixes: undirected lag-0 pairs vs one-way forbids; gapped windows
+# Undirected lag-0 pairs vs one-way forbids; gapped windows
 # ---------------------------------------------------------------------------
 
 
@@ -626,7 +633,7 @@ def test_compile_rejects_a_bad_lag_domain(lags, exc):
 )
 def test_compile_rejects_a_bad_default_lags(default, exc, msg):
     """default_lags is checked like lags and must be a subset of them; a lag
-    outside used to be dropped silently, 0.5 read as 0."""
+    outside raises instead of being dropped silently, and 0.5 is not read as 0."""
     k = CausalKnowledge().forbid_edge("A", "B")
     with pytest.raises(exc, match=msg):
         k.compile(["A", "B"], [0, 1, 2], default_lags=default)

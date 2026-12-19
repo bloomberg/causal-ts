@@ -12,12 +12,14 @@ tigramite
 
   Modified files:
     - causalts/plotting/_core.py
-    - causalts/ci_tests/cmiknn.py
-    - causalts/ci_tests/independence_tests_base.py
-    - causalts/ci_tests/parcorr.py
     - causalts/synthetic_data/structural_causal_processes.py
 
   All modifications made by Mohammad Fesanghary (July 28, 2025).
+
+  Code following tigramite's implementation:
+    - causalts/ci_tests/cmiknn.py: the shuffle test's restricted permutation,
+      block shuffle and early-stopping rule follow tigramite's CMIknn and
+      CondIndTest, so both draw the same null.
 
 causal-learn
 ------------
@@ -42,6 +44,26 @@ lges
     - causalts/lges.py
 
   All modifications made by Mohammad Fesanghary (2026).
+
+  causalts/lges.py is a hand-extracted condensation of the upstream sources
+  rather than a verbatim copy. That extraction introduced defects in the base
+  GES machinery (the CPDAG construction and the Insert, Delete and Turn
+  operators) that are NOT present upstream. They were corrected in 2026 by
+  restoring the upstream semantics; each correction was verified against
+  ges 1.1.1 (https://pypi.org/project/ges/), and the corrected search returns
+  CPDAGs identical to upstream's on random DAGs. The LGES-specific
+  contributions of Ejaz and Bareinboim -- SafeInsert and ConservativeInsert --
+  were not altered. No defect described here originates with the upstream
+  authors.
+
+  Two intentional differences from upstream remain. Subset enumeration in the
+  operators is a plain Python loop bounded by max_subset_size (default 3),
+  where upstream enumerates all subsets via a boolean matrix with vectorized
+  superset pruning; the bound is an approximation that could skip an operator
+  with a larger conditioning set, but in practice makes this implementation
+  faster than upstream (at p=20, 0.77s against 14.17s). Temporal background
+  knowledge (the "forbidden" matrix) is an addition of this fork and of the
+  LGES/TGES fork; upstream ges has no such parameter.
 
 Licensing Note
 --------------

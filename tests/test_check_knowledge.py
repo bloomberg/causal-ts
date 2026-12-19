@@ -3,8 +3,6 @@
 
 """result.check_knowledge(kn): post-hoc audit of any result against CausalKnowledge."""
 
-import importlib.util
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -12,10 +10,6 @@ import pytest
 from causalts.cdnots.ancestral import CausalKnowledge
 from causalts.knowledge_check import KnowledgeCheck
 from causalts.result import CausalResult
-
-needs_tigramite = pytest.mark.skipif(
-    importlib.util.find_spec("tigramite") is None, reason="needs tigramite"
-)
 
 NAMES = ["X0", "X1", "X2", "X3"]
 
@@ -30,11 +24,6 @@ class _Res(CausalResult):
         self.cg_tig = np.asarray(cg)
         self.var_names = list(names)
         self.graph_marks = marks
-
-    def to_marks(self):
-        if self.graph_marks is None:
-            return super().to_marks()
-        return np.array(self.graph_marks, copy=True)
 
 
 def _graph(edges, d=4, max_lag=3):
@@ -363,9 +352,9 @@ def test_gapped_legacy_unoriented_is_unresolved():
 
 def test_cdnots_gapped_lag_list_end_to_end(chain_df):
     from causalts import run_cdnots
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     res = run_cdnots(chain_df, ci, lag_list=[1, 2], include_C=False)
     assert res.cg_tig.shape[2] == 3
     out = res.check_knowledge(CausalKnowledge().forbid_edge("X0", "X1", lags=[2]))
@@ -656,12 +645,12 @@ def _truth_knowledge():
     )
 
 
-@needs_tigramite
+@pytest.mark.tigramite
 def test_end_to_end_pcmciplus(chain_df):
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
     from causalts.tigramite_result import run_pcmciplus_result
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     res = run_pcmciplus_result(chain_df, ci_test=ci, max_lag=3)
     out = res.check_knowledge(_truth_knowledge())
     assert out.ok, out.summary()
@@ -844,9 +833,9 @@ def test_legacy_none_lags_do_not_crash(res):
 
 def test_end_to_end_cedar(chain_df):
     from causalts.cedar import run_cedar
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     res = run_cedar(chain_df, ci, 3, include_lag0=True)
     out = res.check_knowledge(_truth_knowledge())
     assert out.ok, out.summary()
@@ -863,9 +852,9 @@ def test_end_to_end_cedar(chain_df):
 
 def test_cedar_search_domain(chain_df):
     from causalts.cedar import run_cedar
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     res = run_cedar(chain_df, ci, 3, include_C=True)
     m = res.searched_mask
     d = len(chain_df.columns)
@@ -880,12 +869,12 @@ def test_cedar_search_domain(chain_df):
     assert out.not_evaluated
 
 
-@needs_tigramite
+@pytest.mark.tigramite
 def test_end_to_end_pcmci(chain_df):
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
     from causalts.tigramite_result import run_pcmci_result, run_pcmciplus_result
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     res = run_pcmci_result(chain_df, ci_test=ci, max_lag=3)
     assert res.method == "pcmci" and res.searched_mask[0, 1].all()
     out = res.check_knowledge(_truth_knowledge())
@@ -896,15 +885,15 @@ def test_end_to_end_pcmci(chain_df):
     assert lag0.not_evaluated
 
 
-@needs_tigramite
+@pytest.mark.tigramite
 def test_pcmciplus_link_assumptions_bound_the_domain(chain_df):
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
     from causalts.tigramite_result import run_pcmciplus_result
 
     # the user's own link_assumptions: X1 has only X0 at lags 1..2 as a parent
     la = {j: {} for j in range(4)}
     la[1] = {(0, -1): "-?>", (0, -2): "-?>"}
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     res = run_pcmciplus_result(chain_df, ci_test=ci, max_lag=3, link_assumptions=la)
     assert res.searched_mask.sum() == 2
     kn = CausalKnowledge().forbid_edge("X2", "X1", lags=1).require_edge("X0", "X1", 2)
@@ -953,13 +942,13 @@ def test_recorded_searches_lag0_beats_the_mask_inference():
     assert out.satisfied and out.satisfied[0].lags == (0,)
 
 
-@needs_tigramite
+@pytest.mark.tigramite
 def test_results_record_searches_lag0(chain_df):
     from causalts.cedar import run_cedar
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
     from causalts.tigramite_result import run_pcmciplus_result
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     assert run_cedar(chain_df, ci, 2).searches_lag0 is False
     assert run_cedar(chain_df, ci, 2, include_lag0=True).searches_lag0 is True
     assert run_pcmciplus_result(chain_df, ci_test=ci, max_lag=2).searches_lag0
@@ -999,7 +988,7 @@ def test_any_range_lag0_dropped_for_reverse_requirement_is_not_outside():
 
 
 # ---------------------------------------------------------------------------
-# Round 3 review: untestable cells, missing metadata, no clipping
+# Untestable cells, missing metadata, no clipping
 # ---------------------------------------------------------------------------
 
 
@@ -1017,7 +1006,7 @@ def test_untestable_cells_are_unresolved():
 
 
 class _Undeclared(CausalResult):
-    """A result that records no search domain (as older GRACE / REAP results)."""
+    """A result that records no search domain (as GRACE / REAP in earlier releases)."""
 
     def __init__(self, cg, names=NAMES):
         self.cg_tig = np.asarray(cg)
@@ -1064,9 +1053,9 @@ def test_cedar_untestable_query_is_unresolved():
     import warnings
 
     from causalts.cedar import run_cedar
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     ci._min_samples = 60  # too few complete rows once X2 is involved
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -1081,14 +1070,14 @@ def test_cedar_untestable_query_is_unresolved():
         assert [e.detail for e in out.unresolved] == ["untestable at lags [1]"]
 
 
-@needs_tigramite
+@pytest.mark.tigramite
 def test_pcmciplus_untested_links_are_unresolved():
     import warnings
 
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
     from causalts.tigramite_result import run_pcmciplus_result
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         res = run_pcmciplus_result(
@@ -1104,9 +1093,9 @@ def test_cdnots_kept_untestable_adjacency_is_unresolved():
     import warnings
 
     from causalts import run_cdnots
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         res = run_cdnots(_gappy_df(0.93), ci, num_lags=2, include_C=False)
@@ -1192,8 +1181,8 @@ def test_paths_through_internal_nodes_still_count():
 
 def test_unsearched_internal_cells_open_no_path():
     """Cedar's mask leaves X -> C and the lag >= 1 C rows unsearched (C is never
-    an effect, its lag-0 row stands for every lag); they used to open an
-    X0 -> C_lin -> X1 route, so no ancestor constraint could be decided."""
+    an effect, its lag-0 row stands for every lag); they must not open an
+    X0 -> C_lin -> X1 route, which would leave no ancestor constraint decidable."""
     r = _CRes(_graph([(4, 0, 0), (0, 2, 1)], d=5))
     mask = np.ones((5, 5, 4), dtype=bool)
     mask[:, 4, :] = False  # nothing into C
@@ -1239,9 +1228,9 @@ def trend_df(chain_df):
 
 def test_cedar_c_nodes_are_internal(trend_df):
     from causalts.cedar import run_cedar
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     kn = CausalKnowledge().forbid_edge("X1", "X0")
     res = run_cedar(trend_df, ci, 3, include_C=True, knowledge=kn)
     assert res.internal_var_names == ("C_lin",)

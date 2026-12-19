@@ -16,6 +16,8 @@ uv pip install causalts
 
 :::{tab-item} With extras
 ```bash
+pip install "causalts[torch]"      # PyTorch: CI tests on GPU (CUDA / Apple MPS)
+pip install "causalts[grace]"      # GRACE's neural gates (PyTorch + Lightning)
 pip install "causalts[dowhy]"      # effect estimation (DoWhy)
 pip install "causalts[tigramite]"  # PCMCI / PCMCI+ / LPCMCI wrappers
 pip install "causalts[parquet]"    # read Parquet files
@@ -26,15 +28,16 @@ pip install "causalts[parquet]"    # read Parquet files
 ```bash
 git clone https://github.com/bloomberg/causal-ts.git
 cd causal-ts
-pip install -e ".[dev,dowhy,tigramite]"
+pip install -e ".[dev,grace,dowhy,tigramite]"
 ```
 :::
 
 ::::
 
 :::{note}
-PyTorch is installed automatically. **CUDA** and **Apple MPS** are auto-detected at runtime — CPU is the fallback.
-The `dowhy` extra needs Python 3.13 or older until DoWhy supports 3.14; on newer Python leave it out (e.g. `.[dev,tigramite]`).
+PyTorch is optional. Without it everything runs except GRACE's neural gates, IGC and the neural latent-variable methods, with the CI tests on NumPy (CPU).
+With the `torch` (or `grace`) extra the CI tests use PyTorch, and **CUDA** and **Apple MPS** are auto-detected at runtime — CPU is the fallback.
+The `dowhy` extra needs Python 3.13 or older until DoWhy supports 3.14; on newer Python leave it out (e.g. `.[dev,grace,tigramite]`).
 The [stable](https://causal-ts.readthedocs.io/en/stable/) docs match the latest PyPI release; the
 [latest](https://causal-ts.readthedocs.io/en/latest/) docs follow the `main` branch and can describe features not yet released.
 :::
@@ -61,9 +64,9 @@ df, ground_truth = data["df"], data["ground_truth"]
 :shadow: sm
 
 ```python
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
-ci_test = ParCorrGPU(df.values, device="cpu")
+ci_test = ParCorr(df.values, device="cpu")
 ```
 :::
 
@@ -96,6 +99,7 @@ print(f"F1={metrics['F1']:.3f}, SHD={metrics['SHD']}")
 res.plot()
 compare_graphs(ground_truth, res.cg_tig[:d, :d, :],
                var_names=list(df.columns))
+res.plot_interactive()  # Jupyter: last in the cell; or .save("graph.html")
 ```
 :::
 
@@ -107,36 +111,42 @@ Let the library measure the data and recommend a configuration:
 
 ```python
 from causalts import inspect_df, discover_df
+from causalts.inspection import merge_lag0
 
 report = inspect_df(df)
 rec = report["recommendation"]
 print(rec["rationale"])
 
-res = discover_df(df, algorithm=rec["algorithm"], ci_test=rec["ci_test"],
-                  max_lag=rec["max_lag"], include_C=rec["include_C"],
-                  c_preset=rec["c_preset"])
+common = dict(ci_test=rec["ci_test"], max_lag=rec["max_lag"],
+              include_C=rec["include_C"], c_preset=rec["c_preset"])
+# rec["params"] holds extra settings, e.g. impute="var_em" when values are missing.
+res = discover_df(df, algorithm=rec["algorithm"], **common, **rec["params"])
+graph = res.cg_tig
 # Optional refinement of that CDNOTS graph's lagged edges (REAP or GRACE;
 # rec["refine"] is None when max_lag is 0):
 if rec["refine"]:
-    refined = discover_df(df, algorithm=rec["refine"], ci_test=rec["ci_test"],
-                          max_lag=rec["max_lag"], include_C=rec["include_C"],
-                          c_preset=rec["c_preset"], **rec["refine_params"])
+    refined = discover_df(df, algorithm=rec["refine"], **common,
+                          **rec["refine_params"])
+    graph = refined.cg_tig
+    if rec["refine"] == "grace":
+        # GRACE returns no lag-0 edges: put back the CDNOTS graph's.
+        graph = merge_lag0(refined, res)
 ```
 
 The same report is available from the terminal with `causal-ts inspect data.csv`. The rule it applies:
 
 | Data | CI test | Refinement |
 |---|---|---|
-| Discrete or mixed discrete-continuous columns | `cmiknn-mixed-gpu` | REAP |
+| Discrete or mixed discrete-continuous columns | `cmiknn-mixed` | REAP |
 | Some lagged variable changes another's noise scale only (`facts["variance_dependence"]`) | `rcot` (full conditional independence) | GRACE (keeps variance-only parents) |
 | Nonlinear mean effects | `raft` (fast, conditional mean only) | REAP |
-| Approximately linear | `parcorr-gpu` | REAP |
+| Approximately linear | `parcorr` | REAP |
 
 Both refinements refine **lagged** edges: REAP re-adds lag-0 edges with `contemporaneous=True` (in
-`rec["refine_params"]`); with GRACE, keep the CDNOTS graph's lag-0 edges. Discovery itself is CDNOTS at any dimension: its cost in the number of variables is set by the CI test,
+`rec["refine_params"]`); with GRACE, keep the CDNOTS graph's lag-0 edges (`merge_lag0`, as above). Discovery itself is CDNOTS at any dimension: its cost in the number of variables is set by the CI test,
 not by the algorithm. Nonstationary series get the C node with a preset matched to the detected trend
 form. See the [CI Test Selection Guide](../ci_tests.md) for every test and the
-[Algorithms](../algorithms.md) page for CDNOTS+, CEDAR, GRACE, REAP and the score-based methods (LGES, TGES, GES, Lasso-VAR, VARLiNGAM, Granger).
+[Algorithms](../algorithms.md) page for CDNOTS+, CEDAR, GRACE, REAP and the score-based methods (LGES, TGES, GES) and VAR baselines (Lasso-VAR, VARLiNGAM, Granger).
 
 ## CLI Usage
 
@@ -148,7 +158,8 @@ causal-ts -o out generate --dataset ex1 -T 500
 causal-ts inspect out/generate_*/data.csv
 
 # Run discovery -> out/discover_cdnots_<timestamp>/estimated_graph.npy
-causal-ts -o out discover out/generate_*/data.csv --algorithm cdnots --ci-test parcorr-gpu --max-lag 3
+# (ex1 is nonlinear, so use raft, the test `inspect` recommends for it)
+causal-ts -o out discover out/generate_*/data.csv --algorithm cdnots --ci-test raft --max-lag 3
 
 # Evaluate against the ground truth
 causal-ts -o out evaluate out/generate_*/ground_truth.npy out/discover_cdnots_*/estimated_graph.npy
@@ -171,7 +182,7 @@ timestamped folder under it (default `./causal_ts_output`). See the [CLI referen
 :shadow: sm
 :text-align: center
 
-CDNOTS, CDNOTS+, CEDAR, the GRACE / REAP refinements and the score-based methods — how they work and when to use each.
+CDNOTS, CDNOTS+, CEDAR, the GRACE / REAP refinements, the score-based methods and the VAR baselines — how they work and when to use each.
 :::
 
 :::{grid-item-card} {fas}`vials` CI Test Guide

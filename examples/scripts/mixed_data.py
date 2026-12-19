@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/mixed_data.ipynb)
+
+# %% [markdown]
 # <a id="mixed-data"></a>
 # # Mixed Discrete-Continuous Data
 #
@@ -21,17 +24,28 @@
 # The library has two discrete-aware options:
 #
 # - **`StratifiedCIT`** wraps any continuous CI test. It partitions the sample by the values of the discrete conditioning variables and runs the inner test within each stratum. `run_cdnots` detects discrete columns in the DataFrame and applies this wrapper automatically, so no code changes are needed.
-# - **`CMIknnMixedGPU`** (`cmiknn-mixed-gpu`) is a k-NN conditional mutual information estimator for mixed discrete-continuous data. It is the test `inspect_df` recommends for discrete or mixed data. From the command line: `causal-ts discover data.csv --ci-test cmiknn-mixed-gpu`.
+# - **`CMIknnMixed`** (`cmiknn-mixed`) is a k-NN conditional mutual information estimator for mixed discrete-continuous data. It is the test `inspect_df` recommends for discrete or mixed data. From the command line: `causal-ts discover data.csv --ci-test cmiknn-mixed`.
 #
 # This notebook demonstrates the automatic `StratifiedCIT` wrapping.
 #
 # **What goes wrong without discrete handling?**
 # When binary regime variables (B1, B2) appear in the conditioning set during CI testing, treating them as continuous gives incorrect partial correlations. This causes spurious lagged edges *between* the binary variables themselves — edges that would be correctly rejected if the test operated within each discrete stratum.
 
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
+
 # %%
+import warnings
+
+# tqdm warns at import time when ipywidgets is not installed; ignore only that one
+warnings.filterwarnings("ignore", message="IProgress not found")
+
 from causalts.cdnots.phase3_utils import run_cdnots
 from causalts.synthetic_data.mixed_datasets import mixed_c
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.utils import evaluate_graph as _eval
 import numpy as np, warnings
 
@@ -47,7 +61,7 @@ print(f"Dataset: {d_mixed} variables, discrete={result_mixed['discrete_cols']}, 
       f"{int(gt_mixed.sum())} true edges, max_lag={result_mixed['max_lag']}")
 
 # --- With discrete handling (auto-detected, StratifiedCIT) ---
-ci_disc = ParCorrGPU(np.zeros((2, 2)), device='cpu')
+ci_disc = ParCorr(np.zeros((2, 2)), device='cpu')
 with warnings.catch_warnings(record=True) as w:
     warnings.simplefilter('always')
     res_disc = run_cdnots(
@@ -58,7 +72,7 @@ if w:
     print(f'\n⚠️  {w[0].message}')
 
 # --- Without discrete handling (treat everything as continuous) ---
-ci_cont = ParCorrGPU(np.zeros((2, 2)), device='cpu')
+ci_cont = ParCorr(np.zeros((2, 2)), device='cpu')
 with warnings.catch_warnings():
     warnings.simplefilter('ignore')
     res_cont = run_cdnots(
@@ -97,7 +111,7 @@ fig, axes = plt.subplots(1, 3, figsize=(13, 4))
 _, _, pos = tp.plot_graph(
     graph=gt_mixed, var_names=var_names,
     arrow_linewidth=3, show_colorbar=False,
-    fig_ax=(fig, axes[0]), return_pos=True, node_layout='fdp'
+    fig_ax=(fig, axes[0]), return_pos=True, node_layout='auto'
 )
 axes[0].set_title('True Graph', fontsize=12)
 
@@ -138,4 +152,4 @@ plt.show()
 # - You know the discrete variable has no outgoing edges
 # - T is small and sample splitting would hurt power more than incorrect conditioning
 #
-# **Alternative:** `CMIknnMixedGPU` estimates conditional mutual information on mixed data directly with a mixed-variable k-NN estimator, so it does not split the sample into strata. DFCIT, ParCorr and the kernel tests assume continuous data and should only be used on discrete columns through the `StratifiedCIT` wrapper.
+# **Alternative:** `CMIknnMixed` estimates conditional mutual information on mixed data directly with a mixed-variable k-NN estimator, so it does not split the sample into strata. DFCIT, ParCorr and the kernel tests assume continuous data and should only be used on discrete columns through the `StratifiedCIT` wrapper.

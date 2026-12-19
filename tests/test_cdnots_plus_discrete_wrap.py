@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from causalts.cdnots.phase3_utils import run_cdnots_plus
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 from causalts.ci_tests.stratified_cit import StratifiedCIT
 
 
@@ -26,7 +26,7 @@ def _mixed(T=400, seed=0):
 
 
 def _parcorr():
-    return ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    return ParCorr(np.zeros((2, 2)), device="cpu")
 
 
 KW = dict(num_lags=1, include_C=False, alpha=0.01, show_progress=False)
@@ -43,7 +43,7 @@ def test_auto_detected_discrete_column_wraps_the_test():
     np.testing.assert_array_equal(auto.cg_tig, ref.cg_tig)
 
 
-class _Rows(ParCorrGPU):
+class _Rows(ParCorr):
     """ParCorr that records the row counts it is called on."""
 
     def __init__(self, handles_discrete=False):
@@ -77,7 +77,7 @@ def test_opt_out_and_self_declared_tests_are_not_wrapped():
 
 
 def test_wrapped_test_still_gets_the_lag_structure():
-    class _Lagged(ParCorrGPU):
+    class _Lagged(ParCorr):
         def set_lag_structure(self, n_vars, lags):
             self.layouts.append((n_vars, list(lags)))
 
@@ -88,7 +88,7 @@ def test_wrapped_test_still_gets_the_lag_structure():
     assert (3, [0, 1]) in inner.layouts and (3, [0, 1, 2]) in inner.layouts
 
 
-class _Counting(ParCorrGPU):
+class _Counting(ParCorr):
     """ParCorr with a lag hook that counts its own calls."""
 
     def __init__(self):
@@ -120,7 +120,7 @@ def test_stratified_cache_is_reset_by_a_new_lag_layout():
     assert inner.n_calls == n + 1
 
 
-class _LayoutCached(ParCorrGPU):
+class _LayoutCached(ParCorr):
     """Inner test whose answer depends on the layout and whose cache does not."""
 
     def set_lag_structure(self, n_vars, lags):
@@ -158,7 +158,7 @@ def test_stratified_ignores_rows_missing_a_discrete_value():
     x = (2 * d - 1) * s + 0.5 * rng.standard_normal(400)
     y = s + 0.5 * rng.standard_normal(400)
     data = np.column_stack([d, x, y])
-    assert ParCorrGPU(data, device="cpu")(1, 2, [0])[0] > 0.01
+    assert ParCorr(data, device="cpu")(1, 2, [0])[0] > 0.01
     holed = data.copy()
     holed[5, 0] = np.nan
     p_holed = _strat(_parcorr(), holed, [0])(1, 2, [0])[0]
@@ -168,7 +168,7 @@ def test_stratified_ignores_rows_missing_a_discrete_value():
 
 
 def test_stratum_failure_restores_the_inner_data():
-    class _Boom(ParCorrGPU):
+    class _Boom(ParCorr):
         def __call__(self, X, Y, condition_set=None):
             raise RuntimeError("boom")
 
@@ -214,3 +214,11 @@ def test_layout_keyed_inner_cache_survives_a_new_layout():
     cached = dict(inner.pvalue_cache)
     t.set_lag_structure(n_vars=6, lags=[0, 1])
     assert inner.pvalue_cache == cached
+
+
+def test_layout_keyed_tests_are_marked():
+    from causalts.ci_tests._residual_score import ResidualScoreCIT
+    from causalts.ci_tests.linsig import LinSig
+
+    assert LinSig._cache_keyed_on_layout
+    assert ResidualScoreCIT._cache_keyed_on_layout

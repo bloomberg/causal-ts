@@ -81,12 +81,14 @@ def test_prune_removes_redundant_proxy_not_the_parent():
 
 
 @pytest.mark.parametrize("bad", [-0.1, 1.0])
+@pytest.mark.grace
 def test_run_rejects_bad_floor(bad):
     df = pd.DataFrame(np.random.default_rng(5).standard_normal((100, 3)))
     with pytest.raises(ValueError, match="effect_floor"):
         run_cdnots_gated(df, max_lag=1, effect_floor=bad, verbose=False)
 
 
+@pytest.mark.grace
 def test_run_reports_floor_and_prunes_negligible_edge():
     X = _weak_strong(np.random.default_rng(6), 6000, weak=0.1)  # R^2 ~ 0.007
     df = pd.DataFrame(X)

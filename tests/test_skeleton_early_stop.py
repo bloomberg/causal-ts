@@ -139,17 +139,27 @@ def test_oracle_run_cdnots_identical(case):
         assert np.array_equal(marks[m], marks["off"]), m
 
 
-def test_batched_matches_sequential():
+@pytest.mark.parametrize("chunk", [1, None])
+def test_batched_matches_sequential(chunk, monkeypatch):
+    import causalts.cdnots.skeleton_discovery as sd
+
+    if chunk is not None:
+        # one batch_test call per pair, as before level-wide chunks
+        monkeypatch.setattr(sd, "_BATCH_CHUNK", chunk)
     _, links, num_lags, cc, md = CASES[1]
     for kw in MODES.values():
         seq = _skeleton(links, num_lags, cc, md, **kw)[0]
         bat, _, ci = _skeleton(links, num_lags, cc, md, batched=True, **kw)
         assert np.array_equal(seq.G.graph, bat.G.graph)
         if kw.get("skeleton_early_stop"):
-            # One batch per pair, as off; the reverse visits of separated
-            # lag-0 pairs are skipped, so never more batches than off.
+            # The reverse visits of separated lag-0 pairs are skipped, so
+            # never more tests than off, and with one batch per pair never
+            # more batches. (Chunked, early stop sends a chunk early before
+            # a reverse visit, so it can make more, smaller calls.)
             off_batches = _skeleton(links, num_lags, cc, md, batched=True)[2].batches
-            assert len(ci.batches) <= len(off_batches)
+            assert sum(ci.batches) <= sum(off_batches)
+            if chunk == 1:
+                assert len(ci.batches) <= len(off_batches)
 
 
 def test_recorded_sepset_separates():

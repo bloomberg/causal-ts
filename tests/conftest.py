@@ -1,15 +1,92 @@
 # Copyright 2025 Bloomberg Finance L.P.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import importlib.util
 import os
+import tempfile
 
-import numpy as np
-import pandas as pd
-import pytest
+# Under pytest-xdist every worker would otherwise start one BLAS / OpenMP thread
+# per core (scikit-learn's gradient boosting in the DML tests especially), so N
+# workers would run N x cores threads and slow each other down. One thread per
+# worker, set before NumPy loads its BLAS. An explicit setting is kept.
+if os.environ.get("PYTEST_XDIST_WORKER"):
+    for _var in (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+    ):
+        os.environ.setdefault(_var, "1")
 
-collect_ignore = [os.path.join(os.path.dirname(__file__), "test_sigkci_vs_sigchsic.py")]
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+import pytest  # noqa: E402
 
 DEVICE = "cpu"
+
+# torch and Lightning are optional (the ``torch`` / ``grace`` extras). Tests that
+# need them carry ``@pytest.mark.torch`` or ``@pytest.mark.grace`` and are skipped
+# when they are not installed; a module that imports torch at the top uses
+# ``pytest.importorskip("torch")`` instead.
+_HAS_TORCH = importlib.util.find_spec("torch") is not None
+_HAS_GRACE = _HAS_TORCH and importlib.util.find_spec("pytorch_lightning") is not None
+# tigramite is optional too (PCMCI, PCMCI+, LPCMCI): ``@pytest.mark.tigramite``.
+_HAS_TIGRAMITE = importlib.util.find_spec("tigramite") is not None
+
+
+def pytest_configure(config):
+    # The variables above only reach libraries loaded after them; limit any
+    # thread pool already loaded too (threadpoolctl comes with scikit-learn).
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        try:
+            from threadpoolctl import threadpool_limits
+        except ImportError:
+            pass
+        else:
+            threadpool_limits(1)
+    # Many tests still pass a former CI-test name ("parcorr-gpu", ...) on
+    # purpose, to cover the alias; test_ci_naming / test_ci_renamed check the
+    # FutureWarning itself with pytest.warns, which sees ignored warnings too.
+    config.addinivalue_line(
+        "filterwarnings", "ignore:.* is a former name of :FutureWarning"
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    skip = {
+        "tigramite": (
+            None
+            if _HAS_TIGRAMITE
+            else 'needs tigramite (pip install "causalts[tigramite]")'
+        ),
+        "torch": (
+            None if _HAS_TORCH else 'needs PyTorch (pip install "causalts[torch]")'
+        ),
+        "grace": (
+            None
+            if _HAS_GRACE
+            else 'needs PyTorch and Lightning (pip install "causalts[grace]")'
+        ),
+    }
+    for item in items:
+        for name, reason in skip.items():
+            if reason and item.get_closest_marker(name):
+                item.add_marker(pytest.mark.skip(reason=reason))
+                break
+
+
+# pytest-xdist workers compiling the same cache=True numba kernels at once can
+# read each other's half-written cache files (LLVM aborts the worker), so each
+# worker gets its own cache directory. Set before anything imports numba.
+# Keep the path short: numba's cache file names run to ~165 characters, and
+# under %TEMP% on Windows a longer directory name passes the 260-character
+# MAX_PATH. GitHub runners set RUNNER_TEMP, which is shorter still.
+_WORKER = os.environ.get("PYTEST_XDIST_WORKER")
+if _WORKER and "NUMBA_CACHE_DIR" not in os.environ:
+    os.environ["NUMBA_CACHE_DIR"] = os.path.join(
+        os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), f"nb{_WORKER}"
+    )
 
 
 @pytest.fixture

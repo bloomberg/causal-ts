@@ -9,13 +9,19 @@ Original License: MIT License
 from __future__ import annotations
 
 from collections import defaultdict
-from copy import deepcopy
+from typing import TYPE_CHECKING
 
 import numpy as np
 from causallearn.graph.Edge import Edge  # type: ignore
 from causallearn.graph.Endpoint import Endpoint
-from causallearn.graph.GraphClass import CausalGraph
-from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
+
+from ._graph_copy import copy_graph
+from .trace import own_record
+
+if TYPE_CHECKING:  # pragma: no cover - annotations only
+    # GraphClass imports matplotlib and scikit-learn; keep it off the import path.
+    from causallearn.graph.GraphClass import CausalGraph
+    from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
 
 
 def _build_adj_dict(cg):
@@ -184,7 +190,9 @@ def meek(
     assert no_of_var % (num_lags + 1) == 0
     no_of_inst_var = no_of_var // (num_lags + 1)
 
-    cg_new = deepcopy(cg)
+    cg_new = copy_graph(cg)
+    # Which rule oriented each lag-0 edge, read by explain_edge.
+    rules = own_record(cg_new, "meek_rules")
 
     adj = _build_adj_dict(cg_new)
     ut = _find_unshielded_triples_fast(cg_new, adj)
@@ -208,9 +216,12 @@ def meek(
             Edge(cg_new.G.nodes[x], cg_new.G.nodes[y], Endpoint.TAIL, Endpoint.ARROW)
         )
 
-    def add_edge(x, y):
+    def add_edge(x, y, why=None):
         # Assumption: x < no_of_inst_var
         naive_add_edge(x, y)
+        g = cg_new.G.graph
+        if why is not None and y < no_of_inst_var and g[x, y] == -1 and g[y, x] == 1:
+            rules[(x, y)] = why
 
         if num_lags > 0:
             y_time_step = y // no_of_inst_var
@@ -242,7 +253,7 @@ def meek(
         # Y -> Z just as a lag-0 source does. Implications are collected
         # before any is applied, so an edge implied both ways is caught
         # instead of being oriented by whichever triple is visited first.
-        r1 = set()
+        r1 = {}  # implied edge -> the first triple implying it
         for i, j, k in ut:
             if j >= no_of_inst_var or (i, j, k) in ambiguous or (j, k) in blocked:
                 continue
@@ -257,13 +268,13 @@ def meek(
                 ):
                     pass
                 else:
-                    r1.add((j, k))
+                    r1.setdefault((j, k), (i, j, k))
         for j, k in sorted(r1):
             if (k, j) in r1:
                 blocked.update({(j, k), (k, j)})
                 continue
             if cg_new.is_undirected(j, k):
-                add_edge(j, k)
+                add_edge(j, k, ("R1", r1[(j, k)]))
 
         for i, j, k in tri:
             if i >= no_of_inst_var or k >= no_of_inst_var or (i, k) in blocked:
@@ -283,7 +294,7 @@ def meek(
                 ):
                     pass
                 else:
-                    add_edge(i, k)
+                    add_edge(i, k, ("R2", (i, j, k)))
 
         for i, j, k, ll in kite:
             if (
@@ -312,7 +323,7 @@ def meek(
                 ):
                     pass
                 else:
-                    add_edge(i, ll)
+                    add_edge(i, ll, ("R3", (i, j, k, ll)))
         # Iterate to a fixed point: stop once a pass changes nothing.
         loop = not np.array_equal(before, cg_new.G.graph)
     cg_new.conflict_edges = blocked
@@ -342,7 +353,7 @@ def definite_meek(
         Oriented graph with the same encoding as *cg*.
     """
 
-    cg_new = deepcopy(cg)
+    cg_new = copy_graph(cg)
 
     tri = cg_new.find_triangles()
     kite = cg_new.find_kites()

@@ -10,6 +10,11 @@ import pandas as pd
 
 from ._validate import check_unique_columns
 
+_NULLABLE_HINT = (
+    "Convert nullable or extension dtypes (e.g. 'Int64', 'Float64') to NumPy "
+    'floats first, e.g. df.astype("float64").'
+)
+
 
 def _initial_fill(df: pd.DataFrame) -> pd.DataFrame:
     filled = df.copy()
@@ -17,7 +22,14 @@ def _initial_fill(df: pd.DataFrame) -> pd.DataFrame:
     for col in df.columns:
         mask = filled[col].isna()
         if mask.any():
-            filled.loc[mask, col] = col_means[col]
+            try:
+                filled.loc[mask, col] = col_means[col]
+            except TypeError as exc:
+                # e.g. a non-integer mean into a nullable 'Int64' column
+                raise TypeError(
+                    f"var_em_impute: cannot write the mean fill {col_means[col]!r} "
+                    f"into column {col!r} of dtype {df[col].dtype}. " + _NULLABLE_HINT
+                ) from exc
     return filled
 
 
@@ -197,6 +209,15 @@ def _var_em(df, p, max_iter, tol, verbose):
 
     df_filled = _initial_fill(df)
     filled_arr = df_filled.values.copy()
+    if filled_arr.dtype == object:
+        # statsmodels' VAR refuses an object array with a ValueError ("Pandas
+        # data cast to numpy dtype of object"), which is what nullable columns
+        # give; same error type, with the column names and the fix.
+        ext = [c for c in df.columns if not isinstance(df[c].dtype, np.dtype)]
+        raise ValueError(
+            f"var_em_impute: column(s) {ext} have pandas extension dtypes, "
+            "which the VAR fit (statsmodels) cannot read. " + _NULLABLE_HINT
+        )
 
     prev_imputed = filled_arr[nan_mask_arr].copy()
 
@@ -316,10 +337,66 @@ def iterative_causal_impute(
     warm start on the first pass.
     This restricts imputation to causally relevant variables, reducing the risk of
     injecting spurious cross-variable dependencies.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Time series ``(T, d)`` with missing values as NaN. Without any NaN a
+        copy is returned and nothing else runs.
+    indep_test : causalts.ci_tests.CIT_Base
+        A causal-ts CI test instance, e.g. ``ParCorr(np.zeros((2, 2)))`` or
+        ``create_ci_test("parcorr", data)``, as taken by
+        :func:`~causalts.cdnots.phase3_utils.run_cdnots`. Its p-value caches
+        are cleared before each discovery pass. A tigramite test or a test
+        name is not accepted (``TypeError``).
+    num_lags : int
+        Number of lags CDNOTS searches (its ``num_lags``).
+    lag_list : list of int, optional
+        Explicit lags for CDNOTS instead of ``1..num_lags``.
+    include_C : bool
+        Whether CDNOTS adds its time-index (C) node.
+    alpha : float
+        CDNOTS significance level.
+    n_iter : int
+        Maximum number of discover-then-impute passes.
+    tol : float
+        Stop early once the largest change of any imputed value between two
+        passes is below ``tol``.
+    var_em_kwargs : dict, optional
+        Keyword arguments for the :func:`var_em_impute` warm start.
+    cdnots_kwargs : dict, optional
+        Extra keyword arguments for :func:`~causalts.cdnots.phase3_utils.run_cdnots`.
+    verbose : bool
+        Print the pass number and the change of the imputed values.
+
+    Returns
+    -------
+    pandas.DataFrame
+        ``df`` with its missing values imputed; observed values are unchanged.
+
+    Raises
+    ------
+    TypeError
+        If ``df`` has missing values and ``indep_test`` is not a causal-ts CI
+        test instance (it has no ``pvalue_cache`` / ``pvalue_local``).
     """
     nan_mask = df.isna()
     if not nan_mask.any().any():
         return df.copy()
+
+    missing = [
+        attr
+        for attr in ("pvalue_cache", "pvalue_local")
+        if not hasattr(indep_test, attr)
+    ]
+    if missing:
+        # This failed with an AttributeError on the first cache clear below.
+        raise TypeError(
+            "iterative_causal_impute needs a causal-ts CI test instance (e.g. "
+            "causalts.ci_tests.ParCorr(np.zeros((2, 2)))), as run_cdnots does; got "
+            f"{type(indep_test).__name__}, which has no {' / '.join(missing)}. "
+            "tigramite's tests and test names are not accepted here."
+        )
 
     from sklearn.linear_model import Ridge  # lazy import
 

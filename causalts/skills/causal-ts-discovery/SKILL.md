@@ -47,9 +47,15 @@ warnings}`. Read it — do **not** re-derive these facts yourself.
   (impute/drop) before trusting results.
 - **`facts`** — linearity, per-column (non)stationarity + its `form`, suggested
   max lag, `latent_factor`, and `variance_dependence`.
+  - **`linearity`** — `is_nonlinear: true` means at least one lagged pair is
+    nonlinear after correcting for all lagged pairs tested; `strongest` names
+    it (e.g. `"X2 (t-2) -> X3"`), so mention it to the user. One strong link is
+    enough for `raft`. Lag-0 pairs are not in that test. `global_pvalue: null`
+    means it could not run (`max_lag` 0, too few rows, or only binary or constant causes) and the decision fell
+    back to `fraction_nonlinear > 0.2` (RESET).
   - **`variance_dependence`** — `{detected, n_pairs, pairs, reason}`. `detected: true`
     means some lagged variable changes another's *noise scale* without moving its
-    mean (e.g. `"X0 -> X5"`). Mean-only tools (`raft`, `parcorr-gpu`, REAP) cannot
+    mean (e.g. `"X0 -> X5"`). Mean-only tools (`raft`, `parcorr`, REAP) cannot
     see those edges, which is why the recommendation then switches to `rcot` +
     GRACE. `null` means the check did not run, and `reason` says why:
     `"not_applicable"` (`max_lag` 0 or a single variable), `"too_large"` (skipped to
@@ -87,14 +93,14 @@ rather than guessing.
 
 - `cost_class == "cheap"` → proceed to discovery without asking.
 - `cost_class == "moderate"` → proceed, but tell the user what you're running.
-- `cost_class == "expensive"` (large d, `kci`/`cmiknn-gpu`/`cmiknn-mixed-gpu`) →
+- `cost_class == "expensive"` (large d, `kci`/`cmiknn`/`cmiknn-mixed`/`dfcit`/`linsig`) →
   **checkpoint first.** Tell the user the config and that it may be slow, then
   offer a concrete cheaper alternative — stay **inside causal-ts** (do NOT
   suggest external tools like PCMCI/tigramite; they are optional deps and may be
   absent). Pick the alternative by what makes it expensive:
-  - expensive from **high `d`** → offer `parcorr-gpu` (or `raft` for nonlinear
+  - expensive from **high `d`** → offer `parcorr` (or `raft` for nonlinear
     mean effects), which scale best with the size of the conditioning sets;
-  - expensive from the **CI test** (`kci` / `cmiknn-gpu`) → downshift to
+  - expensive from the **CI test** (`kci` / `cmiknn`) → downshift to
     `rcot` (still full conditional independence) or `raft` (mean only);
   - or lower `--max-lag`.
   Then wait for the go-ahead.
@@ -119,7 +125,8 @@ Then, as the optional refinement (skip it when `rec.refine` is null), run the
 same command with `--algorithm <rec.refine>` (plus `--contemporaneous` for
 REAP): REAP/GRACE build
 that CDNOTS graph with the given `--ci-test` and refine its lagged edges in one run (GRACE trains a neural model: tell the user
-it is slower, and checkpoint first when `d` is large); keep `--impute var_em` when
+it is slower, and checkpoint first when `d` is large; it needs
+`pip install "causalts[grace]"`, REAP no extra); keep `--impute var_em` when
 `rec.refine_params` has `impute`. GRACE returns **no lag-0 edges**: report
 the lagged edges from the GRACE run and the lag-0 edges from the CDNOTS run
 (in Python, `causalts.inspection.merge_lag0(refined, cdnots_result)`).
