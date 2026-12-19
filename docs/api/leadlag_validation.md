@@ -43,7 +43,7 @@ on the oracle graphs).
 
 The default window (48 steps at T 300 with `max_lag=6`) against fixed floors, on the 15
 validation families (100 seeds per cell) and the Cornanguer, Kaltenpoth and Vreeken
-generator with moving lags, all with the current code:
+generator with moving lags (benchmark harness, not in the repository):
 
 | Measure | default | window 100 | window 150 |
 |---|---|---|---|

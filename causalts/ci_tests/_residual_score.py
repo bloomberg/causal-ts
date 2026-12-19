@@ -62,15 +62,22 @@ Newey & West (1987) for the HAC long-run standard error; Shao (2010), "The
 dependent wild bootstrap", for the Bartlett-correlated multipliers.
 """
 
+import hashlib
+import sys
+import warnings
 from functools import lru_cache
+from types import MappingProxyType
 
 import numpy as np
+import sklearn
 from scipy.stats import rankdata
 from sklearn.ensemble import ExtraTreesRegressor
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import SplineTransformer, StandardScaler
 
+from ._lru import _LRU, _budget_mb
+from ._numba import pool_signature
 from .cit_test import CIT_Base, CIUntestableError, stable_seed
 
 __all__ = [
@@ -327,6 +334,88 @@ NUISANCE_LEARNERS = {
 }
 
 
+#: The built-in learner factories as defined here, frozen at import. They draw no
+#: random numbers (``tree`` has a fixed ``random_state``), so their residuals can
+#: be cached; a name re-registered to anything else bypasses the residual cache.
+_CACHEABLE_LEARNERS = MappingProxyType(dict(NUISANCE_LEARNERS))
+
+
+def _cacheable_learners(names):
+    """Every name still maps to its built-in factory (compared by identity)."""
+    return all(
+        name in _CACHEABLE_LEARNERS
+        and NUISANCE_LEARNERS.get(name) is _CACHEABLE_LEARNERS[name]
+        for name in names
+    )
+
+
+def _warning_state():
+    """What decides whether a warning a fit emits is shown, ignored or raised:
+    the filters, the default action for a warning no filter matches, and the
+    display hooks (by identity: a replaced ``showwarning`` may raise). ``None``
+    with Python 3.14's context-aware warnings (``sys.flags.context_aware_warnings``),
+    where ``catch_warnings`` keeps filters in a context variable that
+    ``warnings.filters`` does not show; the residual cache is then bypassed."""
+    if getattr(sys.flags, "context_aware_warnings", False):
+        return None
+    return (
+        tuple(warnings.filters),
+        warnings.defaultaction,
+        warnings.showwarning,
+        warnings.formatwarning,
+        getattr(warnings, "_showwarnmsg", None),
+    )
+
+
+def _runtime_signature():
+    """The runtime a fit runs under: threadpoolctl's BLAS/OpenMP libraries and
+    thread limits (a fit's floating point can depend on the thread count),
+    scikit-learn's configuration, the warning state (:func:`_warning_state`) and
+    NumPy's floating-point error modes (``np.geterr()``; bypassed for "call"/"log").
+    ``None`` when any cannot be read; the residual cache is then bypassed.
+
+    A hit does not repeat the warnings the fit emitted (their display, and any
+    side effect of a warning hook, is not covered by the identity contract);
+    keying on the warning state keeps its effect on control flow: under a filter
+    or default action that turns a warning into an error, or another hook, a
+    residual cached under a different state is fitted afresh, as on main."""
+    pools = pool_signature()
+    if pools is None:
+        return None
+    try:
+        config = tuple(sorted(sklearn.get_config().items()))
+        warn = _warning_state()
+        if warn is None:
+            return None
+        # NumPy's floating-point error modes decide whether an overflow in a fit
+        # passes or raises (mean fallback, or CIUntestableError when strict). A
+        # "call" or "log" mode hands it to a callback that may do anything, so
+        # the cache is bypassed then.
+        errstate = tuple(sorted(np.geterr().items()))
+        if any(mode in ("call", "log") for _, mode in errstate):
+            return None
+        hash((config, warn, errstate))
+    except Exception:  # noqa: BLE001 - unreadable or unhashable: bypass
+        return None
+    return pools, config, warn, errstate
+
+
+def _digest(b):
+    """SHA-256 of ``b``, as a cache key only (``usedforsecurity=False`` keeps it
+    available on builds that restrict hashes for security use)."""
+    return hashlib.sha256(b, usedforsecurity=False).digest()
+
+
+def _layout(A):
+    """``"C"`` or ``"F"`` for an exact native float64 ndarray stored contiguously
+    in that order (``"C"`` when it is both), else ``None``."""
+    if type(A) is not np.ndarray or A.dtype != np.float64 or not A.dtype.isnative:
+        return None
+    if A.flags.c_contiguous:
+        return "C"
+    return "F" if A.flags.f_contiguous else None
+
+
 def make_regressor(name):
     """Return a fresh unfitted regressor for a registered learner name."""
     try:
@@ -336,6 +425,9 @@ def make_regressor(name):
             f"Unknown nuisance learner {name!r}. "
             f"Available: {sorted(NUISANCE_LEARNERS)}"
         ) from None
+
+
+_MAKE_REGRESSOR = make_regressor
 
 
 class BlockCrossFitter:
@@ -830,6 +922,15 @@ class ResidualScoreCIT(CIT_Base):
         multipliers, ``crossfit="random"`` folds) are seeded from the query and
         the test's settings, so a test's answer does not depend on call order
         and is reproducible; changing ``seed`` does not change them.
+    resid_cache_mb : float
+        Memory budget, in MB, for the residuals of a column on a conditioning
+        set, which every query fitting that pair shares (blocked and full
+        cross-fitting with the built-in learners; ``0`` turns it off). Results do
+        not depend on it. It bounds the cached arrays' payload, not process
+        memory: an entry counts the residual and the copy of the column and
+        conditioning set kept to verify a hit, ``8 * (2 + |Z|)`` bytes per row,
+        and Python object overhead comes on top. The bound is hard: an entry
+        larger than the whole budget is not stored.
     """
 
     #: _cache_hash includes the layout-derived gap, so cached results stay valid.
@@ -850,6 +951,7 @@ class ResidualScoreCIT(CIT_Base):
         regressors=("spline_select",),
         crossfit="blocked",
         seed=42,
+        resid_cache_mb=64,
         **kwargs,
     ):
         super().__init__(data=data, method=method, seed=seed, **kwargs)
@@ -866,6 +968,12 @@ class ResidualScoreCIT(CIT_Base):
         )
         self._lags = None
         self._n_vars = None
+        # Residuals of a column on a conditioning set, shared by every query that
+        # fits that pair (blocked and full cross-fitting only; see _residuals).
+        self.resid_cache_mb = _budget_mb(resid_cache_mb, "resid_cache_mb", False)
+        self._resid_cache = _LRU(
+            max_items=65536, max_bytes=self.resid_cache_mb * 2**20, hard=True
+        )
 
     def get_data(self):
         return self._data
@@ -895,7 +1003,108 @@ class ResidualScoreCIT(CIT_Base):
 
         ``perm`` is the fold permutation for ``crossfit="random"``; pass the same
         one for X and Y so the two fits share folds.
+
+        Blocked and full cross-fitting draw nothing at random: the residual is a
+        function of the values of ``v`` and ``Z`` and of the fitting settings
+        alone, so it is cached under exactly those (the column contents, which
+        also fix the rows kept after missing values are dropped, and their memory
+        layout; see :meth:`_resid_key`). A hit returns a copy of the residual the
+        miss computed and restores the fitter's record of the learners it
+        selected. ``"random"`` folds are never cached, nor is an empty ``Z`` (the
+        residual is then just ``v`` centred), nor are arrays that are not
+        contiguous native float64.
         """
+        keyed = self._resid_key(v, Z)
+        if keyed is None:
+            return self._fit_residuals(v, Z, rng, perm)
+        key, inputs = keyed
+        hit, entry = self._resid_cache.get(key)
+        if hit and entry[2] != inputs:
+            # A digest collision: fit afresh, leave the entry alone.
+            return self._fit_residuals(v, Z, rng, perm)
+        if not hit:
+            res = self._fit_residuals(v, Z, rng, perm)
+            entry = (res.copy(), list(self._fitter._selected), inputs)
+            nbytes = entry[0].nbytes + len(inputs[0]) + len(inputs[1])
+            self._resid_cache.put(key, entry, nbytes)
+            return res
+        if self.crossfit == "blocked":
+            self._fitter._selected = list(entry[1])
+        return entry[0].copy()
+
+    def _resid_key(self, v, Z):
+        """Residual-cache key for fitting ``v`` on ``Z``, or ``None`` to bypass the
+        cache. Only exact float64 arrays stored contiguously qualify: the fit sees
+        the arrays as given, and its floating-point reductions follow their memory
+        order, so the key records that order (C or Fortran) with the bytes.
+
+        The key names the learners, so it holds only while each name means the
+        built-in factory it named at import, the fitter is this module's
+        :class:`BlockCrossFitter` and it fits with ``self.regressors``; a learner
+        re-registered under a built-in name, a custom one (which may draw random
+        numbers) or a swapped fitter bypasses the cache. So does a replaced
+        method of the fitting classes or a replaced module global of this
+        module that the fitting code or the built-in factories resolve (e.g.
+        ``Ridge``; see :func:`_code_snapshot`). The key holds the runtime
+        (thread limits, scikit-learn configuration, warning filters, default
+        action and hooks, NumPy error modes; :func:`_runtime_signature`).
+
+        Out of scope, and only these:
+
+        * monkeypatching functions, classes or methods inside NumPy, SciPy or
+          scikit-learn;
+        * user mutation or monkeypatching of private attributes of an
+          individual CI-test or fitter instance, other than shadowing ``_fit_residuals`` or a fitter method
+          (those bypass the cache);
+        * in-place mutation of this module's private arrays (``_LOO_ALPHAS``);
+        * the numerical environment fixed when the process starts that
+          threadpoolctl cannot see (e.g. ``VECLIB_MAXIMUM_THREADS``);
+        * side effects of custom warning hooks beyond their identity (a replaced
+          hook is keyed; what one hook does differently from call to call is
+          not), and the display of warnings a reused fit would have repeated."""
+        if (
+            self.crossfit == "random"
+            or self.resid_cache_mb <= 0
+            or Z is None
+            or np.ndim(Z) != 2
+            or Z.shape[1] == 0
+            or np.ndim(v) != 1
+        ):
+            return None
+        fitter = self._fitter
+        if (
+            make_regressor is not _MAKE_REGRESSOR
+            or type(fitter) is not BlockCrossFitter
+            or type(self.regressors) is not tuple
+            or tuple(fitter.regressors) != self.regressors
+            or not _cacheable_learners(self.regressors)
+            or not _code_unchanged(self)
+        ):
+            return None
+        lv, lz = _layout(v), _layout(Z)
+        if lv is None or lz is None:
+            return None
+        runtime = _runtime_signature()
+        if runtime is None:
+            return None
+        vb, zb = v.tobytes(order=lv), Z.tobytes(order=lz)  # memory order
+        key = (
+            self.crossfit,
+            self._fitter.n_splits,
+            self._fitter.effective_gap,
+            self.regressors,
+            bool(self.strict_untestable),
+            lv,
+            v.shape,
+            _digest(vb),
+            lz,
+            Z.shape,
+            _digest(zb),
+            runtime,
+        )
+        return key, (vb, zb)
+
+    def _fit_residuals(self, v, Z, rng, perm=None):
         if self.crossfit == "full":
             v = np.asarray(v, dtype=float).ravel()
             if Z is None or Z.shape[1] == 0:
@@ -1035,3 +1244,74 @@ class ResidualScoreCIT(CIT_Base):
         self.pvalue_cache[(cache_key, cache_param)] = [p, stat]
         self.save_incremental_cache(cache_key, cache_param, p, stat)
         return p, stat
+
+
+#: Module globals a cached residual depends on, beside the learner factories
+#: (``_CACHEABLE_LEARNERS``): the helpers the fitting code calls and every name
+#: the built-in factories and fitting classes resolve at call time (the
+#: scikit-learn constructors imported here, ``np``).
+_FIT_GLOBALS = (
+    "blocked_folds",
+    "_cubic_bspline_basis",
+    "_loo_ridge",
+    "_LOO_ALPHAS",
+    "make_regressor",
+    "BlockCrossFitter",
+    "SplineSelectRidge",
+    "CIUntestableError",
+    "Ridge",
+    "StandardScaler",
+    "SplineTransformer",
+    "make_pipeline",
+    "ExtraTreesRegressor",
+    "np",
+)
+#: Classes whose methods compute a cached residual.
+_FIT_CLASSES = (BlockCrossFitter, SplineSelectRidge)
+
+
+def _class_attrs(cls):
+    """``vars(cls)`` without ``__slotnames__``, which ``copyreg`` caches on a class
+    the first time one of its instances is copied or pickled."""
+    return {k: v for k, v in vars(cls).items() if k != "__slotnames__"}
+
+
+def _code_snapshot():
+    """Identities of everything in this module a cached residual is computed by:
+    the fitting classes' attributes (methods, properties), the module globals
+    they and the built-in factories resolve (``_FIT_GLOBALS``), plus :meth:`ResidualScoreCIT._fit_residuals`.
+    """
+    return (
+        tuple((cls, _class_attrs(cls)) for cls in _FIT_CLASSES),
+        {name: globals()[name] for name in _FIT_GLOBALS},
+        ResidualScoreCIT._fit_residuals,
+    )
+
+
+_CODE_SNAPSHOT = _code_snapshot()
+
+
+def _code_unchanged(ci):
+    """Nothing in :func:`_code_snapshot` was replaced since import (compared by
+    identity), ``ci``'s class does not override ``_fit_residuals``, and
+    neither ``ci`` nor its fitter shadows a snapshotted method with an
+    instance attribute of the same name."""
+    classes, functions, fit_residuals = _CODE_SNAPSHOT
+    if type(ci)._fit_residuals is not fit_residuals:
+        return False
+    if "_fit_residuals" in getattr(ci, "__dict__", {}):
+        return False
+    fitter_dict = getattr(getattr(ci, "_fitter", None), "__dict__", {})
+    for cls, attrs in classes:
+        if cls is BlockCrossFitter and any(
+            k in fitter_dict for k, v in attrs.items() if callable(v)
+        ):
+            return False
+    g = globals()
+    if any(g.get(name) is not obj for name, obj in functions.items()):
+        return False
+    for cls, attrs in classes:
+        now = _class_attrs(cls)
+        if len(now) != len(attrs) or any(now.get(k) is not v for k, v in attrs.items()):
+            return False
+    return True

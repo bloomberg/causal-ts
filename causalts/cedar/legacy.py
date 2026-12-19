@@ -24,7 +24,7 @@ import statsmodels.api as sm
 from scipy.stats import multiscale_graphcorr
 from sklearn.linear_model import LassoCV, LassoLarsCV
 
-from ..ci_tests import kci_gpu as kci
+from ..ci_tests import kci as kci
 from ..plotting import _core as tp
 from ..utils.helpers import set_up_logging
 
@@ -1171,7 +1171,7 @@ class SYPI:  # SYstemathic Path Isolation for causal discovery — DEPRECATED
                             )
                             # if self.ci_test.method != 'kcigpu':
                             # data_hash=f'S_filtering-{simulation_name}-kcit-T{T}'
-                            cit = kci.KCIGPU(
+                            cit = kci.KCI(
                                 pair,
                                 approx="hbe",
                                 nperms=200,
@@ -1232,7 +1232,7 @@ class SYPI:  # SYstemathic Path Isolation for causal discovery — DEPRECATED
                                     .values[self.max_lag :],
                                 )
                             )
-                            cit = kci.KCIGPU(
+                            cit = kci.KCI(
                                 pair,
                                 cache_dir=f"{self.cache_dir}/cache",
                                 data_hash="S_filtering",

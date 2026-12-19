@@ -13,6 +13,36 @@ import numpy as np
 from .cit_test import CIT_Base
 
 
+def _independent_columns(data, cols, rtol=None):
+    """``cols`` without those in the span of an intercept and the earlier kept
+    ones, judged on standardised columns with relative tolerance ``rtol``
+    (default: the square root of the data dtype's machine epsilon, since
+    collinear columns carry their storage rounding, e.g. ~1e-7 in float32)."""
+    if len(cols) < 2:
+        return list(cols)
+    if rtol is None:
+        dt = data.dtype if np.issubdtype(data.dtype, np.floating) else np.float64
+        rtol = float(np.sqrt(np.finfo(dt).eps))
+    kept, basis = [], []
+    for c in cols:
+        v = np.asarray(data[:, c], dtype=np.float64)
+        v = v - v.mean()
+        norm = np.linalg.norm(v)
+        if norm == 0:
+            continue
+        v = v / norm
+        r = v
+        if basis:
+            Q = np.column_stack(basis)
+            r = v - Q @ (Q.T @ v)
+            r = r - Q @ (Q.T @ r)  # second pass: Gram-Schmidt loses orthogonality
+        rn = np.linalg.norm(r)
+        if rn > rtol:
+            kept.append(c)
+            basis.append(r / rn)
+    return kept
+
+
 def _compact(key):
     """Codes ``0..k-1`` of the distinct values of a non-negative int64 array:
     O(n) through ``bincount`` when the values are small, else a 1-D sort."""
@@ -142,6 +172,12 @@ class CausalLearnFisherZ(CIT_Base):
             if constant(X) or constant(Y):
                 return 1.0, 0.0
             condition_set = [c for c in condition_set if not constant(c)]
+            # A conditioning column that is an exact linear combination of the
+            # intercept and the columns before it (e.g. a ramp and its lagged
+            # copy) adds nothing to the partial correlation but makes the
+            # correlation matrix singular: causal-learn then raises on some
+            # BLAS builds and inverts rounding noise on others. Drop it.
+            condition_set = _independent_columns(self.data, condition_set)
 
         cache_key = self._get_array_hash(X, Y, condition_set)
         # Versioned: rows cached before the intercept fix carry the old statistic.

@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from causalts import run_cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.experimental.leadlag import lead_lag_profile
 
 
@@ -106,7 +106,7 @@ def test_errors_and_empty_graph():
 def test_cedar_result_method_end_to_end():
     df = _chain(800)
     res = run_cedar(
-        df, ParCorrGPU(np.zeros((2, 2)), device="cpu"), max_lag=6, n_permutations=50
+        df, ParCorr(np.zeros((2, 2)), device="cpu"), max_lag=6, n_permutations=50
     )
     tab = res.lead_lag_profile(predictive_asymmetry=True).table.set_index(
         ["cause", "effect"]
@@ -260,7 +260,8 @@ def test_cropped_cdnots_graph_with_context_metadata_keeps_observed_variables():
     )
     tab = lead_lag_profile(res).table
     assert list(zip(tab.cause, tab.effect)) == [("a", "b")]
-    # a context-node-sized tail that is NOT a data column is still dropped (Cedar layout)
+    # a context-node-sized tail that is not a data column is still dropped
+    # (Cedar layout)
     cedar = SimpleNamespace(
         cg_tig=np.zeros((3, 3, 4), dtype=int),
         var_names=["a", "b", "C"],

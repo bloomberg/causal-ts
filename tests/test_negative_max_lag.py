@@ -10,7 +10,7 @@ from click.testing import CliRunner
 
 from causalts.baselines import ges_discovery
 from causalts.cdnots.phase3_utils import run_cdnots, run_cdnots_plus
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.cli import main
 from causalts.inspection import inspect_df
 from causalts.lges import lges_discovery, tges_discovery
@@ -32,7 +32,7 @@ def csv_path(df, tmp_path_factory):
 @pytest.mark.parametrize("fn", [run_cdnots, run_cdnots_plus])
 def test_cdnots_rejects_negative_num_lags(df, fn):
     with pytest.raises(ValueError, match="num_lags must be >= 0"):
-        fn(df, ParCorrGPU(np.zeros((2, 2)), device="cpu"), num_lags=-1)
+        fn(df, ParCorr(np.zeros((2, 2)), device="cpu"), num_lags=-1)
 
 
 @pytest.mark.parametrize("fn", [lges_discovery, tges_discovery, ges_discovery])

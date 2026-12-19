@@ -16,10 +16,10 @@ versions.
 
 ```python
 from causalts import run_cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.experimental.leadlag import lead_lag_profile
 
-res = run_cedar(df, ParCorrGPU(df.values), max_lag=8)
+res = run_cedar(df, ParCorr(df.values), max_lag=8)
 prof = res.lead_lag_profile()          # same as lead_lag_profile(res, df)
 prof.table                             # one row per linked cause-effect pair
 prof.plot_surface("A", "B")            # lag-score surface with the lag path
@@ -69,11 +69,14 @@ off every 50 steps had 34% of its off steps committed at window 100, against 4% 
 default), and more often on a predictive lag without a direct edge (a common driver).
 The default was kept for that reason.
 
-**Default evidence.** `evidence="auto"` averages a linear and a polynomial local model
+**Default evidence.** In `lead_lag_profile`, `evidence="auto"` averages a linear and a polynomial local model
 with BIC weights, so linear and nonlinear edges are both seen. `prewhiten="auto"`
 filters the effect and the cause terms with the cause's own autoregressive filter, so
 the cause's autocorrelation does not smear the evidence over neighbouring lags; with
-`prewhiten=False` the local models include the effect's own lags instead.
+`prewhiten=False` the local models include the effect's own lags instead. The
+lower-level functions (`lag_evidence`, `best_lag`, `lag_instability`,
+`blocked_lag_selection`) and the validation harness default to `evidence="pearson"`
+instead; pass `evidence="auto"` to them to match the profile.
 
 **Lag path.** Each time step gets a local score per lag: a first-order local score
 derived from the penalized score of the window centred on it, using the residuals of
@@ -84,10 +87,11 @@ lag is committed where it beats every other lag and no dependence by 3 summed ov
 stretch. Elsewhere the path is NaN. Because it works at single-step resolution, the
 path can follow a lag that changes faster than the window.
 
-**Lag score.** `lag_score` is the average local evidence at the best lag after the BIC
-penalty (`0.5 q log n` per window, roughly `R^2 / 2` for a linear edge). It is
-comparable between pairs of one profile; dividing by the window length removes most of
-its dependence on the window size.
+**Lag score.** `lag_score` is the penalized evidence at the best lag (BIC penalty
+`0.5 q log n` per window) summed over all windows and divided by the number of samples
+times the window length, roughly `R^2 / 2` for a linear edge. That division already
+removes most of its dependence on the window size. It is comparable between pairs of
+one profile, not between evidence kinds, `robust` settings or kernels.
 
 ## Options
 
@@ -179,9 +183,8 @@ state noise by the score of multi-step-ahead predictions. Its `peak_prob` is the
 frequency with which each lag has the largest coefficient in draws from the smoothed
 coefficient distribution, and `wald_p` the pointwise check that any lag coefficient is
 nonzero. The HMM `thresholded_path` applies a `3 ln T` screen to the Viterbi segments.
-Memory of the distributed-lag fit grows as `T * (max_lag + n_ar)^2`, so it suits series
-of a few thousand samples. Each took about 0.1 s at a thousand samples (earlier
-development version).
+Memory of the distributed-lag fit grows as `T * (max_lag + n_ar + c)^2`, with `c` the
+number of `controls` columns, so it suits series of a few thousand samples.
 
 ```{eval-rst}
 .. autofunction:: causalts.experimental.leadlag.tv_distributed_lag
@@ -193,7 +196,11 @@ development version).
 
 When the lag is set by the calendar, it changes every step and repeats every cycle.
 `phase_lag_table` estimates one association per (source phase, lag) across cycles;
-draw it with `phase_links_from_table` and `plot_phase_links`. Remove the seasonal cycle
+draw it with `phase_links_from_table` and `plot_phase_links`. `phase_links_from_table`
+reads column `k` of the table as lag `k`, so it needs a table run with the default
+`min_lag=0`; for `min_lag > 0`, put `min_lag` columns of NaN in front first
+(`np.hstack([np.full((tab.period, min_lag), np.nan), tab.corr])`, and the same for the
+p-values). Remove the seasonal cycle
 and any trend first. P-values come from shifting the whole effect series by whole
 cycles (the same shift for every cell), so each series keeps its year-to-year
 persistence; `pvalue_fwer` adjusts for all cells at once (single-step max of the
@@ -242,8 +249,15 @@ generators where the predictive lag moves although the structural lag is fixed.
 ```python
 from causalts.experimental.leadlag import run_validation_suite
 
-run_validation_suite(n=3000, n_seeds=80, n_jobs=8)
+run_validation_suite(n=2000, n_seeds=100, n_jobs=8)
 ```
+
+Its defaults are not those of `lead_lag_profile`: each generator uses its own evidence
+(`"pearson"`, or `"poly"` for the even-mechanism generators), 39 bootstrap draws and
+`max_lag=8`. The instability calibration on the [validation](leadlag_validation.md)
+page used `evidence="auto"`, 99 draws and `max_lag=6`; extra keyword arguments go to
+`calibrate`, so `run_validation_suite(n=2000, n_seeds=100, evidence="auto", n_boot=99,
+max_lag=6)` is the matching call (run it for `n=500` as well).
 
 ```{eval-rst}
 .. autofunction:: causalts.experimental.leadlag.run_validation_suite
@@ -267,9 +281,11 @@ Results and the generator list: [validation](leadlag_validation.md).
   defaults, not calibrated thresholds. On lags that switch every few dozen steps, an EM model with
   a per-step likelihood (STRETCH) was more accurate in our comparison (0.96 against 0.76
   of true-edge steps; see [validation](leadlag_validation.md)).
-- **Instability score.** Conservative: on fixed lags it rejected far less often than
-  its nominal level, and it misses a lag spread that changes around a fixed mean.
-  Power to detect small departures grows with the record length, so read the size of
+- **Instability score.** Conservative with the default `evidence="auto"`: on fixed
+  lags it rejected far less often than its nominal level (prewhitened `"pearson"`, the
+  default of the lower-level `lag_instability`, rejected up to 0.09 at 5%; see
+  [validation](leadlag_validation.md)), and it misses a lag spread that changes around
+  a fixed mean. Power to detect small departures grows with the record length, so read the size of
   the change too. The robust weights are held fixed in its bootstrap.
 - **`robust=True`.** Huber weights also down-weight samples a real edge explains,
   which costs coverage on data without outliers. Normal scores change what

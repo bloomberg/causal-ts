@@ -404,7 +404,7 @@ def treatment_parents(
 
     Returns
     -------
-    list of (name, lag)
+    list of tuple[str, int]
         Parents as (variable name, absolute lag) pairs, sorted.
     """
     if treatment not in var_names:

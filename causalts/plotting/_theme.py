@@ -72,7 +72,9 @@ class Theme:
         e.g. the rings of ``plot_phase_links``), ``node_face`` (default node fill),
         ``node_label`` (node-label colour: ``None`` follows
         ``rcParams["text.color"]``, ``"auto"`` picks black or white from the
-        node's fill), ``pos_number`` / ``neg_number`` (positive / negative
+        node's fill), ``c_node`` (fill of the time-index C nodes in
+        :meth:`CausalResult.plot <causalts.result.CausalResult.plot>`),
+        ``pos_number`` / ``neg_number`` (positive / negative
         coefficient numbers in corrplot and pairs_panel), ``hist`` (pairs_panel
         histogram fill), ``line`` (default line colour of the lead-lag
         plots) and ``auto_text`` (how automatic black/white text is chosen:
@@ -180,6 +182,7 @@ _LIGHT = Theme(
             "grid": "#d0d0d0",
             "faint": "0.88",
             "node_face": "lightgrey",
+            "c_node": "#F5D76E",
             "node_label": None,
             "pos_number": "#0072B2",
             "neg_number": "#D55E00",
@@ -254,6 +257,7 @@ _DARK = Theme(
             "grid": "#4C4C4C",
             "faint": "#3A3A3A",
             "node_face": "#666B71",
+            "c_node": "#6b5600",
             "node_label": "auto",
             "pos_number": "#56B4E9",
             "neg_number": "#E69F00",
@@ -445,7 +449,9 @@ def plot_theme(theme, colors=None, rc=None):
 
     Examples
     --------
-    >>> from causalts.plotting import plot_theme, plot_graph
+    The two plotting examples are not run as doctests, as they draw figures:
+
+    >>> from causalts.plotting import compare_graphs, plot_graph, plot_theme
     >>> with plot_theme("dark"):  # doctest: +SKIP
     ...     plot_graph(graph, var_names=names)
     >>> with plot_theme("dark", colors={"tp": "#1B9E77"}):  # doctest: +SKIP

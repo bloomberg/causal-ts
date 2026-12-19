@@ -69,6 +69,13 @@ def phase_links_from_table(corr, pvalue=None, alpha: float = 0.05) -> np.ndarray
     Entry ``[s, L]`` links source phase ``s`` to target phase ``(s + L) % period``
     with weight ``|corr[s, L]|``. With ``pvalue``, only entries with ``p < alpha`` are
     kept. These are associations, not causal timings.
+
+    Column ``L`` is read as lag ``L``, so the first column must be lag 0: pass a
+    :func:`~causalts.experimental.leadlag.phase_lag_table` run with the default
+    ``min_lag=0``. For a table with ``min_lag > 0``, prepend ``min_lag`` columns of
+    NaN to ``corr`` (and to ``pvalue``), e.g.
+    ``np.hstack([np.full((tab.period, tab.lags[0]), np.nan), tab.corr])``; NaN
+    entries add no link.
     """
     corr = np.asarray(corr, dtype=float)
     period, n_lags = corr.shape
@@ -121,6 +128,16 @@ def plot_phase_links(
         Phase order: left to right for ``'rows'``, clockwise from the top for
         ``'ring'`` (for example to start the year in October; the ring needs a
         rotation of ``range(period)``).
+    source_label, target_label : str
+        Names of the source and target phases (default ``"Cause"`` and
+        ``"Effect"``): row labels for ``'rows'``, ring names for ``'ring'``.
+    color : str, optional
+        Link colour without ``cmap``; default the theme's line colour.
+    ax : matplotlib Axes, optional
+        Axes to draw into; default a new figure.
+    figsize : tuple, optional
+        Size of the new figure; default ``(6, 2)`` for ``'rows'`` and
+        ``(6, 5)`` for ``'ring'``. Ignored with ``ax``.
     layout : {'rows', 'ring'}
         ``'rows'``: source phases on a top row, target phases on a bottom row.
         ``'ring'``: source phases on an outer ring and target phases on an inner
@@ -173,8 +190,13 @@ def plot_phase_links(
     """
     color = theme_color(color, "line")
     links = np.asarray(links, dtype=float)
+    if links.ndim != 2:
+        raise ValueError(
+            f"links must be a square (period, period) matrix, got {links.ndim} "
+            "dimension(s)"
+        )
     period = links.shape[0]
-    if links.ndim != 2 or links.shape != (period, period):
+    if links.shape != (period, period):
         raise ValueError("links must be a square (period, period) matrix")
     if not np.all(np.isfinite(links)) or np.any(links < 0):
         raise ValueError(
@@ -210,6 +232,12 @@ def plot_phase_links(
     ):
         raise ValueError("label_every must be a positive integer")
     label_every = int(label_every)
+    shown = [order[i] for i in range(0, period, label_every)]
+    if shown and max(shown) >= len(labels):
+        raise ValueError(
+            f"labels has {len(labels)} entries, but phase {max(shown)} is labelled; "
+            f"pass one label per phase ({period})"
+        )
     pos = {phase: i for i, phase in enumerate(order)}
     if ax is None:
         if figsize is None:
@@ -616,6 +644,15 @@ def plot_lag_path(
     true : float or array-like of shape (T,), optional
         Known delay, drawn dashed for comparison on synthetic data; a number is a
         constant delay.
+    unit : str
+        Unit of the delay, shown in the y-axis label ``"delay (<unit>)"``.
+        Default ``"steps"``.
+    title : str, optional
+        Axes title.
+    ax : matplotlib Axes, optional
+        Axes to draw into; default a new figure.
+    figsize : tuple
+        Size of the new figure; default ``(7.0, 2.2)``. Ignored with ``ax``.
 
     Returns
     -------
@@ -695,6 +732,15 @@ def plot_lag_probability(
     vmax : float
         Upper end of the color scale (1 for weights; the largest value for raw
         evidence).
+    unit : str
+        Unit of the lags, shown in the y-axis label ``"lag (<unit>)"``.
+        Default ``"steps"``.
+    title : str, optional
+        Axes title.
+    ax : matplotlib Axes, optional
+        Axes to draw into; default a new figure.
+    figsize : tuple
+        Size of the new figure; default ``(7.0, 2.6)``. Ignored with ``ax``.
     label : str
         Color-bar label (for example ``"relative weight"`` for a normalized
         lag-score surface, which is not a probability).

@@ -5,9 +5,9 @@
 
 The interface contract is checked for every test; statistical behaviour is
 checked only where it is unambiguous (a strong linear alternative at a
-comfortable sample size). Calibration and power at small ``T`` need a dedicated
-simulation study, not a unit test -- a pytest run cannot afford the replicate
-count those questions need.
+comfortable sample size). Calibration and power at small ``T`` are the job of
+``experiments/ci_lowT``, not of a unit test -- a pytest run cannot afford the
+replicate count those questions need.
 """
 
 import numpy as np

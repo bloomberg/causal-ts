@@ -7,9 +7,12 @@ These are thin wrappers around causal-learn's VARLiNGAM, Granger, and GES
 that produce the standard causal-ts graph format ``(d, d, max_lag+1)``.
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 
+from ._warnings import external_stacklevel
 from .result import CausalResult
 
 
@@ -24,7 +27,9 @@ def varlingam_discovery(df, max_lag=1, threshold=0.05):
     df : pd.DataFrame
         Time series data, shape ``(T, d)``.
     max_lag : int
-        Number of lags to include in the VAR model.
+        Largest lag of the VAR model. causal-learn's VARLiNGAM picks the lag
+        order up to ``max_lag`` by BIC, so it may fit fewer lags; the slices
+        beyond the fitted order are then all zero, and a warning says so.
     threshold : float
         Minimum absolute coefficient to count as an edge.
 
@@ -47,6 +52,14 @@ def varlingam_discovery(df, max_lag=1, threshold=0.05):
 
     matrices = model.adjacency_matrices_
     n_matrices = len(matrices)
+    if n_matrices - 1 < max_lag:
+        warnings.warn(
+            f"VARLiNGAM selected {n_matrices - 1} lag(s) by BIC, fewer than "
+            f"max_lag={max_lag}; lags {n_matrices}..{max_lag} of the result are "
+            f"all zero (not estimated).",
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
 
     coefficients = np.zeros((d, d, max_lag + 1))
     G_hat = np.zeros((d, d, max_lag + 1), dtype=int)
@@ -67,10 +80,15 @@ def varlingam_discovery(df, max_lag=1, threshold=0.05):
 
 
 def granger_discovery(df, max_lag=1, threshold=None):
-    """Run Granger causality via LASSO-VAR.
+    """Granger-style lagged discovery from a LASSO-VAR fit.
 
-    Linear method that tests whether past values of one variable improve
-    prediction of another beyond its own past.
+    Linear method in the spirit of Granger causality: past values of one
+    variable count as a cause of another when they enter its LASSO-VAR
+    regression. No Granger test is run: there is no F-test and no p-value.
+    causal-learn's ``Granger.granger_lasso`` fits one ``LassoCV`` per target
+    variable on all lags of all variables, and an edge is a coefficient whose
+    absolute value exceeds ``threshold`` (any non-zero coefficient by default).
+    The result is close to :func:`lasso_var_discovery`.
 
     Parameters
     ----------
@@ -312,7 +330,13 @@ def ges_discovery(
         ``"local_score_BIC"`` is available under ``engine="fast"``; any other
         value transparently selects the causal-learn engine.
     lambda_value : float or None
-        BIC penalty hyperparameter. Larger values produce sparser graphs.
+        BIC penalty hyperparameter, as in causal-learn: a multiplier on
+        ``log(n)``, so the penalty per parameter is ``lambda_value * log(n)``
+        (``n`` the rows of the lag embedding). *None* uses 0.5, i.e.
+        ``0.5 * log(n)``. Larger values produce sparser graphs. Note that
+        :func:`~causalts.lges.lges_discovery` and
+        :func:`~causalts.lges.tges_discovery` take the absolute penalty per
+        parameter instead: ``lambda_value=1.0`` here means ``log(n)`` there.
     engine : {"fast", "causal-learn"}
         Which implementation of GES to run. ``"fast"`` (the default) uses the
         vendored search in :mod:`causalts.lges`, which forbids edges from the
@@ -433,6 +457,14 @@ _BASELINE_METHODS = {
     "varlingam": ("causalts.baselines.varlingam_discovery", True),
 }
 
+#: Methods that enforce no ``knowledge=``: name -> their row in
+#: :data:`causalts.knowledge_support.SUPPORTS`.
+_NO_KNOWLEDGE = {
+    "lasso-var": "LASSO-VAR",
+    "granger": "Granger",
+    "varlingam": "VARLiNGAM",
+}
+
 #: Names of the score-based methods :func:`run_baseline` runs.
 BASELINE_ALGORITHMS = tuple(_BASELINE_METHODS)
 
@@ -500,7 +532,9 @@ def run_baseline(algorithm, df, max_lag=1, **kwargs):
         absolute BIC penalty per parameter), ``lambda_value`` (GES; a multiplier
         on ``log(n)``, as in causal-learn), ``score_func`` and ``engine`` (GES), ``cv_folds``
         (LASSO-VAR), ``threshold`` (Granger, VARLiNGAM), ``knowledge`` (LGES,
-        TGES, GES; see :func:`~causalts.lges.lges_discovery`).
+        TGES, GES; see :func:`~causalts.lges.lges_discovery`). LASSO-VAR,
+        Granger and VARLiNGAM enforce no knowledge: a ``CausalKnowledge``
+        holding any constraint raises ``NotImplementedError``.
 
     Returns
     -------
@@ -542,6 +576,13 @@ def run_baseline(algorithm, df, max_lag=1, **kwargs):
             f"{int((~np.isfinite(values)).sum())} NaN/inf values. Impute first, "
             "e.g. causalts.imputation.var_em_impute(df) (CLI: --impute var_em)."
         )
+    if algorithm in _NO_KNOWLEDGE:
+        # They take no knowledge=; refuse constraints the way LPCMCI does
+        # (NotImplementedError), not with the method's TypeError. An empty
+        # CausalKnowledge holds nothing to enforce and is dropped.
+        from .knowledge_support import check_supported
+
+        check_supported(kwargs.pop("knowledge", None), _NO_KNOWLEDGE[algorithm])
     module, name = path.rsplit(".", 1)
     fn = getattr(importlib.import_module(module), name)
     out = fn(df, max_lag=max_lag, **kwargs)
@@ -600,19 +641,22 @@ def run_ges(
     )
 
 
-def run_lasso_var(df, ci_test=None, max_lag=1, cv_folds=5):
+def run_lasso_var(df, ci_test=None, max_lag=1, cv_folds=5, knowledge=None):
     """:func:`run_baseline` for ``"lasso-var"``."""
     _check_no_ci_test("lasso-var", ci_test)
-    return run_baseline("lasso-var", df, max_lag, cv_folds=cv_folds)
+    kw = {} if knowledge is None else {"knowledge": knowledge}
+    return run_baseline("lasso-var", df, max_lag, cv_folds=cv_folds, **kw)
 
 
-def run_granger(df, ci_test=None, max_lag=1, threshold=None):
+def run_granger(df, ci_test=None, max_lag=1, threshold=None, knowledge=None):
     """:func:`run_baseline` for ``"granger"``."""
     _check_no_ci_test("granger", ci_test)
-    return run_baseline("granger", df, max_lag, threshold=threshold)
+    kw = {} if knowledge is None else {"knowledge": knowledge}
+    return run_baseline("granger", df, max_lag, threshold=threshold, **kw)
 
 
-def run_varlingam(df, ci_test=None, max_lag=1, threshold=0.05):
+def run_varlingam(df, ci_test=None, max_lag=1, threshold=0.05, knowledge=None):
     """:func:`run_baseline` for ``"varlingam"``."""
     _check_no_ci_test("varlingam", ci_test)
-    return run_baseline("varlingam", df, max_lag, threshold=threshold)
+    kw = {} if knowledge is None else {"knowledge": knowledge}
+    return run_baseline("varlingam", df, max_lag, threshold=threshold, **kw)

@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/cedar_deep_dive.ipynb)
+
+# %% [markdown]
 # # CEDAR Deep Dive
 #
 # ## What is CEDAR?
@@ -70,13 +73,19 @@
 # 10. Missing values
 # 11. **Nonstationary time series (C node)** — include_C=True absorbs shared trends; confounded_trends demo
 
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[dowhy] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
+
 # %%
 import warnings
 warnings.filterwarnings('ignore')
 import time
 import numpy as np
 import pandas as pd
-from causalts.ci_tests import ParCorrGPU, SplitKCIGPU, KCIGPU
+from causalts.ci_tests import ParCorr, SplitKCI, KCI
 from causalts.cedar import run_cedar
 from causalts import run_cdnots
 from causalts.synthetic_data import synthetic_datasets as sd
@@ -139,20 +148,15 @@ rows = []
 for name, data in datasets.items():
     df, gt, ml = data['df'], data['gt_clean'], data['max_lag']
     d = df.shape[1]
-    ci = ParCorrGPU(np.zeros((2,2)), device=DEVICE)
-
     for method, run_fn in [
-        ('CDNOTS', lambda: run_cdnots(df, ci, num_lags=ml, alpha=0.05)),
-        ('keep=first', lambda: run_cedar(df, ci, max_lag=ml, multi_lag_keep='first')),
-        ('keep=all', lambda: run_cedar(df, ci, max_lag=ml, multi_lag_keep='all')),
+        ('CDNOTS', lambda ci: run_cdnots(df, ci, num_lags=ml, alpha=0.05)),
+        ('keep=first', lambda ci: run_cedar(df, ci, max_lag=ml, multi_lag_keep='first')),
+        ('keep=all', lambda ci: run_cedar(df, ci, max_lag=ml, multi_lag_keep='all')),
     ]:
+        ci = ParCorr(np.zeros((2,2)), device=DEVICE)  # fresh per method: no shared cache
         t0 = time.time()
-        if method == 'CDNOTS':
-            res = run_fn()
-            est = res.cg_tig[:d, :d, :]
-        else:
-            res = run_fn()
-            est = res.cg_tig
+        res = run_fn(ci)
+        est = res.cg_tig[:d, :d, :] if method == 'CDNOTS' else res.cg_tig
         elapsed = time.time() - t0
         p, r, f, s, e = eval_graph(est, gt)
         rows.append({'dataset': name, 'method': method, 'time': f'{elapsed:.2f}s',
@@ -161,7 +165,6 @@ for name, data in datasets.items():
         all_graphs[name][method] = est
 
 results_df = pd.DataFrame(rows)
-
 
 # %%
 import causalts.plotting as tp
@@ -252,7 +255,6 @@ for ds_name, ds_data in datasets.items():
     plt.tight_layout()
     plt.show()
 
-
 # %% [markdown]
 # ## 2. Ablation: Effect of Key Options
 #
@@ -285,7 +287,7 @@ for ds_name, ds_data in datasets.items():
 # %%
 data = load_dataset('ex3')
 df, gt, ml = data['df'], data['gt_clean'], data['max_lag']
-ci = ParCorrGPU(np.zeros((2,2)), device=DEVICE)
+ci = ParCorr(np.zeros((2,2)), device=DEVICE)
 
 configs = {
     'defaults (multi_lag, keep=first)': dict(),
@@ -328,7 +330,7 @@ cols = list(df.columns)
 
 from causalts.cedar.lag_selection import select_all_significant_lags
 
-ci_diag   = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+ci_diag   = ParCorr(np.zeros((2, 2)), device=DEVICE)
 res_diag  = run_cedar(df, ci_diag, max_lag=ml)   # defaults: partial_dcor + t_test
 lag_imp   = res_diag.lag_importance
 lag_pvals = res_diag.lag_pvalues
@@ -418,28 +420,31 @@ gt_edges = int(gt_l.astype(bool).sum())
 print(f'Erdos-Renyi: d={d_l}, T={df_l.shape[0]}, max_lag={ml_l}, GT edges={gt_edges}')
 print()
 
-#nonlinear tests are more appropriate for this nonlinear data, but let's keep it simple for the demo
-ci = ParCorrGPU(np.zeros((2,2)), device=DEVICE)
+# ParCorr keeps this timing comparison fast; Section 6 uses kernel tests for nonlinear data
+def fresh_ci():
+    """A new ParCorr per timed run, so no run reuses another's cached p-values."""
+    return ParCorr(np.zeros((2,2)), device=DEVICE)
+
 print(f"{'Method':30s} | {'Time':>7s} | {'E':>3s} | {'Prec':>5s} {'Rec':>5s} {'F1':>5s} {'SHD':>4s}")
 print('-' * 70)
 
 # CDNOTS
 t0 = time.time()
-cr = run_cdnots(df_l, ci, num_lags=ml_l, alpha=0.05)
+cr = run_cdnots(df_l, fresh_ci(), num_lags=ml_l, alpha=0.05)
 t1 = time.time() - t0
 p, r, f, s, e = eval_graph(cr.cg_tig[:d_l, :d_l, :], gt_l)
 print(f'{"CDNOTS":30s} | {t1:6.2f}s | {e:3d} | {p:.3f} {r:.3f} {f:.3f} {s:>4}')
 
 # CEDAR keep=first
 t0 = time.time()
-r1 = run_cedar(df_l, ci, max_lag=ml_l, multi_lag_keep='first')
+r1 = run_cedar(df_l, fresh_ci(), max_lag=ml_l, multi_lag_keep='first')
 t1 = time.time() - t0
 p, r, f, s, e = eval_graph(r1.cg_tig, gt_l)
 print(f'{"CEDAR keep=first":30s} | {t1:6.2f}s | {e:3d} | {p:.3f} {r:.3f} {f:.3f} {s:>4}')
 
 # CEDAR keep=all
 t0 = time.time()
-r2 = run_cedar(df_l, ci, max_lag=ml_l, multi_lag_keep='all')
+r2 = run_cedar(df_l, fresh_ci(), max_lag=ml_l, multi_lag_keep='all')
 t1 = time.time() - t0
 p, r, f, s, e = eval_graph(r2.cg_tig, gt_l)
 print(f'{"CEDAR keep=all":30s} | {t1:6.2f}s | {e:3d} | {p:.3f} {r:.3f} {f:.3f} {s:>4}')
@@ -462,12 +467,12 @@ target = df_l.columns[0]  # pick a variable
 
 # Full graph discovery
 t0 = time.time()
-full_result = run_cedar(df_l, ci, max_lag=ml_l)
+full_result = run_cedar(df_l, fresh_ci(), max_lag=ml_l)
 t_full = time.time() - t0
 
 # Single-target discovery
 t0 = time.time()
-target_result = run_cedar(df_l, ci, max_lag=ml_l, target_var=target)
+target_result = run_cedar(df_l, fresh_ci(), max_lag=ml_l, target_var=target)
 t_target = time.time() - t0
 print(f"\nFull graph discovery took {t_full:.2f}s")
 print(f"Single-target discovery took {t_target:.2f}s")
@@ -490,24 +495,32 @@ target_result.plot(node_size=.15, node_label_size=8, target_node=target,
 axes[0].set_title(f"CEDAR discovered causes of {target}", fontsize=10)
 axes[1].set_title(f"Ground truth", fontsize=10);
 
+
 # %%
 # Scaling comparison: target-only vs full across different d
+def best_of(n, fn):
+    times = []
+    for _ in range(n):
+        t0 = time.perf_counter()
+        fn()
+        times.append(time.perf_counter() - t0)
+    return min(times)
+
 print(f"{'d':>4s} | {'Full time':>10s} | {'Target time':>12s} | {'Speedup':>8s}")
 print('-' * 50)
 
 for n_vars in [10, 15, 20, 30]:
     data_s = sd.erdos_renyi(n_vars=n_vars, T=500, max_lag=2, seed=42)
     df_s = data_s['df']
-    ci_s = ParCorrGPU(np.zeros((2,2)), device=DEVICE)
     target_s = df_s.columns[0]
 
-    t0 = time.time()
-    run_cedar(df_s, ci_s, max_lag=2)
-    t_full_s = time.time() - t0
-
-    t0 = time.time()
-    run_cedar(df_s, ci_s, max_lag=2, target_var=target_s)
-    t_target_s = time.time() - t0
+    # Best of 3 runs (single sub-second wall-clock samples are noisy), each with a
+    # fresh, uncached CI test (fresh_ci, defined above) so no run reuses another's
+    # p-values.
+    t_full_s = best_of(3, lambda: run_cedar(df_s, fresh_ci(), max_lag=2))
+    t_target_s = best_of(
+        3, lambda: run_cedar(df_s, fresh_ci(), max_lag=2, target_var=target_s)
+    )
 
     speedup = t_full_s / t_target_s if t_target_s > 0 else float('inf')
     print(f'{n_vars:>4d} | {t_full_s:>9.2f}s | {t_target_s:>11.2f}s | {speedup:>7.1f}x')
@@ -529,21 +542,22 @@ print()
 print(f"{'Method':39s} | {'Time':>7s} | {'E':>3s} | {'Prec':>5s} {'Rec':>5s} {'F1':>5s} {'SHD':>4s}")
 print('-' * 78)
 
-for ci_name, ci_obj in [
-    ('ParCorrGPU (linear)', ParCorrGPU(np.zeros((2,2)), device=DEVICE)),
-    ('SplitKCIGPU (kernel)', SplitKCIGPU(np.zeros((2,2)), device=DEVICE)),
-    ('KCIGPU (kernel, HBE)', KCIGPU(np.zeros((2,2)), device=DEVICE, approx='hbe')),
+# A fresh test per timed run, so CEDAR does not reuse CDNOTS's cached p-values.
+for ci_name, make_ci in [
+    ('ParCorr (linear)', lambda: ParCorr(np.zeros((2,2)), device=DEVICE)),
+    ('SplitKCI (kernel)', lambda: SplitKCI(np.zeros((2,2)), device=DEVICE)),
+    ('KCI (kernel, HBE)', lambda: KCI(np.zeros((2,2)), device=DEVICE, approx='hbe')),
 ]:
     # CDNOTS
     t0 = time.time()
-    cr = run_cdnots(df_nl, ci_obj, num_lags=ml_nl, alpha=0.05)
+    cr = run_cdnots(df_nl, make_ci(), num_lags=ml_nl, alpha=0.05)
     t1 = time.time() - t0
     p, r, f, s, e = eval_graph(cr.cg_tig[:d_nl, :d_nl, :], gt_nl)
     print(f'CDNOTS + {ci_name:30s} | {t1:6.1f}s | {e:3d} | {p:.3f} {r:.3f} {f:.3f} {s:>4}')
 
     # CEDAR
     t0 = time.time()
-    r2 = run_cedar(df_nl, ci_obj, max_lag=ml_nl)
+    r2 = run_cedar(df_nl, make_ci(), max_lag=ml_nl)
     t1 = time.time() - t0
     p, r, f, s, e = eval_graph(r2.cg_tig, gt_nl)
     print(f'CEDAR  + {ci_name:30s} | {t1:6.1f}s | {e:3d} | {p:.3f} {r:.3f} {f:.3f} {s:>4}')
@@ -556,7 +570,7 @@ for ci_name, ci_obj in [
 
 # %%
 data_ex2 = load_dataset('ex2')
-ci = ParCorrGPU(np.zeros((2,2)), device=DEVICE)
+ci = ParCorr(np.zeros((2,2)), device=DEVICE)
 result = run_cedar(data_ex2['df'], ci, max_lag=3)
 print(result)
 result.plot(figsize=(8, 6));
@@ -583,7 +597,7 @@ data_ex2 = load_dataset('ex2')
 df_ex2   = data_ex2['df']
 gt_ex2   = data_ex2['gt_clean']
 cols_ex2 = list(df_ex2.columns)
-ci_bk    = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+ci_bk    = ParCorr(np.zeros((2, 2)), device=DEVICE)
 
 # Baseline — no background knowledge
 res_base = run_cedar(df_ex2, ci_bk, max_lag=3)
@@ -616,7 +630,7 @@ print(f"Forbidding {forbid} ({'false positive' if fps else 'edge found by the ba
       f"requiring {require}")
 
 # Apply background knowledge
-ci_bk2  = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+ci_bk2  = ParCorr(np.zeros((2, 2)), device=DEVICE)
 from causalts import CausalKnowledge
 
 kn = CausalKnowledge()
@@ -657,7 +671,7 @@ data_ex3 = load_dataset('ex3')
 df_ex3   = data_ex3['df']
 gt_ex3   = data_ex3['gt_clean']
 cols_ex3 = list(df_ex3.columns)
-ci_ex3   = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+ci_ex3   = ParCorr(np.zeros((2, 2)), device=DEVICE)
 
 # Discover the graph on ex3 (11 variables) with default settings
 res_ex3 = run_cedar(df_ex3, ci_ex3, max_lag=3)
@@ -692,7 +706,7 @@ except ImportError:
 #
 # `pairwise_complete` drops NaN rows independently for each CI test — zero pre-processing,
 # works transparently. `var_em` fits a VAR model iteratively and fills NaN before discovery,
-# producing a complete DataFrame that all three phases see consistently. It can inject spurious causal structure!
+# producing a complete DataFrame that all three phases see consistently. Imputation can also introduce spurious causal structure.
 
 # %%
 # Introduce 15% random NaN into the ex2 dataset
@@ -707,9 +721,9 @@ arr[mask_mv] = np.nan
 df_miss = pd.DataFrame(arr, columns=df_full.columns)
 print(f"Missing: {mask_mv.sum()} / {mask_mv.size}  ({100*mask_mv.mean():.1f}%)")
 
-ci_full    = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
-ci_pw      = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
-ci_varem   = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+ci_full    = ParCorr(np.zeros((2, 2)), device=DEVICE)
+ci_pw      = ParCorr(np.zeros((2, 2)), device=DEVICE)
+ci_varem   = ParCorr(np.zeros((2, 2)), device=DEVICE)
 
 # Strategy 1: pairwise-complete (default) — NaN rows dropped per CI test
 res_full    = run_cedar(df_full, ci_full,  max_lag=3)
@@ -749,7 +763,7 @@ print(f"15% NaN, var_em     :  F1={fv:.3f}  Prec={pv:.3f}  Rec={rv:.3f}  SHD={sv
 #
 # **CEDAR vs CDNOTS on nonstationarity:** CEDAR's CI test structure (conditioning on Y(t-1) + other candidates) already filters cross-variable trend-confounded edges without needing C. The benefit of `include_C` in CEDAR is **causal attribution**: `C→X` edges explicitly identify which variables are driven by the shared trend, rather than leaving the trend as an implicit confounder.
 #
-# Setting `c_preset='linear+quad'` appends C_lin and C_quad columns. CEDAR then discovers edges from both C columns to each trend-driven variable.
+# Setting `c_preset='linear+quad'` appends C_lin and C_quad columns. CEDAR then links both C columns, `C_lin` and `C_quad`, to each of the five trend-driven variables.
 #
 # > **Read the F1 column with care — the two arms differ in more than the C node.**
 # > The `include_C` arm below sets `include_autoreg=False`; the `No C` arm keeps the
@@ -789,8 +803,8 @@ print(f"Variables: {cols_ct}")
 print(f"True causal edges (non-self): {int(gt_ct.astype(bool).sum())}  [only Temp(t-2)->Energy]")
 print()
 
-ci_no = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
-ci_c  = ParCorrGPU(np.zeros((2, 2)), device=DEVICE)
+ci_no = ParCorr(np.zeros((2, 2)), device=DEVICE)
+ci_c  = ParCorr(np.zeros((2, 2)), device=DEVICE)
 
 # Without C: default include_autoreg=True adds AR(1) self-loops unconditionally.
 # Many are spurious -- trend-driven variables (Chocolate, IceCream, Airline)

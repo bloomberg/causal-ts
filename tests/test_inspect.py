@@ -90,16 +90,16 @@ def _nonlinear_var(T=400, seed=0):
 def test_missing_values_keep_nonlinearity_detection():
     """One NaN per column made every RESET p-value NaN, read as linear."""
     df = _nonlinear_var()
-    full = inspect_df(df)["facts"]["linearity"]["fraction_nonlinear"]
-    assert full > 0.2
+    full = inspect_df(df)["facts"]["linearity"]
+    assert full["is_nonlinear"] and full["global_pvalue"] < 1e-4
     rng = np.random.default_rng(1)
     for c in df.columns:
         df.loc[rng.choice(len(df), 4, replace=False), c] = np.nan
-    report = inspect_df(df)
-    assert report["facts"]["linearity"]["fraction_nonlinear"] == pytest.approx(
-        full, abs=0.1
+    lin = inspect_df(df)["facts"]["linearity"]
+    assert lin["fraction_nonlinear"] == pytest.approx(
+        full["fraction_nonlinear"], abs=0.1
     )
-    assert report["facts"]["linearity"]["is_nonlinear"]
+    assert lin["is_nonlinear"] and lin["global_pvalue"] < 1e-4
 
 
 def test_max_lag_override():
@@ -149,13 +149,13 @@ def test_latent_factor_not_detected_on_full_rank_data():
         pytest.param(
             pd.DataFrame(
                 np.where(
-                    np.random.default_rng(1).random((300, 6)) < 0.15,
+                    np.random.default_rng(1).random((300, 6)) < 0.3,
                     np.nan,
                     np.random.default_rng(0).standard_normal((300, 6)),
                 ),
                 columns=[f"X{i}" for i in range(6)],
             ),
-            id="missing_values",
+            id="mostly_missing_values",
         ),
         pytest.param(
             pd.DataFrame({"X0": np.random.default_rng(0).standard_normal(300)}),
@@ -199,6 +199,18 @@ def test_latent_factor_does_not_change_algorithm_choice():
     assert a["include_C"] == b["include_C"]
 
 
+def test_latent_factor_block_unavailable_when_threshold_unreachable():
+    # With T_eff = T - d - 2 the auto threshold can reach 1 on narrow-but-short
+    # panels; the top-2 trace share cannot exceed 1, so the check cannot fire there.
+    from causalts.inspection import _latent_factor_block
+
+    for d, T in [(2, 5000), (3, 300), (4, 60), (10, 13), (10, 22), (20, 23), (20, 28)]:
+        out = _latent_factor_block(np.random.default_rng(0).normal(size=(T, d)))
+        assert out == {"detected": None, "spectral_ratio": None, "tau": None}
+    ok = _latent_factor_block(np.random.default_rng(0).normal(size=(200, 10)))
+    assert ok["detected"] is False and ok["tau"] < 1
+
+
 def test_variance_dependence_fact_and_recommendation():
     rng = np.random.default_rng(0)
     T, d = 600, 4
@@ -237,6 +249,188 @@ def test_variance_check_not_applicable_for_one_variable():
     out = inspect_df(df, max_lag=1)
     assert out["facts"]["variance_dependence"]["reason"] == "not_applicable"
     assert "variance-dependence check" not in out["recommendation"]["rationale"]
+
+
+# --- variance-dependence and latent-factor checks with missing values (#261) --
+
+
+def _variance_parent_frame(T=300, seed=0):
+    """x(t-1) sets the noise scale of y(t)."""
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=T)
+    y = np.r_[0, np.exp(x[:-1])] * rng.normal(size=T)
+    return pd.DataFrame({"x": x, "y": y})
+
+
+def _latent_factor_frame(T=500, d=6, seed=0):
+    """One latent factor behind every series."""
+    rng = np.random.default_rng(seed)
+    F = rng.normal(size=T)
+    return pd.DataFrame({f"v{i}": 0.9 * F + 0.4 * rng.normal(size=T) for i in range(d)})
+
+
+def _with_nan(df, cells):
+    out = df.copy()
+    for row, col in cells:
+        out.iloc[row, col] = np.nan
+    return out
+
+
+def _check_outcome(report):
+    facts, rec = report["facts"], report["recommendation"]
+    return (
+        facts["variance_dependence"]["detected"],
+        facts["latent_factor"]["detected"],
+        rec["ci_test"],
+        rec["refine"],
+    )
+
+
+@pytest.mark.parametrize(
+    "make, expected",
+    [
+        (_variance_parent_frame, (True, None, "rcot", "grace")),
+        (_latent_factor_frame, (False, True, "parcorr", "reap")),
+    ],
+    ids=["variance_parent", "latent_factor"],
+)
+@pytest.mark.parametrize(
+    "cells",
+    [
+        [(100, 0)],
+        # A few gaps, at both ends of the series too.
+        [(0, 1), (50, 1), (51, 1), (52, 1), (-1, 1), (200, 0)],
+    ],
+    ids=["one_gap", "few_gaps"],
+)
+def test_a_few_missing_values_keep_the_variance_and_latent_factor_checks(
+    make, expected, cells
+):
+    complete = inspect_df(make(), max_lag=1)
+    assert _check_outcome(complete) == expected
+    assert not any("interpolated" in w for w in complete["warnings"])
+
+    gappy = inspect_df(_with_nan(make(), cells), max_lag=1)
+    assert _check_outcome(gappy) == expected
+    assert gappy["facts"]["variance_dependence"]["reason"] is None
+    (note,) = [w for w in gappy["warnings"] if "interpolated" in w]
+    assert "variance-dependence" in note
+    assert ("latent-factor" in note) == (expected[1] is not None)
+    # The missing values are still reported and imputed for discovery.
+    assert gappy["recommendation"]["params"] == {"impute": "var_em"}
+
+
+@pytest.mark.parametrize(
+    "make_missing",
+    [
+        # More than 20 % of all values.
+        lambda df: df.mask(np.random.default_rng(1).random(df.shape) < 0.3),
+        # One column more than half missing (under 20 % overall).
+        lambda df: df.assign(v0=df["v0"].mask(np.arange(len(df)) < 0.6 * len(df))),
+    ],
+    ids=["overall_share", "one_column"],
+)
+def test_mostly_missing_data_keeps_both_checks_unchecked(make_missing):
+    df = make_missing(_latent_factor_frame())
+    out = inspect_df(df, max_lag=1)
+    vd, lf = out["facts"]["variance_dependence"], out["facts"]["latent_factor"]
+    assert vd["detected"] is None and vd["reason"] == "unavailable"
+    assert lf == {"detected": None, "spectral_ratio": None, "tau": None}
+    assert not any("interpolated" in w for w in out["warnings"])
+    # The rationale names missingness as a reason the check could not run.
+    rationale = out["recommendation"]["rationale"]
+    assert "variance-dependence check could not run (too few rows" in rationale
+    assert "or too many missing values: over" in rationale
+    assert "over 20% of all values or 50% of a column" in rationale
+
+
+def test_clustered_gaps_do_not_create_variance_only_parents():
+    """Null case: interpolated stretches are noise-free lines, which must not
+    read as a scale effect. Homoskedastic VAR(1) with whole-row outages, and
+    with one long interior gap near the per-column cap."""
+    rng = np.random.default_rng(0)
+    T, d = 500, 6
+    A = 0.4 * np.eye(d)
+    A[1, 0] = 0.3  # a mean link, not a variance one
+    x = np.zeros((T, d))
+    for t in range(1, T):
+        x[t] = A @ x[t - 1] + rng.normal(size=d)
+    base = pd.DataFrame(x, columns=[f"V{i}" for i in range(d)])
+    outages = base.copy()
+    for s in range(20, T - 20, 55):
+        outages.iloc[s : s + 10, :] = np.nan
+    long_gap = base.copy()
+    long_gap.iloc[140:360, 0] = np.nan
+    for df in (outages, long_gap):
+        vd = inspect_df(df, max_lag=1)["facts"]["variance_dependence"]
+        assert vd["detected"] is False
+
+
+def test_an_infinity_keeps_both_checks_unchecked():
+    df = _with_nan(_latent_factor_frame(), [(10, 2)])
+    df.iloc[100, 0] = np.inf
+    # The infinity is named in a warning and in the report's warnings;
+    # the facts are unchanged
+    with pytest.warns(UserWarning, match=r"column\(s\) \['v0'\] hold infinite"):
+        out = inspect_df(df, max_lag=1)
+    assert out["facts"]["variance_dependence"]["reason"] == "unavailable"
+    assert out["facts"]["latent_factor"]["detected"] is None
+    assert sum("['v0'] hold infinite" in w for w in out["warnings"]) == 1
+    assert not any("interpolated" in w for w in out["warnings"])
+
+
+def test_gap_filled_interpolates_inside_and_drops_the_ends():
+    from causalts.inspection import _gap_filled
+
+    arr = np.array([[np.nan, 1.0], [2.0, np.nan], [np.nan, 5.0], [6.0, np.nan]])
+    with pytest.MonkeyPatch.context() as mp:
+        # The toy array is 50 % missing; lift the cut-off to look at the fill.
+        mp.setattr("causalts.inspection._GAP_FILL_MAX_MISSING", 1.0)
+        filled, done = _gap_filled(arr)
+    assert done
+    # Row 0 precedes column 0's first value and row 3 follows column 1's last.
+    np.testing.assert_allclose(filled, [[2, 3], [4, 5]])
+    assert np.isnan(arr).sum() == 4  # the input is left untouched
+    complete = np.ones((3, 2))
+    out, done = _gap_filled(complete)
+    assert out is complete and not done
+
+
+def test_a_late_starting_series_is_not_held_flat():
+    """A column that starts late (a long leading gap, within the caps) keeps
+    the checks running on the rows where it is observed, with no flat run."""
+    from causalts.inspection import _gap_filled
+
+    df = _latent_factor_frame()
+    T = len(df)
+    lead = int(0.4 * T)
+    df.iloc[:lead, 0] = np.nan
+    filled, done = _gap_filled(df.to_numpy(dtype=float))
+    assert done and filled.shape == (T - lead, df.shape[1])
+    np.testing.assert_allclose(filled[:, 0], df.iloc[lead:, 0].to_numpy())
+    out = inspect_df(df, max_lag=1)
+    assert out["facts"]["latent_factor"]["detected"] is not None
+    (note,) = [w for w in out["warnings"] if f"{lead} of {T} rows" in w]
+    assert "interpolated" not in note  # only the leading rows were left out
+
+
+def test_ends_dropped_in_different_columns_can_leave_too_little():
+    """Trimming adds up across columns: a late start in one and an early end in
+    another pass both caps but keep only the middle rows, so both checks stay
+    unchecked."""
+    from causalts.inspection import _gap_filled
+
+    df = _latent_factor_frame()
+    T = len(df)
+    df.iloc[: int(0.45 * T), 0] = np.nan
+    df.iloc[T - int(0.45 * T) :, 1] = np.nan
+    arr = df.to_numpy(dtype=float)
+    out_arr, done = _gap_filled(arr)
+    assert not done and out_arr is arr
+    out = inspect_df(df, max_lag=1)
+    assert out["facts"]["variance_dependence"]["reason"] == "unavailable"
+    assert out["facts"]["latent_factor"]["detected"] is None
+    assert not any("interpolated" in w for w in out["warnings"])
 
 
 def test_one_numeric_column_does_not_warn_about_untestable_linearity():
@@ -333,18 +527,6 @@ def test_merge_lag0_restores_candidate_contemporaneous_edges():
     assert g.shape == refined.shape and refined[0, 1, 0] == 0
 
 
-def test_latent_factor_block_unavailable_when_threshold_unreachable():
-    # With T_eff = T - d - 2 the auto threshold can reach 1 on narrow-but-short
-    # panels; the top-2 trace share cannot exceed 1, so the check cannot fire there.
-    from causalts.inspection import _latent_factor_block
-
-    for d, T in [(2, 5000), (3, 300), (4, 60), (10, 13), (10, 22), (20, 23), (20, 28)]:
-        out = _latent_factor_block(np.random.default_rng(0).normal(size=(T, d)))
-        assert out == {"detected": None, "spectral_ratio": None, "tau": None}
-    ok = _latent_factor_block(np.random.default_rng(0).normal(size=(200, 10)))
-    assert ok["detected"] is False and ok["tau"] < 1
-
-
 def test_no_numeric_columns_raises():
     """Numbers parsed as strings left a normal-looking report for d=0."""
     df = pd.DataFrame({"a": ["1,000", "2,000"] * 50, "b": ["3,000", "4,000"] * 50})
@@ -378,10 +560,6 @@ def test_cli_inspect_no_numeric_columns_is_a_clean_error(tmp_path):
     assert res.exit_code != 0
     assert "no numeric columns" in res.output
     assert not isinstance(res.exception, ValueError)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
 
 
 def test_check_linearity_max_lag_beyond_series_length():
@@ -509,3 +687,66 @@ def test_c_node_names_never_clash_with_columns():
         ("C_sin_1", "C_sin"),
     ]
     assert all(e["c_node"] for e in edges)
+
+
+def test_finite_data_gives_no_infinity_warning():
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = inspect_df(_latent_factor_frame(), max_lag=1)
+    assert not any("infinite" in str(w.message) for w in caught)
+    assert not any("infinite" in w for w in out["warnings"])
+
+
+def test_discover_df_names_a_text_column():
+    # A text column used to fail with numpy's isnan TypeError (CDNOTS)
+    # or "could not convert string to float" (others); the error now names it
+    # and is still both a TypeError and a ValueError.
+    from causalts.inspection import NonNumericColumnsError, discover_df
+
+    df = pd.DataFrame(np.random.default_rng(0).normal(size=(60, 2)), columns=["a", "b"])
+    df["label"] = ["x", "y", "z"] * 20
+    df["cat"] = pd.Categorical(["u", "v"] * 30)
+    with pytest.raises(NonNumericColumnsError, match=r"\['label', 'cat'\]") as e:
+        discover_df(df, max_lag=1)
+    assert isinstance(e.value, TypeError) and isinstance(e.value, ValueError)
+
+
+def test_discover_df_leaves_dates_and_numeric_strings_alone():
+    from causalts.inspection import _raise_unreadable_columns
+
+    df = pd.DataFrame({"a": [1.0, 2.0, 3.0]})
+    df["when"] = pd.date_range("2020", periods=3)
+    df["s"] = pd.Series(["1.5", "2", None], dtype=object)
+    _raise_unreadable_columns(df)  # no error: some algorithms accept these
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])
+
+
+def test_inspect_df_duplicate_names_and_bad_max_lag_get_clear_errors():
+    X = np.random.default_rng(0).normal(size=(200, 3))
+    with pytest.raises(ValueError, match=r"unique column names; duplicated: \['a'\]"):
+        inspect_df(pd.DataFrame(X, columns=["a", "a", "b"]))
+    with pytest.raises(TypeError, match="max_lag must be a non-negative integer"):
+        inspect_df(pd.DataFrame(X, columns=list("abc")), max_lag="2")
+    # A numeric and a label column sharing a name, and two object (True/False
+    # read from a file) columns sharing one, failed inside numeric_frame.
+    df = pd.DataFrame(X, columns=list("abc"))
+    df.insert(3, "a", "lbl", allow_duplicates=True)
+    with pytest.raises(ValueError, match=r"duplicated: \['a'\]"):
+        inspect_df(df)
+    df = pd.DataFrame(X, columns=list("abc"))
+    flags = pd.Series([True, False] * 100, dtype=object)
+    df.insert(3, "f", flags)
+    df.insert(4, "f", flags, allow_duplicates=True)
+    with pytest.raises(ValueError, match=r"duplicated: \['f'\]"):
+        inspect_df(df)
+    # Duplicated non-numeric columns are dropped before the check, as before.
+    df = pd.DataFrame(X, columns=list("abc"))
+    dates = pd.date_range("2020", periods=200)
+    df.insert(3, "d", dates)
+    df.insert(4, "d", dates, allow_duplicates=True)
+    assert "facts" in inspect_df(df)

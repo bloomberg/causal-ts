@@ -27,9 +27,12 @@ Public API:
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pandas as pd
 
+from ._warnings import external_stacklevel
 from .cdnots.phase3_utils import _detect_discrete_cols
 from .utils.helpers import normalize_nullable_numeric
 from .utils.heteroskedasticity import check_variance_dependence
@@ -39,10 +42,15 @@ from .utils.stationarity import check_stationarity_observed, detect_trend_form
 SCHEMA_VERSION = 1
 
 # Cost heuristics (Q6): the gate only needs "should I ask first?", not seconds.
-_EXPENSIVE_CI_TESTS = {"kci", "cmiknn-gpu", "cmiknn-mixed-gpu"}
 _MODERATE_CI_TESTS = {"splitkci", "dfcit", "rcot", "rift"}
 _EXPENSIVE_ALGORITHMS = {"grace", "grace-ss"}
 _HIGH_DIM = 15
+# Most lags the linearity check tests (lags 0..min(suggested max lag, this)).
+_LINEARITY_MAX_LAG = 3
+# Past lags its polynomial test controls for (fewer when rows are short). The
+# null needs the controls to cover the process order, and the PACF-based
+# suggestion, which reads own lags only, can miss a longer cross lag.
+_LINEARITY_CONTROL_LAG = 5
 # Most lags at which the variance-dependence check tests scale effects (its mean
 # model uses the suggested max lag). Longer blocks cost power and, on strongly
 # persistent drivers, calibration.
@@ -51,6 +59,56 @@ _VARIANCE_CHECK_TEST_LAGS = 3
 # d = 100, T = 2000); above it the check is reported as not run, and
 # check_variance_dependence can be called directly.
 _VARIANCE_CHECK_BUDGET = 2.5e7
+# Largest missing share (of all values, and of any one column) the
+# variance-dependence and latent-factor checks run on after interpolating the
+# gaps; above it they are reported as not checked rather than run on mostly
+# made-up data. The linearity check then runs on the raw data, dropping
+# incomplete rows.
+_GAP_FILL_MAX_MISSING = 0.2
+_GAP_FILL_MAX_COL_MISSING = 0.5
+# Smallest share of rows the two checks may run on once the rows before a
+# series starts or after it ends are left out (trimming in different columns
+# adds up).
+_GAP_FILL_MIN_ROWS_KEPT = 0.5
+
+
+def _gap_filled(arr):
+    """``(arr, how)``: ``arr`` with NaN gaps interpolated along time.
+
+    Gaps between observed rows are filled linearly. Rows before a column's
+    first or after its last observation are dropped rather than held at the
+    nearest value: a series that starts late would otherwise get a flat run
+    that the lagged fits of the two checks read as signal. The kept rows stay
+    contiguous. ``arr`` is returned unchanged (``how=None``)
+    when it has no NaN, has an infinity, or is missing more than
+    ``_GAP_FILL_MAX_MISSING`` of its values or ``_GAP_FILL_MAX_COL_MISSING`` of
+    a column, or when leaving out the ends would keep fewer than
+    ``_GAP_FILL_MIN_ROWS_KEPT`` of the rows; the checks then report it as not
+    checked.
+
+    ``how`` is ``None`` when ``arr`` is returned unchanged, otherwise
+    ``"interpolated"``, ``"trimmed"`` (only leading or trailing rows were left
+    out) or ``"both"``.
+    """
+    nan = np.isnan(arr)
+    if (
+        not nan.any()
+        or np.isinf(arr).any()
+        or nan.mean() > _GAP_FILL_MAX_MISSING
+        or nan.mean(axis=0).max() > _GAP_FILL_MAX_COL_MISSING
+    ):
+        return arr, None
+    filled = pd.DataFrame(arr).interpolate(method="linear", limit_area="inside")
+    kept = filled.dropna()
+    if len(kept) < _GAP_FILL_MIN_ROWS_KEPT * len(arr):
+        return arr, None  # leaving out the ends would leave too little data
+    # Cells the fill wrote, in the rows that are kept.
+    interior = bool((nan & filled.notna().to_numpy())[kept.index.to_numpy()].any())
+    trimmed = len(kept) < len(arr)
+    how = (
+        "both" if interior and trimmed else ("interpolated" if interior else "trimmed")
+    )
+    return kept.to_numpy(dtype=np.float64), how
 
 
 def _suggested_max_lag(arr, cap=5, default=3):
@@ -241,6 +299,41 @@ class NoNumericColumnsError(ValueError):
     """:func:`inspect_df` was given a frame with no numeric column."""
 
 
+class NonNumericColumnsError(ValueError, TypeError):
+    """:func:`discover_df` was given columns that cannot be read as numbers.
+
+    Both a ``ValueError`` and a ``TypeError``: before this check the same calls
+    failed inside the algorithm with one or the other, depending on the
+    algorithm, so either ``except`` clause still catches it.
+    """
+
+
+def _raise_unreadable_columns(df):
+    """Raise :class:`NonNumericColumnsError` for text or categorical columns no
+    algorithm can read (their values do not convert to float).
+
+    Dates and timedeltas are left alone: a few algorithms accept them.
+    """
+    bad = []
+    for c in non_numeric_columns(df):
+        col = df[c]
+        if pd.api.types.is_datetime64_any_dtype(
+            col
+        ) or pd.api.types.is_timedelta64_dtype(col):
+            continue
+        try:
+            np.asarray(col, dtype=np.float64)
+        except (TypeError, ValueError):
+            bad.append(c)
+    if bad:
+        raise NonNumericColumnsError(
+            f"discover_df needs numeric columns; {[str(c) for c in bad]} hold "
+            "values that are not numbers (text or categories). Drop them or "
+            "encode them as numbers first (e.g. with pandas.factorize for a "
+            "discrete variable)."
+        )
+
+
 def numeric_frame(df):
     """Return ``df`` with Boolean columns as 0/1 floats and numeric categoricals
     as their values.
@@ -400,6 +493,72 @@ def _latent_factor_block(arr):
     }
 
 
+def _gap_fill_warning(facts, gap_filled, n_used, n_rows):
+    """Say which checks ran on gap-filled data, and on how many of the ``n_rows``
+    rows (see :func:`_gap_filled`)."""
+    if not gap_filled:
+        return []
+    ran = [
+        label
+        for key, label in (
+            ("linearity", "linearity"),
+            ("variance_dependence", "variance-dependence"),
+            ("latent_factor", "latent-factor"),
+        )
+        if (
+            facts[key]["n_tested"] > 0
+            if key == "linearity"
+            else facts[key]["detected"] is not None
+        )
+    ]
+    if not ran:
+        return []
+    checks = (", ".join(ran[:-1]) + " and " + ran[-1] if len(ran) > 1 else ran[0]) + (
+        " checks" if len(ran) > 1 else " check"
+    )
+    parts = []
+    if gap_filled in ("interpolated", "both"):
+        parts.append("the missing values linearly interpolated")
+    if n_used < n_rows:
+        parts.append(
+            f"{n_rows - n_used} of {n_rows} rows (before a series starts or after it "
+            "ends) left out"
+        )
+    return [
+        f"The {checks} ran with {' and '.join(parts)}, so treat the result as "
+        "approximate."
+    ]
+
+
+def _linearity_block(lin, var_names, max_lag):
+    """``facts["linearity"]`` from a :func:`check_linearity` result.
+
+    ``is_nonlinear`` is the global polynomial test (Simes over every pair and
+    lag ``1..max_lag``, given the full linear past) when it ran, otherwise the
+    share of pairs RESET rejects at lags ``0..max_lag`` (``> 0.2``).
+    ``global_pvalue`` is ``None`` when the polynomial test did not run
+    (``max_lag`` 0, too few complete rows, or only binary or constant causes);
+    ``strongest`` names its most
+    significant pair, as ``"X (t-lag) -> Y"``, when that test rejects (else
+    ``None``).
+    """
+    g = lin["global_pvalue"]
+    s = lin["strongest"]
+    return {
+        "fraction_nonlinear": float(lin["fraction_nonlinear"]),
+        "is_nonlinear": bool(lin["is_nonlinear"]),
+        "n_tested": int(lin["n_tested"]),
+        "global_pvalue": float(g) if np.isfinite(g) else None,
+        "strongest": (
+            f"{var_names[s['x']]} (t-{s['lag']}) -> {var_names[s['y']]}"
+            if s is not None
+            else None
+        ),
+        "max_lag": int(max_lag),
+        "control_lag": int(lin["control_lag"]),
+    }
+
+
 def _variance_dependence_block(arr, var_names, max_lag):
     """``facts["variance_dependence"]``: lagged parents that move only the noise scale.
 
@@ -408,8 +567,11 @@ def _variance_dependence_block(arr, var_names, max_lag):
     latent-factor block -- means "not checked", not "none". ``reason`` says why:
     ``"not_applicable"`` (``max_lag`` 0 or fewer than 2 variables: no lagged
     cross pairs), ``"too_large"`` (``d * (d - 1) * T`` above
-    ``_VARIANCE_CHECK_BUDGET``) or ``"unavailable"`` (non-finite values, too few
-    rows, degenerate columns); it is None when the check ran.
+    ``_VARIANCE_CHECK_BUDGET``) or ``"unavailable"`` (too many missing values --
+    over ``_GAP_FILL_MAX_MISSING`` of all values or ``_GAP_FILL_MAX_COL_MISSING``
+    of a column, or too few rows left once the ends are dropped; see
+    :func:`_gap_filled` -- an infinite value, too few rows,
+    degenerate columns); it is None when the check ran.
     """
     T, d = arr.shape
 
@@ -463,10 +625,14 @@ def recommend_config(facts, data):
 
     - **Discovery** is always CDNOTS: its cost in ``d`` is set by the CI test, not
       by the algorithm, so there is no dimension cut-off.
-    - **CI test.** Discrete/mixed columns -> ``cmiknn-mixed-gpu``. Otherwise, if
+    - **CI test.** Discrete/mixed columns -> ``cmiknn-mixed``. Otherwise, if
       variance-only parents were detected -> ``rcot`` (full conditional
       independence, sees dependence through the variance). Otherwise nonlinear ->
-      ``raft`` (fast, conditional-mean only), linear -> ``parcorr-gpu``.
+      ``raft`` (fast, conditional-mean only), linear -> ``parcorr``.
+      ``facts["linearity"]["is_nonlinear"]`` comes from
+      :func:`~causalts.utils.linearity.check_linearity` (see
+      :func:`_linearity_block`): one significant lagged pair after correcting
+      for all lagged pairs is enough.
     - **Refinement** (``refine``, optional second step on the CDNOTS graph, with
       keyword arguments ``refine_params``): ``"grace"`` when variance-only parents
       were detected (its gated model keeps them, via ``grow_variance``), else
@@ -496,8 +662,13 @@ def recommend_config(facts, data):
                 "causalts.utils.heteroskedasticity.check_variance_dependence directly"
             ),
             "unavailable": (
-                "variance-dependence check could not run (non-finite values, too few "
-                "rows or degenerate columns), so variance-only parents are not ruled out"
+                "variance-dependence check could not run (too few rows, degenerate "
+                "columns, an infinite value, or too many missing values: over "
+                f"{_GAP_FILL_MAX_MISSING:.0%} of all values or "
+                f"{_GAP_FILL_MAX_COL_MISSING:.0%} of a column, or under "
+                f"{_GAP_FILL_MIN_ROWS_KEPT:.0%} of the rows left once the rows before a "
+                "series starts or after it ends are dropped), so variance-only parents "
+                "are not ruled out"
             ),
         }.get(vd.get("reason"))
         if vd.get("detected") is None
@@ -508,8 +679,8 @@ def recommend_config(facts, data):
 
     # --- CI test ---
     if has_discrete:
-        ci_test = "cmiknn-mixed-gpu"
-        reasons.append("discrete/mixed columns → cmiknn-mixed-gpu (discrete-aware)")
+        ci_test = "cmiknn-mixed"
+        reasons.append("discrete/mixed columns → cmiknn-mixed (discrete-aware)")
     elif variance_parents:
         ci_test = "rcot"
         reasons.append(
@@ -518,23 +689,25 @@ def recommend_config(facts, data):
         )
     elif nonlinear:
         ci_test = "raft"
-        reasons.append("nonlinear → raft (fast; conditional-mean dependence)")
+        strongest = facts["linearity"].get("strongest")
+        where = f" (strongest: {strongest})" if strongest else ""
+        reasons.append(f"nonlinear{where} → raft (fast; conditional-mean dependence)")
     else:
-        ci_test = "parcorr-gpu"
+        ci_test = "parcorr"
         if data.get("n_vars", 2) < 2:
             # No pairs, so nothing to test; not a failed test.
             reasons.append(
                 "fewer than two numeric columns → pairwise linearity not tested; "
-                "parcorr-gpu by default"
+                "parcorr by default"
             )
         elif facts["linearity"].get("n_tested", 1) == 0:
             # Same choice as before, but not evidence of linearity.
             reasons.append(
-                "linearity could not be tested → parcorr-gpu by default (check "
+                "linearity could not be tested → parcorr by default (check "
                 "linearity, or pick a nonlinear test such as raft)"
             )
         else:
-            reasons.append("approximately linear → parcorr-gpu")
+            reasons.append("approximately linear → parcorr")
 
     # --- refinement of the CDNOTS graph (optional second step) ---
     # Both refinements refine lagged edges only. REAP can re-add lag-0 edges
@@ -580,7 +753,7 @@ def recommend_config(facts, data):
         c_preset = "linear"
 
     # --- latent confounding (advisory only) ---
-    # Deliberately does NOT influence algorithm/ci_test/include_C: LUCID is orthogonal
+    # Deliberately does not influence algorithm/ci_test/include_C: LUCID is orthogonal
     # post-discovery correction, not an alternative discovery algorithm. And the nudge
     # fires only on a positive detection -- `detected` False/None cannot rule out
     # sparse (few-variable) confounding, so silence is the honest default.
@@ -605,15 +778,43 @@ def recommend_config(facts, data):
 
 
 def _cost_class(algorithm, ci_test, d, T):
-    if (
-        d > _HIGH_DIM
-        or ci_test in _EXPENSIVE_CI_TESTS
-        or algorithm in _EXPENSIVE_ALGORITHMS
-    ):
+    from .ci_tests import resolve_ci_test
+
+    spec = resolve_ci_test(ci_test)
+    ci_test = spec.name
+    if d > _HIGH_DIM or spec.expensive or algorithm in _EXPENSIVE_ALGORITHMS:
         return "expensive"
     if d > 8 or ci_test in _MODERATE_CI_TESTS:
         return "moderate"
     return "cheap"
+
+
+def _warn_infinite(numeric, arr):
+    """Warn that infinite values switch off the latent-factor and
+    variance-dependence checks (they need finite input; see ``_gap_filled``).
+
+    Returns the notice as a one-item list for the report's ``warnings`` (so
+    JSON / CLI consumers see it too), or ``[]`` when every value is finite.
+    """
+    inf_cols = np.isinf(arr).any(axis=0)
+    if not inf_cols.any():
+        return []
+    names = [str(c) for c, bad in zip(numeric.columns, inf_cols) if bad]
+    message = (
+        f"inspect: column(s) {names} hold infinite values, so the latent-factor "
+        "and variance-dependence checks do not run (their facts hold None / "
+        "'unavailable'). Replace the infinities, e.g. with "
+        "df.replace([np.inf, -np.inf], np.nan), to run them."
+    )
+    warnings.warn(message, UserWarning, stacklevel=external_stacklevel())
+    return [message]
+
+
+def _duplicate_columns_error(duplicated):
+    return ValueError(
+        f"inspect needs unique column names; duplicated: "
+        f"{[str(c) for c in duplicated]}. Rename them first."
+    )
 
 
 def inspect_df(df, max_lag=None):
@@ -638,13 +839,35 @@ def inspect_df(df, max_lag=None):
     NoNumericColumnsError
         If no numeric column is left once non-numeric columns (dates, labels,
         timedeltas) are dropped. Subclass of ``ValueError``.
+    ValueError
+        If two columns share a name (duplicated datetime or timedelta
+        columns, which are left out anyway, are allowed; duplicated string or
+        category columns are not), or ``max_lag`` is negative.
+    TypeError
+        If ``max_lag`` is not a number.
     """
-    if max_lag is not None and max_lag < 0:
-        raise ValueError(f"max_lag must be >= 0, got {max_lag}")
+    if max_lag is not None:
+        try:
+            negative = max_lag < 0
+        except TypeError:
+            raise TypeError(
+                f"max_lag must be a non-negative integer or None, got "
+                f"{type(max_lag).__name__} {max_lag!r}"
+            ) from None
+        if negative:
+            raise ValueError(f"max_lag must be >= 0, got {max_lag}")
     # Booleans become 0/1 (numeric_frame). Any other non-numeric column (a
     # date, a label) is left out of everything, since discrete detection fails
     # on strings and discovery cannot read it either, and named in a warning.
-    df = numeric_frame(df)
+    duplicated = df.columns[df.columns.duplicated()].unique()
+    try:
+        df = numeric_frame(df)
+    except (ValueError, TypeError, AttributeError) as exc:
+        if not len(duplicated):
+            raise
+        # With a duplicated name, df[c] is a frame, which numeric_frame's
+        # per-column checks cannot read.
+        raise _duplicate_columns_error(duplicated) from exc
     left_out = non_numeric_columns(df)
     non_numeric = [str(c) for c in left_out]
     if left_out:
@@ -655,32 +878,41 @@ def inspect_df(df, max_lag=None):
             f"{non_numeric}). Encode or convert them (e.g. strip thousands "
             f"separators)."
         )
+    if df.columns.duplicated().any():
+        # Column lookups by name would return frames, not series.
+        raise _duplicate_columns_error(df.columns[df.columns.duplicated()].unique())
     data = _data_block(df)
 
     # Facts are measured on the numeric, non-constant columns.
     numeric = df.select_dtypes(include=[np.number])
     arr = numeric.to_numpy(dtype=np.float64)
+    infinite_warning = _warn_infinite(numeric, arr)
 
-    lin = check_linearity(numeric)
+    suggested = max_lag if max_lag is not None else _suggested_max_lag(arr)
+    # The linearity check's polynomial test and the two checks below fit lagged
+    # models on complete rows; give them a gap-filled copy so a few missing
+    # values do not switch them off.
+    check_arr, gap_filled = _gap_filled(arr)
+    lin_lag = min(int(suggested), _LINEARITY_MAX_LAG)
+    lin = check_linearity(
+        check_arr if gap_filled else numeric,
+        max_lag=lin_lag,
+        control_lag=max(_LINEARITY_CONTROL_LAG, int(suggested)),
+    )
     stat = check_stationarity_observed(numeric)
     form = detect_trend_form(numeric)
-    suggested = max_lag if max_lag is not None else _suggested_max_lag(arr)
 
     facts = {
-        "linearity": {
-            "fraction_nonlinear": float(lin["fraction_nonlinear"]),
-            "is_nonlinear": bool(lin["fraction_nonlinear"] > 0.2),
-            "n_tested": int(lin["n_tested"]),
-        },
+        "linearity": _linearity_block(lin, [str(c) for c in numeric.columns], lin_lag),
         "stationarity": {
             "fraction_nonstationary": float(stat["fraction_nonstationary"]),
             "nonstationary_cols": [str(c) for c in stat["nonstationary_cols"]],
             "form": form,
         },
         "suggested_max_lag": int(suggested),
-        "latent_factor": _latent_factor_block(arr),
+        "latent_factor": _latent_factor_block(check_arr),
         "variance_dependence": _variance_dependence_block(
-            arr, [str(c) for c in numeric.columns], suggested
+            check_arr, [str(c) for c in numeric.columns], suggested
         ),
     }
 
@@ -699,6 +931,8 @@ def inspect_df(df, max_lag=None):
         "recommendation": recommendation,
         "cost_class": cost_class,
         "warnings": _warnings(df, data, non_numeric)
+        + infinite_warning
+        + _gap_fill_warning(facts, gap_filled, len(check_arr), len(arr))
         + (
             [
                 "Linearity could not be tested (no RESET test gave a p-value), so "
@@ -708,12 +942,25 @@ def inspect_df(df, max_lag=None):
             # rationale says so); this warning is for tests that failed.
             if lin["n_tested"] == 0 and data["n_vars"] >= 2
             else []
+        )
+        + (
+            [
+                "The polynomial nonlinearity test could not run (max_lag=0, too "
+                "few complete rows for its design, or only binary or constant "
+                "causes), so nonlinearity was judged by "
+                "the RESET share (more than 20% of pairs). That rule misses single "
+                "nonlinear links and over-flags trending or heavy-tailed data."
+            ]
+            if lin["n_tested"] > 0
+            and data["n_vars"] >= 2
+            and facts["linearity"]["global_pvalue"] is None
+            else []
         ),
     }
 
 
 _MIXED_UNSUPPORTED = (
-    "ci_test='cmiknn-mixed-gpu' is not supported for algorithm={algorithm!r}, "
+    "ci_test='cmiknn-mixed' is not supported for algorithm={algorithm!r}, "
     "which does not track which columns are discrete; use 'cdnots', 'cdnots+', "
     "'grace' or 'reap'."
 )
@@ -753,13 +1000,14 @@ def discover_df(
     (optional extra ``tigramite``) run through
     :func:`~causalts.tigramite_result.run_tigramite_algorithm` and return a
     :class:`~causalts.tigramite_result.TigramiteResult`. ``ci_test=None``
-    means tigramite's own ``"parcorr"``, and ``"parcorr"``, ``"cmiknn"`` and
-    ``"gsquared"`` also run **tigramite's** test of that name, not the
-    causal-ts one (a ``UserWarning`` says so); other names are causal-ts
-    tests run through an adapter. ``alpha`` sets PCMCI's ``alpha_level`` and
+    means the causal-ts ``"parcorr"`` (ParCorr); causal-ts names (``"cmiknn"``,
+    ...) run through an adapter, and ``"tigramite:<name>"``
+    (or a name only tigramite has, such as ``"gpdc"``) runs tigramite's own
+    test. ``alpha`` sets PCMCI's ``alpha_level`` and
     PCMCI+/LPCMCI's ``pc_alpha``; they take no ``include_C`` or ``c_preset``.
-    They need complete data; ``impute="var_em"`` (with optional
-    ``impute_kwargs``) fills it first.
+    ``impute`` / ``impute_kwargs`` go to ``run_pcmci`` / ``run_pcmciplus``
+    (``None``, ``"pairwise_complete"``, ``"mi"``, ``"var_em"``); LPCMCI takes
+    ``"var_em"`` only.
 
     Any other name registered with
     :func:`~causalts.algorithms.register_algorithm` (or installed as an
@@ -771,19 +1019,22 @@ def discover_df(
     :func:`~causalts.algorithms.run_algorithm` directly.
 
     To run a recommendation from :func:`recommend_config`, call
-    ``discover_df(df, algorithm=rec["algorithm"], ci_test=rec["ci_test"], ...)``
-    for the CDNOTS graph, or ``algorithm=rec["refine"], **rec["refine_params"]``
-    (with the same ``ci_test``, ``max_lag``, ``include_C`` and ``c_preset``) to
-    build that same CDNOTS candidate and refine it in one call. Skip the
-    refinement when ``rec["refine"]`` is None (``max_lag`` 0).
+    ``discover_df(df, algorithm=rec["algorithm"], ci_test=rec["ci_test"], ...,
+    **rec["params"])`` for the CDNOTS graph (``params`` carries
+    ``impute="var_em"`` when the data have gaps), or
+    ``algorithm=rec["refine"], **rec["refine_params"]`` (with the same
+    ``ci_test``, ``max_lag``, ``include_C`` and ``c_preset``) to build that same
+    CDNOTS candidate and refine it in one call. Skip the refinement when
+    ``rec["refine"]`` is None (``max_lag`` 0). GRACE refines lagged edges only:
+    put back the CDNOTS graph's lag-0 edges with :func:`merge_lag0`.
 
     Parameters
     ----------
     ci_test : str, optional
         Registered CI-test name (see :func:`~causalts.ci_tests.list_ci_tests`).
-        ``None`` (default) means ``"parcorr-gpu"`` for CDNOTS/Cedar, and each
+        ``None`` (default) means ``"parcorr"`` for CDNOTS/Cedar, and each
         refinement's own default (partial correlation) for GRACE/REAP. For
-        PCMCI/PCMCI+/LPCMCI see above: some names mean tigramite's own test.
+        PCMCI/PCMCI+/LPCMCI see above (``"tigramite:<name>"`` for tigramite's tests).
     alpha : float, optional
         Significance level. ``None`` (default) means "use the algorithm's own
         default" — 0.05 for CDNOTS and GRACE's skeleton, 0.01 for CDNOTS+ and
@@ -809,10 +1060,14 @@ def discover_df(
         or ``alpha`` (other than with ``ci_test="dfcit"``) is passed to a
         registered plugin; if both ``ci_test`` and ``ci_test_class``
         are passed; if ``ci_test`` is passed to GRACE-SS with
-        ``use_ci_skeleton=False``; or if ``ci_test="cmiknn-mixed-gpu"`` is used
+        ``use_ci_skeleton=False``; or if ``ci_test="cmiknn-mixed"`` is used
         with CEDAR or GRACE-SS, which do not track discrete columns.
+    NonNumericColumnsError
+        If a column holds text or categories that do not convert to numbers
+        (subclass of both ``ValueError`` and ``TypeError``).
     """
     df = numeric_frame(df)
+    _raise_unreadable_columns(df)
     from .baselines import BASELINE_ALGORITHMS, run_baseline
 
     if algorithm in BASELINE_ALGORITHMS:
@@ -851,25 +1106,8 @@ def discover_df(
             raise ValueError(
                 f"include_C and c_preset do not apply to algorithm={algorithm!r}."
             )
-        # impute / impute_kwargs stay in kwargs: run_tigramite_algorithm
-        # applies var_em before the run.
-        from .ci_tests import list_ci_tests
-        from .tigramite_result import is_tigramite_ci_test
-
-        if (
-            isinstance(ci_test, str)
-            and ci_test in list_ci_tests()
-            and is_tigramite_ci_test(ci_test)
-        ):
-            import warnings
-
-            warnings.warn(
-                f"ci_test={ci_test!r} with algorithm={algorithm!r} runs "
-                f"tigramite's own {ci_test}, not causal-ts's (as with "
-                "ci_test=None); other algorithms use the causal-ts test.",
-                UserWarning,
-                stacklevel=2,
-            )
+        # impute / impute_kwargs stay in kwargs: run_tigramite_algorithm hands
+        # them to run_pcmci / run_pcmciplus, or applies var_em for LPCMCI.
         return run_tigramite_algorithm(
             algorithm,
             df,
@@ -880,6 +1118,10 @@ def discover_df(
             **kwargs,
         )
     test_device = device or "cpu"
+    from .ci_tests import resolve_ci_test
+
+    spec = resolve_ci_test(ci_test) if isinstance(ci_test, str) else None
+    mixed = spec is not None and spec.auto_discrete_cols
     # dfcit sizes its block-shuffle null from alpha (so p < alpha is reachable).
     # Mirror how each engine resolves its thresholds below (unset: engine default).
     if algorithm == "cedar":
@@ -892,7 +1134,11 @@ def discover_df(
     else:
         ci_alphas = [alpha]
     ci_alphas = [a for a in ci_alphas if a is not None]
-    ci_kw = {"alpha": min(ci_alphas)} if ci_test == "dfcit" and ci_alphas else {}
+    ci_kw = (
+        {"alpha": min(ci_alphas)}
+        if spec and spec.name == "dfcit" and spec.builtin and ci_alphas
+        else {}
+    )
     if algorithm in ("cdnots", "cdnots+"):
         from .cdnots.phase3_utils import run_cdnots, run_cdnots_plus
         from .ci_tests import create_ci_test
@@ -903,7 +1149,7 @@ def discover_df(
         return fn(
             df=df,
             indep_test=create_ci_test(
-                ci_test or "parcorr-gpu", df.values, device=test_device, **ci_kw
+                ci_test or "parcorr", df.values, device=test_device, **ci_kw
             ),
             num_lags=max_lag,
             include_C=include_C,
@@ -914,7 +1160,7 @@ def discover_df(
         from .cedar.discovery import run_cedar
         from .ci_tests import create_ci_test
 
-        if ci_test == "cmiknn-mixed-gpu":
+        if mixed:
             raise ValueError(_MIXED_UNSUPPORTED.format(algorithm=algorithm))
 
         if alpha is not None:
@@ -923,7 +1169,7 @@ def discover_df(
         return run_cedar(
             df=df,
             ci_test=create_ci_test(
-                ci_test or "parcorr-gpu", df.values, device=test_device, **ci_kw
+                ci_test or "parcorr", df.values, device=test_device, **ci_kw
             ),
             max_lag=max_lag,
             include_C=include_C,
@@ -943,7 +1189,7 @@ def discover_df(
                     "pass either ci_test (a name) or ci_test_class, not both"
                 )
             if algorithm == "grace-ss":
-                if ci_test == "cmiknn-mixed-gpu":
+                if mixed:
                     # Its CI skeleton rank-transforms every column first, which
                     # hides the discrete ones from the test.
                     raise ValueError(_MIXED_UNSUPPORTED.format(algorithm=algorithm))
@@ -997,7 +1243,11 @@ def discover_df(
             for name, given in (
                 ("include_C", include_C),
                 ("c_preset", c_preset != "linear"),
-                ("alpha", alpha is not None and ci_test != "dfcit"),
+                (
+                    "alpha",
+                    alpha is not None
+                    and not (spec and spec.name == "dfcit" and spec.builtin),
+                ),
             )
             if given
         ]
@@ -1013,7 +1263,7 @@ def discover_df(
             algorithm,
             df,
             create_ci_test(
-                ci_test or "parcorr-gpu", df.values, device=test_device, **ci_kw
+                ci_test or "parcorr", df.values, device=test_device, **ci_kw
             ),
             max_lag,
             **kwargs,

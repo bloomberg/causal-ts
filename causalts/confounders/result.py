@@ -57,6 +57,8 @@ class LucidResult(CausalResult):
         Wall-clock seconds for the LUCID call.
     """
 
+    algorithm = "lucid"
+
     def __init__(
         self,
         graph: np.ndarray,

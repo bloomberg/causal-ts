@@ -7,10 +7,13 @@
 #       format_version: '1.3'
 #       jupytext_version: 1.19.6
 #   kernelspec:
-#     display_name: .venv-nbrun
+#     display_name: py311
 #     language: python
 #     name: python3
 # ---
+
+# %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/baseline_comparison.ipynb)
 
 # %% [markdown]
 # # Baseline Comparison: Constraint-Based vs. Standard Methods
@@ -42,9 +45,9 @@
 # > **CEDAR (linear) vs. CEDAR (nonlinear):** Both use the same two-phase pipeline:
 # > Phase 0 selects lags via `partial_dcor` (unbiased distance correlation on
 # > Y(t) residualised on Y(t−1)); Phases 1–2 run conditional independence tests
-# > using the provided CI test object. The linear variant passes `ParCorrGPU`
+# > using the provided CI test object. The linear variant passes `ParCorr`
 # > (partial correlation, fast, assumes linear Gaussian relationships); the nonlinear
-# > variant passes `SplitKCIGPU` (kernel CI test, handles arbitrary nonlinear
+# > variant passes `SplitKCI` (kernel CI test, handles arbitrary nonlinear
 # > dependencies at the cost of speed).
 #
 # > **GES vs. LGES vs. TGES:** all three run on the lag-embedded matrix under the same temporal
@@ -54,7 +57,9 @@
 # > inserting) and ConservativeInsert (early stopping), making it more conservative. TGES (Temporal
 # > GES, Larsen et al. 2025) adds a post-CPDAG orientation step that uses the temporal tier structure
 # > to direct remaining undirected edges — producing a "tiered maximally oriented PDAG" with strictly
-# > more directed edges than the raw CPDAG.
+# > more directed edges than the raw CPDAG. On the four datasets below, all three land on identical
+# > graphs: each is small and clean enough that plain GES's own search already reaches the same fixed
+# > point, leaving nothing for LGES's extra caution or TGES's tier pass to change.
 #
 # > **Note on evaluation fairness:** All methods are evaluated on the full ground truth including
 # > autoregressive self-edges (X_{t-k}→X_t). With its defaults (`include_autoreg=True`,
@@ -68,6 +73,12 @@
 # > VAR and count non-zero coefficients as edges, so they are expected to return identical
 # > graphs. GES/LGES/TGES and constraint-based methods produce edges directly.
 
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
+
 # %%
 import warnings
 warnings.filterwarnings("ignore")
@@ -75,8 +86,8 @@ warnings.filterwarnings("ignore")
 import numpy as np
 import pandas as pd
 from causalts.synthetic_data.synthetic_datasets import load_dataset
-from causalts.ci_tests import ParCorrGPU
-from causalts.ci_tests import SplitKCIGPU
+from causalts.ci_tests import ParCorr
+from causalts.ci_tests import SplitKCI
 from causalts import run_cdnots, run_cdnots_plus
 from causalts.cedar import run_cedar
 from causalts.utils import evaluate_graph
@@ -99,7 +110,7 @@ def run_comparison(dataset_name, seed=42, nonlinear=False):
     rows = []
 
     # --- CDNOTS (linear) ---
-    ci_test = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci_test = ParCorr(np.zeros((2, 2)), device="cpu")
     res = run_cdnots(
         df=df, indep_test=ci_test, num_lags=max_lag,
         include_C=True, alpha=0.05, stable=True
@@ -109,7 +120,7 @@ def run_comparison(dataset_name, seed=42, nonlinear=False):
 
     # --- CDNOTS (nonlinear) ---
     if nonlinear:
-        ci_nl = SplitKCIGPU(np.zeros((2, 2)), device="cpu")
+        ci_nl = SplitKCI(np.zeros((2, 2)), device="cpu")
         res_nl = run_cdnots(
             df=df, indep_test=ci_nl, num_lags=max_lag,
             include_C=True, alpha=0.05, stable=True
@@ -118,7 +129,7 @@ def run_comparison(dataset_name, seed=42, nonlinear=False):
         rows.append({"Method": "CDNOTS (nonlinear)", **m_nl})
 
     # --- CDNOTS+ (linear) ---
-    ci_plus = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci_plus = ParCorr(np.zeros((2, 2)), device="cpu")
     res_plus = run_cdnots_plus(
         df=df, indep_test=ci_plus, num_lags=max_lag,
         include_C=True, alpha=0.05
@@ -128,7 +139,7 @@ def run_comparison(dataset_name, seed=42, nonlinear=False):
 
     # --- CDNOTS+ (nonlinear) ---
     if nonlinear:
-        ci_plus_nl = SplitKCIGPU(np.zeros((2, 2)), device="cpu")
+        ci_plus_nl = SplitKCI(np.zeros((2, 2)), device="cpu")
         res_plus_nl = run_cdnots_plus(
             df=df, indep_test=ci_plus_nl, num_lags=max_lag,
             include_C=True, alpha=0.05
@@ -140,7 +151,7 @@ def run_comparison(dataset_name, seed=42, nonlinear=False):
     # Scored on the full ground truth, self-loops included. With the default
     # include_autoreg=True, CEDAR adds a lag-1 self-loop for every variable.
     try:
-        ci_cedar = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+        ci_cedar = ParCorr(np.zeros((2, 2)), device="cpu")
         res_cedar = run_cedar(df, ci_cedar, alpha_cond1=0.01, alpha_cond2=0.01, max_lag=max_lag)
         m = evaluate_graph(res_cedar.cg_tig, gt)
         rows.append({"Method": "CEDAR (linear)", **m})
@@ -151,7 +162,7 @@ def run_comparison(dataset_name, seed=42, nonlinear=False):
     # --- CEDAR (nonlinear) ---
     if nonlinear:
         try:
-            ci_cedar_nl = SplitKCIGPU(np.zeros((2, 2)), device="cpu")
+            ci_cedar_nl = SplitKCI(np.zeros((2, 2)), device="cpu")
             res_cedar_nl = run_cedar(df, ci_cedar_nl, alpha_cond1=0.01, alpha_cond2=0.01, max_lag=max_lag)
             m_nl = evaluate_graph(res_cedar_nl.cg_tig, gt)
             rows.append({"Method": "CEDAR (nonlinear)", **m_nl})
@@ -210,8 +221,8 @@ def run_comparison(dataset_name, seed=42, nonlinear=False):
 # %% [markdown]
 # ## Example 1: 5-Node Nonlinear System (ex1, d=5, T=300)
 #
-# A 5-variable nonlinear system. We run CDNOTS with both a linear CI test (`ParCorrGPU`)
-# and a nonlinear one (`SplitKCIGPU`) to show the importance of matching the test to the data.
+# A 5-variable nonlinear system. We run CDNOTS with both a linear CI test (`ParCorr`)
+# and a nonlinear one (`SplitKCI`) to show the importance of matching the test to the data.
 # Baselines (GES, VARLiNGAM, Granger) all assume linearity.
 
 # %%
@@ -255,13 +266,16 @@ results_henon
 # %% [markdown]
 # ## Do GES, LGES and TGES ever actually differ?
 #
-# On the four datasets above they land on identical graphs, which raises a fair question:
-# what is LGES's extra machinery (SafeInsert, ConservativeInsert) or TGES's tier-orientation
-# pass buying you, if the output never changes?
+# On the four datasets above they land on identical graphs every time, which raises a
+# fair question: what is LGES's extra machinery (SafeInsert, ConservativeInsert) or
+# TGES's tier-orientation pass actually buying you, if the output never changes?
 #
-# That is an artifact of testing on small (d <= 11), clean systems where plain GES's own
-# search already reaches the same fixed point. At larger `d`, lower `T`, or with
-# contemporaneous edges on top of the lagged structure, they diverge.
+# The honest answer from those four examples alone would be "nothing" — but that is an
+# artifact of testing on small (d ≤ 11), clean, low-noise systems where plain GES's
+# own search already reaches the same fixed point. At larger `d`, lower `T` (more noise
+# relative to signal), or with contemporaneous edges added on top of the lagged
+# structure, they diverge. Below: `d=15`, `T=300`, one seed, autoregressive **and**
+# contemporaneous edges mixed in.
 #
 
 # %%
@@ -310,6 +324,17 @@ for name, G in [("GES", G_ges), ("LGES", G_lges), ("TGES", G_tges)]:
 
 print(f"\nGES vs LGES identical? {np.array_equal(G_ges, G_lges)}")
 print(f"LGES vs TGES identical? {np.array_equal(G_lges, G_tges)}")
+
+print("\nedges where GES and LGES disagree:")
+names = df_big.columns.tolist()
+for i in range(15):
+    for j in range(15):
+        for lag in range(2):
+            if G_ges[i, j, lag] != G_lges[i, j, lag]:
+                tag = "TP" if gt_big[i, j, lag] else "FP/FN"
+                print(f"  {names[i]}(t-{lag}) -> {names[j]}:  "
+                      f"GES={G_ges[i,j,lag]}  LGES={G_lges[i,j,lag]}  "
+                      f"truth={gt_big[i,j,lag]} ({tag})")
 
 
 # %% [markdown]
@@ -370,20 +395,20 @@ plt.show()
 #    - **ex1** (nonlinear, d=5): CEDAR (nonlinear) has the highest F1 (0.778), ahead of GES/LGES/TGES (0.636) and CDNOTS/CDNOTS+ with SplitKCI (both 0.571).
 #    - **ex2** (linear VAR, d=6): GES, LGES and TGES tie for the lead at 0.917, ahead of CDNOTS+ and CEDAR (both 0.870) and CDNOTS (0.800).
 #    - **ex3** (cascade, d=11): CEDAR achieves F1=1.000 (CDNOTS+ 0.982, GES/LGES/TGES 0.949, CDNOTS 0.945). Every variable has a lag-1 self-loop in the ground truth, which matches CEDAR's default of adding exactly those.
-#    - **Henon** (nonlinear, d=5): CDNOTS (nonlinear) leads at 0.828. The lag-2 self-terms violate CEDAR's AR(1) assumption (CEDAR 0.560 linear, 0.667 nonlinear).
+#    - **Henon** (nonlinear, d=5): CDNOTS (nonlinear) leads at 0.828. The lag-2 self-terms violate CEDAR's AR(1) assumption (CEDAR 0.560 linear, 0.667 nonlinear). GES, LGES and TGES tie at 0.435, the lowest of any method here, since all three fit a linear-Gaussian score to the Hénon chain's nonlinear coupled dynamics.
 #
 # 2. **CDNOTS+ advantage is dataset-dependent.**
-#    With ParCorr it is ahead of CDNOTS on ex1 (+0.181), ex2 (+0.070) and ex3 (+0.037), and level on Henon (+0.002). With SplitKCI it ties on ex1 and is clearly worse on Henon (0.552 vs 0.828), so the expectation that it helps on correlated features does not hold for this Hénon chain.
+#    With ParCorr it is ahead of CDNOTS on ex1 (+0.181), ex2 (+0.070) and ex3 (+0.037), and level on Henon (+0.002). With SplitKCI it ties on ex1 and is clearly worse on Henon (0.571 vs 0.828), so the expectation that it helps on correlated features does not hold for this Hénon chain.
 #
 # 3. **Nonlinear CI tests strongly help on coupled systems.**
-#    CDNOTS gains +0.196 on ex1 and +0.268 on Henon from switching to SplitKCI. CEDAR gains +0.190 on ex1 and +0.107 on Henon.
+#    CDNOTS gains +0.196 on ex1 and +0.268 on Henon from switching to SplitKCI. CEDAR gains +0.190 on ex1 and +0.107 on Henon: the same pattern, though with only two CI tests per candidate edge the kernel test's benefit on Henon's dense coupling is smaller for CEDAR than for CDNOTS.
 #
 # 4. **CEDAR lag selection uses partial distance correlation.**
 #    `partial_dcor` residualises each target on its own lag-1 via OLS, then computes unbiased dcor against the residual. This removes the target's AR contribution before scoring cross-variable dependence. It assumes AR(1) for the target; results may degrade when the target has AR(p>1) dynamics.
 #
 # 5. **CEDAR self-loops are assumed, not discovered.** With `include_autoreg=True` and `assume_ar1=True` (the defaults) CEDAR adds a lag-1 self-loop for every variable. In ex3 every variable has one, so they are all true positives. In ex1 and ex2, X1 and X2 have no self-loop, so two of them are false positives. In the Hénon chain the lag-1 self-loops are correct but the lag-2 ones are missed. All methods here are evaluated on the full ground truth including self-loops.
 #
-# 6. **GES, LGES and TGES are identical on all four datasets here — but not in general.** All three run on the lag-embedded matrix under the same temporal background knowledge (a variable can only cause another at an equal or later time step). LGES adds SafeInsert and ConservativeInsert on top; TGES adds a tier-based orientation pass on top of LGES. On these four small, clean systems all three land on the same F1/Precision/TPR/SHD, because plain GES's own search already reaches the fixed point the extra machinery is there to reach for it. That is a property of these datasets, not of the methods: at `d=15`, `T=300`, with contemporaneous edges mixed into the lagged structure (see the demonstration above), GES adds 7 spurious edges LGES's ConservativeInsert withholds (F1 0.870 → 0.936, SHD 15 → 7).
+# 6. **GES, LGES and TGES are identical on all four datasets here — but not in general.** All three run on the lag-embedded matrix under the same temporal background knowledge (a variable can only cause another at an equal or later time step). LGES adds SafeInsert and ConservativeInsert on top; TGES adds a tier-based orientation pass on top of LGES. On these four small, clean systems all three land on the same F1/Precision/TPR/SHD, because plain GES's own search already reaches the fixed point the extra machinery is there to reach for it. That is a property of these datasets, not of the methods: at `d=15`, `T=300`, with contemporaneous edges mixed into the lagged structure (see the demonstration above), GES adds 7 spurious edges LGES's ConservativeInsert withholds (F1 0.870 → 0.936, SHD 15 → 7). TGES adds nothing over LGES in that example either: none of the examples in this notebook leaves an undirected edge for its tier pass to resolve.
 #
 # 7. **VARLiNGAM, LASSO-VAR and Granger trail on ex1, ex2 and ex3.** All three reach high recall but poor precision; the noise here is Gaussian, so VARLiNGAM's non-Gaussian identifiability does not hold. LASSO-VAR and Granger return identical graphs because both are `LassoCV` fits of the same VAR. The Hénon chain is the exception: LASSO-VAR (0.566) edges out every ParCorr-based method (CDNOTS 0.560, CDNOTS+ 0.562, CEDAR 0.560), though it stays well below CDNOTS (0.828) and CEDAR (0.667) with SplitKCI.
 #

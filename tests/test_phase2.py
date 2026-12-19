@@ -52,105 +52,105 @@ def _extract_json(output):
     return json.loads(output[output.index("{") :])
 
 
-def test_discover_validate_annotates_persistence():
+def test_discover_validate_annotates_persistence(tmp_path, monkeypatch):
     runner = CliRunner()
-    with runner.isolated_filesystem():
-        _write_csv("data.csv")
-        result = runner.invoke(
-            main,
-            [
-                "--quiet",
-                "-o",
-                "out",
-                "discover",
-                "data.csv",
-                "--json",
-                "--algorithm",
-                "cdnots",
-                "--ci-test",
-                "parcorr-gpu",
-                "--max-lag",
-                "2",
-                "--no-plot",
-                "--validate",
-                "--n-bootstrap",
-                "5",
-            ],
-        )
-        assert result.exit_code == 0, result.output
-        s = _extract_json(result.output)
-        assert "diagnostics" in s and "hub" in s["diagnostics"]
-        assert s["stability"]["n_bootstrap"] == 5
-        assert s["edges"], "expected some edges"
-        for e in s["edges"]:
-            assert "persistence" in e and 0.0 <= e["persistence"] <= 1.0
+    monkeypatch.chdir(tmp_path)
+    _write_csv("data.csv")
+    result = runner.invoke(
+        main,
+        [
+            "--quiet",
+            "-o",
+            "out",
+            "discover",
+            "data.csv",
+            "--json",
+            "--algorithm",
+            "cdnots",
+            "--ci-test",
+            "parcorr-gpu",
+            "--max-lag",
+            "2",
+            "--no-plot",
+            "--validate",
+            "--n-bootstrap",
+            "5",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    s = _extract_json(result.output)
+    assert "diagnostics" in s and "hub" in s["diagnostics"]
+    assert s["stability"]["n_bootstrap"] == 5
+    assert s["edges"], "expected some edges"
+    for e in s["edges"]:
+        assert "persistence" in e and 0.0 <= e["persistence"] <= 1.0
 
 
-def test_validate_rejected_for_grace():
+def test_validate_rejected_for_grace(tmp_path, monkeypatch):
     runner = CliRunner()
-    with runner.isolated_filesystem():
-        _write_csv("data.csv")
-        result = runner.invoke(
-            main,
-            ["-o", "out", "discover", "data.csv", "--algorithm", "grace", "--validate"],
-        )
-        assert result.exit_code != 0
-        assert "not supported for GRACE" in result.output
+    monkeypatch.chdir(tmp_path)
+    _write_csv("data.csv")
+    result = runner.invoke(
+        main,
+        ["-o", "out", "discover", "data.csv", "--algorithm", "grace", "--validate"],
+    )
+    assert result.exit_code != 0
+    assert "not supported for GRACE" in result.output
 
 
-def test_pvalues_rejected_for_grace():
+def test_pvalues_rejected_for_grace(tmp_path, monkeypatch):
     runner = CliRunner()
-    with runner.isolated_filesystem():
-        _write_csv("data.csv")
-        result = runner.invoke(
-            main,
-            ["-o", "out", "discover", "data.csv", "--algorithm", "grace", "--pvalues"],
-        )
-        assert result.exit_code != 0
-        assert "not supported for GRACE" in result.output
+    monkeypatch.chdir(tmp_path)
+    _write_csv("data.csv")
+    result = runner.invoke(
+        main,
+        ["-o", "out", "discover", "data.csv", "--algorithm", "grace", "--pvalues"],
+    )
+    assert result.exit_code != 0
+    assert "not supported for GRACE" in result.output
 
 
-def test_cdnots_forwards_c_preset():
+def test_cdnots_forwards_c_preset(tmp_path, monkeypatch):
     # regression: c_preset was computed by recommend_config and documented in
     # SKILL.md/--c-preset help as applying to CDNOTS, but the cdnots branch of
     # `discover` never forwarded it to run_cdnots -- silently falling back to
     # the function's default preset regardless of --c-preset.
     runner = CliRunner()
-    with runner.isolated_filesystem():
-        T = 200
-        t = np.arange(T)
-        rng = np.random.default_rng(1)
-        x0 = 5 * np.sin(2 * np.pi * t / 50) + 0.05 * t + rng.standard_normal(T)
-        x1 = np.zeros(T)
-        for k in range(1, T):
-            x1[k] = 0.6 * x0[k - 1] + 0.3 * rng.standard_normal()
-        pd.DataFrame({"X0": x0, "X1": x1}).to_csv("data.csv", index=False)
+    monkeypatch.chdir(tmp_path)
+    T = 200
+    t = np.arange(T)
+    rng = np.random.default_rng(1)
+    x0 = 5 * np.sin(2 * np.pi * t / 50) + 0.05 * t + rng.standard_normal(T)
+    x1 = np.zeros(T)
+    for k in range(1, T):
+        x1[k] = 0.6 * x0[k - 1] + 0.3 * rng.standard_normal()
+    pd.DataFrame({"X0": x0, "X1": x1}).to_csv("data.csv", index=False)
 
-        result = runner.invoke(
-            main,
-            [
-                "--quiet",
-                "-o",
-                "out",
-                "discover",
-                "data.csv",
-                "--algorithm",
-                "cdnots",
-                "--ci-test",
-                "parcorr-gpu",
-                "--max-lag",
-                "2",
-                "--no-plot",
-                "--include-c",
-                "--c-preset",
-                "linear+sin",
-            ],
-        )
-        assert result.exit_code == 0, result.output
-        d = os.path.join("out", os.listdir("out")[0])
-        graph = np.load(os.path.join(d, "estimated_graph.npy"))
-        # linear+sin appends 2 C columns; linear (the old silent fallback) is 1.
-        assert graph.shape[0] == 2 + 2  # 2 data vars + 2 C(linear+sin) columns
+    result = runner.invoke(
+        main,
+        [
+            "--quiet",
+            "-o",
+            "out",
+            "discover",
+            "data.csv",
+            "--algorithm",
+            "cdnots",
+            "--ci-test",
+            "parcorr-gpu",
+            "--max-lag",
+            "2",
+            "--no-plot",
+            "--include-c",
+            "--c-preset",
+            "linear+sin",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    d = os.path.join("out", os.listdir("out")[0])
+    graph = np.load(os.path.join(d, "estimated_graph.npy"))
+    # linear+sin appends 2 C columns; linear (the old silent fallback) is 1.
+    assert graph.shape[0] == 2 + 2  # 2 data vars + 2 C(linear+sin) columns
 
 
 def test_pacf_max_lag_not_inflated_on_ar_chain():
@@ -178,7 +178,7 @@ def test_discover_df_returns_graph():
     assert res.cg_tig.shape[2] == 3  # max_lag + 1
 
 
-def test_pvalues_flag_populates_edges():
+def test_pvalues_flag_populates_edges(tmp_path, monkeypatch):
     runner = CliRunner()
     base = [
         "discover",
@@ -192,16 +192,16 @@ def test_pvalues_flag_populates_edges():
         "2",
         "--no-plot",
     ]
-    with runner.isolated_filesystem():
-        _write_csv("data.csv")
-        # default: p-values off (high-dim safeguard) -> all null
-        s0 = _extract_json(runner.invoke(main, ["--quiet", "-o", "o0"] + base).output)
-        assert all(e["pvalue"] is None for e in s0["edges"])
-        # --pvalues: opt in -> at least one real p-value
-        s1 = _extract_json(
-            runner.invoke(main, ["--quiet", "-o", "o1"] + base + ["--pvalues"]).output
-        )
-        assert any(e["pvalue"] is not None for e in s1["edges"])
+    monkeypatch.chdir(tmp_path)
+    _write_csv("data.csv")
+    # default: p-values off (high-dim safeguard) -> all null
+    s0 = _extract_json(runner.invoke(main, ["--quiet", "-o", "o0"] + base).output)
+    assert all(e["pvalue"] is None for e in s0["edges"])
+    # --pvalues: opt in -> at least one real p-value
+    s1 = _extract_json(
+        runner.invoke(main, ["--quiet", "-o", "o1"] + base + ["--pvalues"]).output
+    )
+    assert any(e["pvalue"] is not None for e in s1["edges"])
 
 
 if __name__ == "__main__":

@@ -258,6 +258,23 @@ def test_lag0_dependence_is_marked(method, test):
     plt.close("all")
 
 
+def test_plot_passes_n_jobs_to_pvalues(lagged_df, monkeypatch):
+    """the permutation markers run with the plot's n_jobs."""
+    import causalts.plotting.lagplot as lp
+
+    seen = {}
+    real = lp.compute_lag_pvalues
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(lp, "compute_lag_pvalues", spy)
+    plot_lag_dependence(lagged_df, max_lag=2, alpha=0.1, n_permutations=19, n_jobs=2)
+    assert seen["n_jobs"] == 2 and seen["lag_method"] == "dcor"
+    plt.close("all")
+
+
 @pytest.mark.parametrize("test", ["circular_shift", "permutation", "t_test"])
 @pytest.mark.parametrize("lag0", [False, True])
 def test_pvalue_helper_skips_diagonal(lagged_df, test, lag0):
@@ -587,8 +604,8 @@ def test_adjust_parents_small_candidate_sets():
 
 
 def test_adjust_parents_null_on_persistent_series():
-    # Independent AR(0.95) series: the flexible adjustment alone used to
-    # extrapolate badly across blocks and flag most of these lags.
+    # Independent AR(0.95) series: the flexible adjustment alone extrapolates
+    # badly across blocks and would flag most of these lags.
     rng = np.random.default_rng(0)
     v = rng.standard_normal((800, 3))
     for t in range(1, 800):
@@ -767,9 +784,9 @@ def test_min_score_filters_markers(chain_df):
 
 def test_cedar_lag_importance_uses_readable_layout(lagged_df):
     from causalts import run_cedar
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
-    res = run_cedar(lagged_df, ParCorrGPU(lagged_df.values), max_lag=3)
+    res = run_cedar(lagged_df, ParCorr(lagged_df.values), max_lag=3)
     fig = res.plot_lag_importance(figsize=(5, 5), wrap_labels=6)
     texts = [t.get_text() for t in fig.texts]
     assert "causes" in texts and "targets at time t" in texts
@@ -827,9 +844,9 @@ def test_layout_input_validation(lagged_df):
     with pytest.raises(ValueError, match="positive integer"):
         plot_lag_dependence(lagged_df, max_lag=2, wrap_labels=-1)
     from causalts import run_cedar
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
-    res = run_cedar(lagged_df, ParCorrGPU(lagged_df.values), max_lag=2)
+    res = run_cedar(lagged_df, ParCorr(lagged_df.values), max_lag=2)
     fig = res.plot_lag_importance(figsize=None)
     assert tuple(fig.get_size_inches()) == tuple(plt.rcParams["figure.figsize"])
     plt.close("all")
@@ -894,4 +911,56 @@ def test_private_metric_name_and_seed_none(lagged_df):
     fig = plot_lag_dependence(
         lagged_df, max_lag=2, adjust="parents", alpha=0.05, seed=None
     )
+    plt.close("all")
+
+
+def test_cedar_lag_importance_warns_only_on_visible_clipping(lagged_df):
+    import warnings
+
+    from causalts import run_cedar
+    from causalts.ci_tests import ParCorr
+
+    res = run_cedar(lagged_df, ParCorr(lagged_df.values), max_lag=2)
+    # Tiny negative unbiased-dcor scores (noise around 0) do not warn.
+    res.lag_importance[0, 1, 1] = -0.01
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res.plot_lag_importance(figsize=(5, 5))
+    # A score above the fixed maximum (e.g. lasso) is out of range: warn, same plot.
+    res.lag_importance[0, 1, 2] = 1.7
+    with pytest.warns(UserWarning, match=r"span \[-0.01, 1.7\].*outside"):
+        res.plot_lag_importance(figsize=(5, 5))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res.plot_lag_importance(figsize=(5, 5), maximum=2.0)
+    # The axes round maximum up to y_base: 1.1 with y_base=0.2 draws up to 1.2,
+    # so a 1.15 bar is whole and does not warn.
+    res.lag_importance[0, 1, 2] = 1.15
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fig = res.plot_lag_importance(figsize=(5, 5), maximum=1.1)
+    assert fig.axes[0].get_ylim()[1] == pytest.approx(1.2)
+    # The range in the message is the one the axes use.
+    with pytest.warns(UserWarning, match=r"y-range \[0, 1\]") as rec:
+        fig = res.plot_lag_importance(figsize=(5, 5))
+    assert tuple(fig.axes[0].get_ylim()) == pytest.approx((0.0, 1.0))
+    assert rec
+    # Without y_base no y-limits are set (matplotlib autoscales): no warning.
+    res.lag_importance[0, 1, 2] = 1.7
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res.plot_lag_importance(figsize=(5, 5), y_base=None)
+    # Zooming in ignores the fixed 1.0 placeholder on the lag-0 diagonal and
+    # reports the largest real score.
+    res.lag_importance[0, 1, 2] = 0.3
+    res.lag_importance[0, 1, 1] = 0.0
+    assert res.lag_importance[0, 0, 0] == 1.0
+    real = res.lag_importance.copy()
+    real[np.arange(real.shape[0]), np.arange(real.shape[0]), 0] = np.nan
+    top = np.nanmax(real)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res.plot_lag_importance(figsize=(5, 5), minimum=0.0, maximum=top + 0.01)
+    with pytest.warns(UserWarning, match=rf"span \[.*, {top:.3g}\]"):
+        res.plot_lag_importance(figsize=(5, 5), minimum=-1.0, maximum=top / 2)
     plt.close("all")

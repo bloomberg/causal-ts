@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/lead_lag_profile.ipynb)
+
+# %% [markdown]
 # # Lead-lag profiles: which lag does each edge use, and does it move?
 #
 # Discovery returns one lagged graph, `cg_tig[cause, effect, lag]`, which marks the lags
@@ -53,6 +56,12 @@
 # edges discovery found. Discovery still shapes the result: it picks the edges, and by
 # default the effect's other discovered parents are removed before scoring.
 
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
+
 # %%
 import io
 import urllib.request
@@ -66,7 +75,7 @@ import pandas as pd
 from IPython.display import display
 
 from causalts.cedar import run_cedar
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 from causalts.experimental.leadlag import (
     GENERATORS,
     lag_instability,
@@ -98,7 +107,7 @@ for t in range(6, T):
     x[t, 3] += 0.7 * x[t - true_lag_cd[t], 2]
 df = pd.DataFrame(x, columns=["a", "b", "c", "d"])
 
-res = run_cedar(df, PartialCorr(np.ascontiguousarray(df.values)), max_lag=6)
+res = run_cedar(df, ParCorr(np.ascontiguousarray(df.values)), max_lag=6)
 g = np.asarray(res.cg_tig)
 print("discovered (cause, effect, graph lag):",
       [(df.columns[i], df.columns[j], int(k)) for i, j, k in zip(*np.nonzero(g))

@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/elbe_river.ipynb)
+
+# %% [markdown]
 # # Real-World Discovery: Elbe River Network
 #
 # This notebook applies GRACE to real river flow data from the Elbe River main branch — a benchmark from the [CausalRivers](https://github.com/CausalRivers/causalrivers) dataset.
@@ -30,6 +33,14 @@
 # The next cell downloads the CausalRivers data (`product.zip`, about 130 MB, from the project's GitHub release) into `CAUSALRIVERS_DIR` (default `/tmp/causalrivers`) if it is not already there.
 #
 # **Caution:** the river graph ships as a Python pickle, and `pickle.load` can execute arbitrary code. Only load the file from the official CausalRivers release, and do not point `CAUSALRIVERS_DIR` at a copy from an untrusted source.
+#
+# Needs the `grace` extra (PyTorch and Lightning): `pip install "causalts[grace]"`.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[grace] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import os

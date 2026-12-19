@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import numbers
 import warnings
 
 import numpy as np
@@ -15,6 +16,8 @@ from .._warnings import external_stacklevel
 from ..ci_tests.cit_test import CIUntestableError, sample_adequate
 from ..utils.helpers import normalize_nullable_numeric
 from .lag_selection import (
+    LAG_METHODS,
+    T_TEST_LAG_METHODS,
     compute_lag_importance,
     compute_lag_pvalues,
     select_all_significant_lags,
@@ -64,12 +67,13 @@ def _compute_children_mask(
     include_lag0: bool,
     direction_method: str = "dcor",
     data: np.ndarray | None = None,
+    c_start: int | None = None,
 ) -> np.ndarray:
     """Identify potential children of each variable.
 
     Returns a boolean mask where ``mask[i, j] = True`` means variable i
-    is a potential child of variable j (so i should NOT be tested as a
-    cause of j, and should NOT appear in the conditioning set for j's causes).
+    is a potential child of variable j (so i should not be tested as a
+    cause of j, and should not appear in the conditioning set for j's causes).
 
     Parameters
     ----------
@@ -83,7 +87,24 @@ def _compute_children_mask(
         a single fixed lag rather than max over all lags.
     data : ndarray, shape (T, d), optional
         Required when ``direction_method="cross_lag"``.
+    c_start : int, optional
+        Index of the first C (nonstationarity) column. C columns are exogenous
+        causes, never children: their rows of the mask are cleared. Without
+        this, a C node that drives a trending variable scores low as a cause
+        and high as an effect, and the filter dropped every C -> X edge.
     """
+    mask = _children_mask(
+        lag_importance, direction_threshold, include_lag0, direction_method, data
+    )
+    if c_start is not None:
+        mask[c_start:, :] = False
+    return mask
+
+
+def _children_mask(
+    lag_importance, direction_threshold, include_lag0, direction_method, data
+):
+    """Children mask of :func:`_compute_children_mask`, before the C rows."""
     if direction_method == "cross_lag":
         if data is None:
             raise ValueError("data must be provided for direction_method='cross_lag'")
@@ -122,6 +143,18 @@ def _compute_children_mask(
                 if ratio > direction_threshold:
                     mask[i, j] = True
     return mask
+
+
+def _max_trend_corr(x: np.ndarray) -> float:
+    """Largest |corr(column, time index)| over the columns of ``x`` (NaN-aware)."""
+    t = np.arange(x.shape[0], dtype=float)
+    best = 0.0
+    for col in x.T:
+        ok = np.isfinite(col)
+        if ok.sum() < 3 or np.ptp(col[ok]) == 0:
+            continue
+        best = max(best, abs(np.corrcoef(col[ok], t[ok])[0, 1]))
+    return best
 
 
 def _warn_max_prune_path(value):
@@ -230,8 +263,13 @@ class Cedar:
     lag_method : str
         Lag importance method: ``"partial_dcor"`` (default, unbiased dcor on
         X_j(t) residualised on X_j(t-1) — best lag accuracy for hub graphs),
-        ``"dcor"`` (unbiased U-centered), ``"pearson"``,
-        or ``"lasso"`` (LassoCV per pair, matching SyPI Mastakouri et al. 2021).
+        ``"dcor"`` (unbiased U-centered), ``"dcor_biased"``, ``"pearson"``,
+        ``"lasso"`` (LassoCV per pair, the lag score of SyPI, Mastakouri et
+        al. 2021), or a callable ``metric(source, target) -> float``.
+        ``"dcor_biased"``, ``"lasso"`` and a callable have no asymptotic null,
+        so they need ``lag_pvalue_method="circular_shift"`` or
+        ``"permutation"``. (SyPI itself takes the largest-coefficient lag
+        with no significance test; Cedar always tests the lags.)
     lag_pvalue_method : str
         Lag significance testing: ``"t_test"`` (default, ~200x faster,
         no permutation), ``"circular_shift"`` (proper for AR data),
@@ -244,7 +282,10 @@ class Cedar:
         Data normalization: ``"minmax"``, ``"zscore"``, or ``None`` (``False`` is
         accepted as ``None``).
     filter_children : bool
-        Filter potential children using asymmetric dcor.
+        Drop a candidate cause that looks like a child of the effect (an
+        asymmetry ratio above ``direction_threshold``, see
+        ``direction_method``) from its tests and conditioning sets.
+        Required edges are exempt.
     direction_threshold : float
         Threshold ratio for child filtering.
     direction_method : str
@@ -271,12 +312,69 @@ class Cedar:
         With ``multi_lag``: ``"first"`` keeps the first accepted lag per pair,
         ``"all"`` keeps every accepted lag.
     target_var : str or None, default None
-        Column of ``df`` to discover the causes and effects of. Only the pairs
-        involving it are tested (O(d)). ``None`` runs full discovery.
+        Column of ``df`` to discover the causes of. Only edges into it are
+        searched (O(d)); its effects are not (lag selection also scores the
+        target's outgoing pairs, but only for ``filter_children``). ``None``
+        runs full discovery.
     n_jobs : int
-        Parallelism for lag importance computation.
+        Threads for the lag importance scores and the resampling lag
+        p-values.
     verbose : bool
         Enable debug logging.
+    forbidden : list of tuple, optional
+        Deprecated (warns): use ``knowledge=CausalKnowledge().forbid_edge(...)``.
+        ``(cause, effect, lag)`` triples of edges never added; ``lag=None``
+        forbids the pair at every lag. See :func:`run_cedar`.
+    required : list of tuple, optional
+        Deprecated (warns): use ``knowledge=CausalKnowledge().require_edge(...)``.
+        ``(cause, effect, lag)`` triples added to the graph whatever the CI
+        tests say and never pruned; ``lag=None`` adds every lag 1..max_lag.
+        See :func:`run_cedar`.
+    knowledge : CausalKnowledge, optional
+        Edge constraints, compiled once and merged with ``forbidden`` /
+        ``required``. A ``require_edge(..., quantifier="any")`` pair has
+        every lag of its range tested and always keeps one (see
+        :func:`run_cedar`). Path constraints and self-pair constraints raise.
+    impute : str or None, default None
+        Missing-value strategy: ``None`` / ``"pairwise_complete"`` (drop NaN
+        rows per CI test), ``"var_em"`` (one VAR-EM fill before lag
+        selection) or ``"mi"`` (experimental: CI tests pooled over multiple
+        imputations; lag selection uses the observed data). See
+        :func:`run_cedar`.
+    impute_kwargs : dict, optional
+        Keyword arguments for the imputer (``var_em`` or ``mi``).
+    include_C : bool, default False
+        Append nonstationarity (C node) columns, built from ``c_preset`` or
+        ``c_array``, before normalization. C is a cause only, at lag 0 only,
+        never an effect. Lag 0 is then scored in lag selection, but X-X lag 0
+        is still searched only with ``include_lag0``.
+    c_preset : str, default ``"linear"``
+        C basis preset (as in ``run_cdnots``): ``"linear"``,
+        ``"linear+quad"``, ``"linear+sin"``, ``"linear+exp"``, ``"step"``,
+        ``"step+linear"``. Also names the columns of ``c_array``.
+    c_array : ndarray, optional
+        Custom C basis, shape ``(T,)`` or ``(T, k)``; replaces the
+        ``c_preset`` basis.
+    include_autoreg : bool, default True
+        Add self-loops ``Xi(t-k) -> Xi(t)`` for ``k = 1..`` each variable's
+        AR order (see ``assume_ar1``), except forbidden ones. They are not
+        CI tested and never pruned.
+    assume_ar1 : bool, default True
+        ``True``: AR order 1 for every variable, no estimation. ``False``:
+        estimate each variable's AR order (0..max_lag) by BIC; order 0 adds
+        no self-loop, and order >= 2 makes Cond2 condition on the deeper
+        lags and is reported in ``CedarResult.ar_violations``.
+    lag_filter : {None, "ar_relative"}, default None
+        ``"ar_relative"`` drops, before the lag significance tests, every
+        candidate cause whose peak lag importance for an effect is below
+        ``lag_filter_frac`` times the effect's own peak self-lag importance.
+        With ``lag_method="partial_dcor"`` (the default) the effect is first
+        residualised on its own lag 1, so its self-lag importance is close to
+        0 and the filter removes almost nothing (a warning says so); use it
+        with a score that keeps the self-lag, such as ``"dcor"``.
+    lag_filter_frac : float, default 0.95
+        Share of the effect's self-lag importance a cause must reach under
+        ``lag_filter="ar_relative"``.
     """
 
     def __init__(
@@ -320,8 +418,29 @@ class Cedar:
     ):
         if not isinstance(df, pd.DataFrame):
             raise TypeError("df must be a pandas DataFrame")
+        if isinstance(max_lag, bool) or not isinstance(max_lag, numbers.Integral):
+            raise TypeError(
+                f"max_lag must be an integer, got {type(max_lag).__name__} "
+                f"{max_lag!r}"
+            )
         if max_lag < 1:
             raise ValueError("max_lag must be >= 1")
+        if lag_pvalue_method in ("circular_shift", "permutation") and (
+            isinstance(n_permutations, bool)
+            or not isinstance(n_permutations, numbers.Integral)
+        ):
+            raise TypeError(
+                f"n_permutations must be an integer, got "
+                f"{type(n_permutations).__name__} {n_permutations!r}"
+            )
+        if any(
+            isinstance(dt, pd.api.extensions.ExtensionDtype) for dt in df.dtypes
+        ) and bool(df.isna().to_numpy().any()):
+            # Nullable numeric columns holding pd.NA cannot be cast to float
+            # (run() failed with "float() argument must be ... not 'NAType'");
+            # convert them as run_cedar does. Frames without missing values
+            # are left as they are.
+            df = normalize_nullable_numeric(df)
         _IMPUTE_CHOICES = {None, "pairwise_complete", "var_em", "mi"}
         if impute not in _IMPUTE_CHOICES:
             raise ValueError(f"impute must be one of {_IMPUTE_CHOICES}, got {impute!r}")
@@ -335,6 +454,18 @@ class Cedar:
         ):
             if value not in choices:
                 raise ValueError(f"{name} must be one of {choices}, got {value!r}")
+        if not callable(lag_method) and lag_method not in LAG_METHODS:
+            raise ValueError(
+                f"lag_method must be one of {LAG_METHODS} or a callable, "
+                f"got {lag_method!r}"
+            )
+        if lag_pvalue_method == "t_test" and (
+            callable(lag_method) or lag_method not in T_TEST_LAG_METHODS
+        ):
+            raise ValueError(
+                "lag_pvalue_method='t_test' has no null distribution for "
+                f"lag_method={lag_method!r}; use 'circular_shift' or 'permutation'"
+            )
         if target_var is not None and target_var not in df.columns:
             raise ValueError(
                 f"target_var {target_var!r} is not a column of df; "
@@ -533,6 +664,16 @@ class Cedar:
         _LAG_FILTER_CHOICES = {None, "ar_relative"}
         if lag_filter not in _LAG_FILTER_CHOICES:
             raise ValueError(f"lag_filter must be one of {_LAG_FILTER_CHOICES}")
+        if lag_filter == "ar_relative" and lag_method == "partial_dcor":
+            warnings.warn(
+                "lag_filter='ar_relative' compares each cause with the effect's "
+                "own self-lag importance, which lag_method='partial_dcor' "
+                "residualises away (the effect is regressed on its own lag 1 "
+                "first), so the filter removes almost nothing; use a "
+                "lag_method that keeps the self-lag, such as 'dcor'.",
+                UserWarning,
+                stacklevel=external_stacklevel(),
+            )
         self.lag_filter = lag_filter
         self.lag_filter_frac = lag_filter_frac
 
@@ -705,6 +846,9 @@ class Cedar:
                 C_data = C_data.reshape(-1, 1)
             n_c = C_data.shape[1]
             if self.c_array is not None:
+                from ..cdnots.phase3_utils import _check_c_array_length
+
+                _check_c_array_length(C_data.shape[0], T)
                 # Custom array: use preset labels where available, fall back to C1/C2/...
                 preset_labels = _C_PRESET_LABELS.get(self.c_preset, [])
                 c_names = [
@@ -812,20 +956,6 @@ class Cedar:
                     if lag_importance[c, e, lags_slice].max() < threshold:
                         lag_importance[c, e, :] = 0.0
 
-        if self.verbose:
-            logger.info("Phase 0: Lag significance (%s)...", self.lag_pvalue_method)
-
-        lag_pvalues = compute_lag_pvalues(
-            data,
-            lag_importance,
-            self.max_lag,
-            method=self.lag_pvalue_method,
-            n_permutations=self.n_permutations,
-            include_lag0=_include_lag0,
-            n_jobs=self.n_jobs,
-            target_col=target_col,
-        )
-
         # Under include_C, cells that are not real lag-selection hypotheses are
         # left out of the BH-FDR family of both selections below (single-lag
         # and multi_lag share it): every cell involving a C column, whose
@@ -838,11 +968,35 @@ class Cedar:
         # lag 0 the strongest, and blanking dropped real lagged edges).
         not_hypotheses = None
         if self.include_C and c_start < d:
-            not_hypotheses = np.zeros(lag_pvalues.shape, dtype=bool)
+            not_hypotheses = np.zeros(lag_importance.shape, dtype=bool)
             not_hypotheses[c_start:, :, :] = True
             not_hypotheses[:, c_start:, :] = True
             if not self.include_lag0:
                 not_hypotheses[:c_start, :c_start, 0] = True
+
+        if self.verbose:
+            logger.info("Phase 0: Lag significance (%s)...", self.lag_pvalue_method)
+
+        # The resampling tests rerun the lag score on every shuffle, so they
+        # skip the cells that are not hypotheses (importance 0 -> untested)
+        # and report them as NaN; the cheap t-test still scores them.
+        resampling = self.lag_pvalue_method != "t_test"
+        pv_importance = lag_importance
+        if resampling and not_hypotheses is not None:
+            pv_importance = np.where(not_hypotheses, 0.0, lag_importance)
+        lag_pvalues = compute_lag_pvalues(
+            data,
+            pv_importance,
+            self.max_lag,
+            method=self.lag_pvalue_method,
+            n_permutations=self.n_permutations,
+            include_lag0=_include_lag0,
+            n_jobs=self.n_jobs,
+            target_col=target_col,
+            lag_method=self.lag_method,
+        )
+        if resampling and not_hypotheses is not None:
+            lag_pvalues[not_hypotheses] = np.nan
 
         selected_lags = select_lags(
             lag_importance,
@@ -851,6 +1005,44 @@ class Cedar:
             include_lag0=_include_lag0,
             exclude_mask=not_hypotheses,
         )
+
+        # Phase 0 keeping no lagged X-X pair means no CI test runs and the graph
+        # has no cross edges. It happens silently on strongly trending data:
+        # partial_dcor scores a trend-dominated source against the target's
+        # AR(1) residual (roughly a first difference), which scores ~0 everywhere.
+        # Independent series also select nothing, and that is the right answer,
+        # so warn only when some observed series trends (|corr(x, t)| > 0.5).
+        xx = selected_lags[:c_start, :c_start].copy()
+        np.fill_diagonal(xx, np.nan)
+        if (
+            c_start > 1
+            and np.isnan(xx).all()
+            and _max_trend_corr(data[:, :c_start]) > 0.5
+        ):
+            # C -> X candidates are still tested, and required= edges are still
+            # added (and may be tested), so only the plain case runs no CI test.
+            if n_c:
+                found = "can only discover C -> X edges"
+            elif self._required:
+                found = "discovers no cross-variable edges"
+            else:
+                found = "runs no CI test and discovers no cross-variable edges"
+            if self._required:
+                found += " beyond the required= ones"
+            advice = (
+                "the C node does not prevent it; consider differencing the data "
+                "first, or CDNOTS"
+                if n_c
+                else "consider detrending or differencing the data first, or "
+                "CDNOTS with its C node"
+            )
+            warnings.warn(
+                "Cedar lag selection kept no lagged pair between observed "
+                f"variables, so Cedar {found}. This happens with strongly "
+                f"trending series; {advice}.",
+                UserWarning,
+                stacklevel=external_stacklevel(),
+            )
 
         # Post-selection corrections for C nodes
         # ─────────────────────────────────────
@@ -922,6 +1114,7 @@ class Cedar:
                 _include_lag0,
                 direction_method=self.direction_method,
                 data=data if self.direction_method == "cross_lag" else None,
+                c_start=c_start if self.include_C else None,
             )
 
         # --- Phase 1-3: CI testing ---
@@ -934,6 +1127,9 @@ class Cedar:
         pval_matrix = np.ones((d, d, self.max_lag + 1))
         tested = np.zeros((d, d, self.max_lag + 1), dtype=bool)
         n_tests = 0
+        self._lag_tests = {}  # (cause, effect, lag) -> (p_cond1, p_cond2) or None
+        self._mci_removed = {}  # (cause, effect, lag) -> MCI p-value
+        self._excluded = {}  # (cause, effect) -> "children" | "samples"
 
         if target_col is not None:
             target_indices = [target_col]
@@ -964,6 +1160,7 @@ class Cedar:
             ar_order_by_col[col] = p
             ar_order_cache[col] = p
 
+        self._short_window_targets = []
         for target_idx in target_indices:
             causes, lags_found, strengths, pvals_c1, tests_done = self._discover_target(
                 target_idx,
@@ -982,6 +1179,7 @@ class Cedar:
                 val_matrix[cause_idx, target_idx, lag] = strength
                 pval_matrix[cause_idx, target_idx, lag] = pv
                 tested[cause_idx, target_idx, lag] = True
+        self._warn_short_window(data.shape[0])
 
         # --- Phase 1.5: Autoregressive self-loops ---
         ar_violations_dict: dict[str, float] = {}
@@ -1099,6 +1297,17 @@ class Cedar:
             knowledge_unsupported=knowledge_unsupported,
         )
         result.searched_mask = self._searched_mask(d, c_start, target_col)
+        # Per-cell test outcomes for explain_edge (one small dict entry per CI
+        # test already run).
+        result.lag_tests = dict(self._lag_tests)
+        result.mci_removed = dict(self._mci_removed)
+        result.excluded_pairs = dict(self._excluded)
+        result.alpha_mci = (
+            self._alpha_mci if self._alpha_mci is not None else self.alpha_cond2
+        )
+        result.multi_lag = bool(self.multi_lag)
+        result.sweep_all_lags = bool(self.sweep_all_lags)
+        result.multi_lag_keep = self.multi_lag_keep
         result.searches_lag0 = bool(self.include_lag0)
         result.knowledge_plan = self.knowledge_plan
         self._attach_impute_info(result, mi_frames)
@@ -1329,42 +1538,64 @@ class Cedar:
     def _estimate_ar_order(self, data: np.ndarray, col: int, st: int, end: int) -> int:
         """Select AR order for variable ``col`` via BIC.
 
-        Fits AR(0) through AR(max_lag) by OLS and returns the order that
-        minimises BIC = T·log(RSS/T) + k·log(T).  This is more conservative
-        than sequential CI tests at a fixed alpha because the log(T) penalty
-        adapts to sample size — at T=300 a spurious AR(2) term must reduce
-        residual variance enough to offset log(300)≈5.7 in BIC units, which
-        genuine AR(1) noise rarely achieves.  Returns 0 if even AR(1) is not
-        justified (no self-loop added).
+        Fits AR(0) through AR(max_lag) by OLS, each with an intercept and on
+        the same rows, and returns the order that minimises
+        BIC = n·log(RSS/n) + k·log(n) over all of them (``k`` lag
+        coefficients; the intercept is common to every fit).  This is more
+        conservative than sequential CI tests at a fixed alpha because the
+        log(n) penalty adapts to sample size — at n=300 a spurious AR(2) term
+        must reduce residual variance enough to offset log(300)≈5.7 in BIC
+        units, which genuine AR(1) noise rarely achieves.  Returns 0 if even
+        AR(1) is not justified (no self-loop added).
+
+        The intercept matters: min-max data have mean near 0.5, and AR(k)
+        fits without one (as before) pushed the order up or down.
         """
         T_eff = end - st
         if T_eff < 10:
             return 0
         y = data[st:end, col]
+        k_max = min(self.max_lag, st)  # lags must stay inside the data
+        if k_max < 1:
+            return 0
+        X = np.column_stack([data[st - j : end - j, col] for j in range(1, k_max + 1)])
+        valid = ~np.isnan(X).any(axis=1) & ~np.isnan(y)
+        n = int(valid.sum())
+        if n < 10:
+            return 0
+        y, X = y[valid], X[valid]
 
-        # AR(0) baseline: intercept only
-        rss0 = float(np.sum((y - np.mean(y)) ** 2))
-        best_bic = T_eff * np.log(max(rss0, 1e-12) / T_eff)
-        best_p = 0
-
-        for k in range(1, self.max_lag + 1):
-            lags = [data[st - j : end - j, col] for j in range(1, k + 1)]
-            if any(len(c) < T_eff for c in lags):
+        best_bic, best_p = np.inf, 0
+        for k in range(0, k_max + 1):
+            if n < k + 3:
                 break
-            X = np.column_stack(lags)
-            valid = ~np.isnan(X).any(axis=1) & ~np.isnan(y)
-            n = int(valid.sum())
-            if n < k + 2:
-                break
-            coef, *_ = np.linalg.lstsq(X[valid], y[valid], rcond=None)
-            rss = float(np.sum((y[valid] - X[valid] @ coef) ** 2))
+            A = np.column_stack([np.ones(n), X[:, :k]])
+            coef, *_ = np.linalg.lstsq(A, y, rcond=None)
+            rss = float(np.sum((y - A @ coef) ** 2))
             bic = n * np.log(max(rss, 1e-12) / n) + k * np.log(n)
             if bic < best_bic:
-                best_bic = bic
-                best_p = k
-            else:
-                break  # BIC worsened — stop
+                best_bic, best_p = bic, k
         return best_p
+
+    def _warn_short_window(self, T):
+        """One UserWarning naming the targets whose lag window left too few rows.
+
+        Their causes were not tested at all (no CI test ran for them), so an
+        empty parent set there says nothing about the data.
+        """
+        skipped = self._short_window_targets
+        if not skipped:
+            return
+        names = ", ".join(f"{name!r} (largest lag {w})" for name, w in skipped)
+        warnings.warn(
+            f"Cedar tested no causes of {len(skipped)} target(s): {names}. With "
+            f"T={T} rows, T - 2 * (largest lag) - 2 leaves at most 10 rows for "
+            "the CI tests, so these targets are skipped and their parents come "
+            "back empty. Use a longer series or a smaller max_lag (or "
+            "sweep_all_lags=False).",
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
 
     def _discover_target(
         self,
@@ -1388,6 +1619,7 @@ class Cedar:
         valid_mask = ~np.isnan(w)
         valid_mask[target_idx] = False
         if children_mask is not None:
+            before = valid_mask.copy()
             valid_mask &= ~children_mask[:, target_idx]
             # Required edges must not be blocked by the children filter
             for ci, ei, _lag in self._required:
@@ -1396,6 +1628,9 @@ class Cedar:
             for ci, ei in self._required_any:
                 if ei == target_idx:
                     valid_mask[ci] = True
+            # Why a candidate was never tested, read by explain_edge.
+            for ci in np.flatnonzero(before & ~valid_mask):
+                self._excluded[(int(ci), target_idx)] = "children"
 
         candidate_indices = np.where(valid_mask)[0]
         if len(candidate_indices) == 0:
@@ -1410,6 +1645,8 @@ class Cedar:
         st = w_max + 1
         end = T - w_max - 1
         if end <= st + 10:
+            for ci in candidate_indices:
+                self._excluded[(int(ci), target_idx)] = "samples"
             if self.verbose:
                 logger.warning(
                     "Target %s: not enough samples after lagging "
@@ -1418,6 +1655,8 @@ class Cedar:
                     st,
                     end,
                 )
+            # Collected for one UserWarning after Phase 1 (see _warn_short_window).
+            self._short_window_targets.append((self._var_names[target_idx], w_max))
             return [], [], [], [], 0
 
         # AR check cache (one per candidate variable)
@@ -1495,9 +1734,15 @@ class Cedar:
                     ar_order=ar_order,
                 )
                 if result is None:
+                    self._lag_tests[(cand_idx, target_idx, w_i)] = None  # untestable
                     continue
                 p_c1, rho, p_c2, td = result
                 tests_done += td
+                # Cond1 / Cond2 outcome per tested cell, read by explain_edge.
+                self._lag_tests[(cand_idx, target_idx, w_i)] = (
+                    float(p_c1),
+                    float(p_c2),
+                )
                 if any_lags is not None:
                     self._any_scores[(cand_idx, target_idx)][w_i] = (p_c1, rho, np.nan)
                     self._any_cond2[(cand_idx, target_idx)][w_i] = p_c2
@@ -1604,7 +1849,7 @@ class Cedar:
         # the original SyPI paper).  Shift = w_i - w_k - 1 intentionally places X_k
         # one step before its direct causal time (t-w_k-1 instead of t-w_k).  This
         # preserves the SyPI property that indirect causes fail Cond2: for an indirect
-        # path X_i → X_k → Y, the path X_i(t-w_i-1) → X_k(t-w_k) → Y(t) is NOT fully
+        # path X_i → X_k → Y, the path X_i(t-w_i-1) → X_k(t-w_k) → Y(t) is not fully
         # blocked by X_k(t-w_k-1), so Cond2 sees residual dependence and rejects the
         # edge.  Using t-w_k instead would block this path and cause Cond2 to pass for
         # indirect causes too, flooding the graph with FPs.
@@ -1862,6 +2107,7 @@ class Cedar:
                 self._mci_added.append((ci, ei, keep, sc[0]))
 
         for cause_idx, target_idx, lag, p_val in removals:
+            self._mci_removed[(cause_idx, target_idx, lag)] = float(p_val)
             graph[cause_idx, target_idx, lag] = 0
             val_matrix[cause_idx, target_idx, lag] = 0.0
             if self.verbose:
@@ -1936,7 +2182,8 @@ def run_cedar(
         Threshold for independence test (Cond2).
     lag_method : str
         Lag importance method: ``"partial_dcor"`` (default), ``"dcor"``,
-        ``"pearson"``, or ``"lasso"``.  See :class:`Cedar` for details.
+        ``"dcor_biased"``, ``"pearson"``, ``"lasso"`` or a callable.  See
+        :class:`Cedar` for details.
     lag_pvalue_method : str, default ``"t_test"``
         Lag significance testing: ``"t_test"``, ``"circular_shift"`` or
         ``"permutation"`` (legacy). See :class:`Cedar` for details.
@@ -1967,10 +2214,11 @@ def run_cedar(
     multi_lag_keep : str, default ``"first"``
         With ``multi_lag``: ``"first"`` or ``"all"`` accepted lags per pair.
     target_var : str or None, default None
-        Column of ``df`` to discover the causes and effects of (O(d)).
-        ``None`` runs full discovery.
+        Column of ``df`` to discover the causes of: only edges into it are
+        searched (O(d)), not its effects. ``None`` runs full discovery.
     n_jobs : int
-        Parallelism for lag computation.
+        Threads for the lag importance scores and the resampling lag
+        p-values.
     verbose : bool
         Enable logging.
     forbidden : list of tuple, optional
@@ -2020,7 +2268,7 @@ def run_cedar(
         (:func:`causalts.imputation.mi_impute`), every Cond1 / Cond2 / MCI
         test run on each and pooled
         (:class:`~causalts.ci_tests.mi_pooled.MIPooledCIT`; Rubin's rules for
-        ``ParCorrGPU``, experimental pooled p-values for the nonlinear tests,
+        ``ParCorr``, experimental pooled p-values for the nonlinear tests,
         see ``run_cdnots``). Lag selection
         runs on the observed data, so its uncertainty and any selection error
         caused by the gaps are not propagated. GCM / PCM moment pooling is
@@ -2038,9 +2286,10 @@ def run_cedar(
     include_C : bool, default False
         Append a nonstationarity time-index variable (C node) to the data
         before discovery. C is treated as a pure cause — it is tested as a
-        potential cause of every X_j but never as an effect. Forces
-        ``include_lag0=True`` so the contemporaneous C(t) → X_j(t) edge
-        can be detected.
+        potential cause of every X_j but never as an effect. Lag selection
+        then scores lag 0 so the contemporaneous C(t) → X_j(t) edge can be
+        detected; X-X lag-0 edges are still searched only with
+        ``include_lag0``.
     c_preset : str, default ``'linear'``
         C basis preset. Same options as in ``run_cdnots``:
         ``'linear'``, ``'linear+quad'``, ``'linear+sin'``, ``'linear+exp'``,
@@ -2056,6 +2305,17 @@ def run_cedar(
         When ``True`` (default): add lag-1 self-loops for all variables,
         no order detection. When ``False``: use BIC (T·log(RSS/T) + k·log(T))
         to select AR order per variable.
+    lag_filter : {None, "ar_relative"}, default None
+        ``"ar_relative"`` drops, before the lag significance tests, every
+        candidate cause whose peak lag importance for an effect is below
+        ``lag_filter_frac`` times the effect's own peak self-lag importance.
+        With ``lag_method="partial_dcor"`` (the default) the effect is first
+        residualised on its own lag 1, so its self-lag importance is close to
+        0 and the filter removes almost nothing (a warning says so); use it
+        with a score that keeps the self-lag, such as ``"dcor"``.
+    lag_filter_frac : float, default 0.95
+        Share of the effect's self-lag importance a cause must reach under
+        ``lag_filter="ar_relative"``.
 
     Returns
     -------

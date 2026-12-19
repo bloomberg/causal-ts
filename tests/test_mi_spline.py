@@ -13,8 +13,8 @@ import causalts.imputation._spline as spl
 from causalts.cdnots.phase3_utils import run_cdnots
 from causalts.cedar.discovery import run_cedar
 from causalts.ci_tests.mi_pooled import MIPooledCIT
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
-from causalts.ci_tests.pyRcot_gpu import RCOTGPU
+from causalts.ci_tests.parcorr import ParCorr
+from causalts.ci_tests.rcot import RCoT
 from causalts.imputation import mi_impute
 from causalts.tigramite_discovery import run_pcmciplus
 
@@ -59,7 +59,7 @@ def test_var_default_unchanged():
     for fa, fb in zip(a, b):
         pd.testing.assert_frame_equal(fa, fb)
         assert "mi_spline" not in fa.attrs
-    # values from the BVAR imputer before the spline option, same call
+    # values from feat/mi-ci-wrapper at 06a668e7, same call
     want = [-60.125912503339364, -54.44123301097268, -55.4931150283242]
     got = [float(f.to_numpy().sum()) for f in a]
     assert got == pytest.approx(want, rel=1e-10)
@@ -161,8 +161,8 @@ def test_forced_linear_spline_matches_var(monkeypatch):
 
 
 def test_forced_linear_spline_calibration_matches_var(monkeypatch):
-    # Small conditional-independence null (x _||_ y | z, 40% gaps in z),
-    # pooled ParCorr: the linear-only spline rejects like the VAR imputer.
+    # Small null (x _||_ y | z, 40% gaps in z), pooled ParCorr: the
+    # linear-only spline rejects like the VAR imputer.
     monkeypatch.setattr(spl, "_SPLINE_NL_MAXLAG", -1)
     rej = {"var": 0, "spline": 0}
     R = 30
@@ -176,7 +176,7 @@ def test_forced_linear_spline_calibration_matches_var(monkeypatch):
         df = pd.DataFrame(obs)
         for model in rej:
             fr = _quiet(mi_impute, df, m=5, seed=r, n_lags=1, n_sweeps=30, model=model)
-            w = MIPooledCIT(ParCorrGPU(np.zeros((4, 3)), device="cpu"), m=5)
+            w = MIPooledCIT(ParCorr(np.zeros((4, 3)), device="cpu"), m=5)
             w.set_mi_data(obs, [f.to_numpy() for f in fr])
             rej[model] += w(0, 1, [2])[0] < 0.05
     assert rej["spline"] <= 4 and rej["var"] <= 4
@@ -282,7 +282,7 @@ def test_discovery_entry_points_reject_spline(runner):
     if runner == "pcmciplus":
         pytest.importorskip("tigramite")
     df = _nonlin(2, T=80, rate=0.2)
-    rcot = RCOTGPU(np.zeros((10, 3)), device="cpu")
+    rcot = RCoT(np.zeros((10, 3)), device="cpu")
     kw = {**FAST, "model": "spline", "pooling": "d2"}
     with pytest.raises(ValueError, match="standalone"):
         if runner == "cdnots":

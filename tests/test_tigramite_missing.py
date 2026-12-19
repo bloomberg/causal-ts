@@ -12,7 +12,7 @@ import pytest
 
 pytest.importorskip("tigramite")
 
-from causalts.ci_tests import ParCorrGPU  # noqa: E402
+from causalts.ci_tests import ParCorr  # noqa: E402
 from causalts.tigramite_discovery import (  # noqa: E402
     _missing_sentinel,
     _to_tigramite_df_missing,
@@ -68,7 +68,7 @@ def test_missing_recovers_lagged_chain_with_causalts_ci_test(runner):
     G, _ = runner(
         _mcar(_lagged_chain()),
         tau_max=2,
-        ci_test=ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ci_test=ParCorr(np.zeros((2, 2)), device="cpu"),
         impute="pairwise_complete",
     )
     assert _cross_edges(G) == TRUE_EDGES
@@ -92,7 +92,7 @@ def test_adapter_drops_the_same_samples_as_tigramite(x_lag):
 
     df = _mcar(_lagged_chain(T=300), frac=0.15)
     tig = _to_tigramite_df_missing(df, "pairwise_complete", "test")
-    adapter = CITestAdapter(ParCorrGPU(np.zeros((2, 2)), device="cpu"))
+    adapter = CITestAdapter(ParCorr(np.zeros((2, 2)), device="cpu"))
     adapter.set_dataframe(tig)
     tau_max = 2
     X, Y, Z = [(0, -x_lag)], [(2, 0)], [(1, 0), (1, -1)]
@@ -121,7 +121,7 @@ def test_adapter_sample_selection_matches_tigramite(cut_off, z_lag):
     if cut_off == "tau_max" and z_lag > 1:
         pytest.skip("tigramite reads before the series start here")
     ref = tig.construct_array(X, Y, Z, tau_max=1, cut_off=cut_off)[0]
-    adapter = CITestAdapter(ParCorrGPU(np.zeros((2, 2)), device="cpu"))
+    adapter = CITestAdapter(ParCorr(np.zeros((2, 2)), device="cpu"))
     adapter.set_dataframe(tig)
     ours = adapter._get_array(X, Y, Z, tau_max=1, cut_off=cut_off)[0]
     np.testing.assert_array_equal(ours, ref)
@@ -130,7 +130,7 @@ def test_adapter_sample_selection_matches_tigramite(cut_off, z_lag):
     # The MI adapter builds its arrays with the same method.
     values = df.to_numpy()
     mi = _MICITestAdapter(
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"), values, [values] * 2, m=2, seed=0
+        ParCorr(np.zeros((2, 2)), device="cpu"), values, [values] * 2, m=2, seed=0
     )
     obs, _ = mi._array_on(mi._observed, X, Y, Z, 1, cut_off)
     np.testing.assert_array_equal(obs, ref)

@@ -1,18 +1,22 @@
 version: 2
 
+# Same Python and docs toolchain as the strict build in .github/workflows/docs-build.yml
+# (Sphinx 9.2 in docs/constraints.txt needs Python 3.13+), so a clean -W build
+# there means the published build resolves cross-references the same way.
+# Keep the two in step when you bump either.
 build:
   os: ubuntu-22.04
   tools:
-    python: "3.12"
+    python: "3.13"
+  jobs:
+    # pip needs -c for the constraints file, which python.install can't pass.
+    # `grace`: autodoc imports GRACE's torch-based helpers (prepare_data).
+    install:
+      - python -m pip install --upgrade pip
+      - >-
+        python -m pip install -c docs/constraints.txt -r docs/requirements.txt
+        ".[dowhy,grace]"
 
 sphinx:
   configuration: docs/conf.py
   fail_on_warning: false
-
-python:
-  install:
-    - requirements: docs/requirements.txt
-    - method: pip
-      path: .
-      extra_requirements:
-        - dowhy

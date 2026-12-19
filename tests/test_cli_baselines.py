@@ -378,6 +378,22 @@ def test_cli_nan_without_impute_errors(tmp_path, ex2_nan):
     assert isinstance(res.exception, SystemExit)  # clean CLI error, no traceback
 
 
+@pytest.mark.parametrize(
+    "algo, strategy",
+    [("lasso-var", "var_em"), ("cdnots", "var_em"), ("cdnots", "mi")],
+)
+def test_cli_impute_all_nan_column_is_clean_error(tmp_path, ex2_nan, algo, strategy):
+    # A column with no observed value cannot be imputed: a CLI error, no traceback.
+    df = ex2_nan.copy()
+    df[df.columns[-1]] = np.nan
+    csv = tmp_path / "all_nan.csv"
+    df.to_csv(csv, index=False)
+    res = _discover(tmp_path, csv, "-a", algo, "--max-lag", "2", "--impute", strategy)
+    assert res.exit_code == 1, res.output
+    assert isinstance(res.exception, SystemExit)
+    assert f"no observed values in column(s) [{df.columns[-1]!r}]" in res.output
+
+
 @pytest.mark.parametrize("strategy", ["pairwise_complete", "causal_iterative"])
 def test_cli_rejects_other_impute(tmp_path, ex2_csv, strategy):
     res = _discover(tmp_path, ex2_csv, "-a", "lges", "--impute", strategy)
@@ -491,6 +507,7 @@ def test_candidate_cdnots_result_keep_path(ex2, cdnots_with_c):
     assert kept.shape == (7, 7, 3)
 
 
+@pytest.mark.grace
 def test_candidate_cdnots_result_with_observed_column_named_like_c():
     """CDNOTS lists observed columns only; one may be named like a C node."""
     from causalts.grace.runners import _check_candidate_graph, run_grace, run_reap
@@ -596,3 +613,16 @@ def test_baseline_names_in_sync():
 def test_cli_rejects_a_lag_list_that_aliases_slots(tmp_path, ex2_csv, lags):
     res = _discover(tmp_path, ex2_csv, "-a", "cdnots", "--lag-list", lags)
     assert res.exit_code == 2 and "--lag-list" in res.output
+
+
+def test_varlingam_warns_when_bic_fits_fewer_lags():
+    import warnings
+
+    X = pd.DataFrame(np.random.default_rng(0).laplace(size=(400, 3)))
+    with pytest.warns(UserWarning, match=r"selected 1 lag\(s\).*max_lag=3"):
+        G, coef, _ = varlingam_discovery(X, max_lag=3)
+    # Warning only: the unfitted lags stay zero, as before.
+    assert not coef[:, :, 2:].any() and G.shape == (3, 3, 4)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        varlingam_discovery(X, max_lag=1)

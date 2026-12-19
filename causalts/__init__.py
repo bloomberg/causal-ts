@@ -88,16 +88,18 @@ _LAZY_ATTRS = {
     "run_reap": "causalts.grace.runners",
 }
 
-# Subpackages that used to be bound as attributes of ``causalts`` as a side
-# effect of the eager imports above.  Keeps ``causalts.grace`` and
-# ``causalts.plotting`` resolving without importing them up front.
+# Subpackages resolved lazily as attributes of ``causalts``.  Keeps
+# ``causalts.grace`` and ``causalts.plotting`` resolving without importing
+# them up front.
 _LAZY_SUBMODULES = (
+    "baselines",
     "cdnots",
     "cedar",
     "ci_tests",
     "feature_selection",
     "grace",
     "inspection",
+    "lges",
     "plotting",
     "tigramite_discovery",
     "utils",
@@ -108,6 +110,11 @@ def __getattr__(name):
     """Import a lazily-exposed attribute or subpackage on first access (PEP 562)."""
     import importlib
 
+    if name == "__all__":
+        # Lazy (PEP 562), so the real torch import check runs only when asked
+        # for, e.g. by ``from causalts import *`` (which loads GRACE anyway), never
+        # on ``import causalts``. Not cached: a later torch install is seen.
+        return _export_names(check_import=True)
     if name in _LAZY_SUBMODULES:
         value = importlib.import_module(f"{__name__}.{name}")
     elif name in _LAZY_ATTRS:
@@ -119,20 +126,46 @@ def __getattr__(name):
 
 
 def __dir__():
-    return sorted(__all__)
+    import sys
+
+    names = _export_names(check_import=False)  # cheap: never imports torch
+    # A torch import that already failed in this process (cached by the
+    # backend, if loaded) means the GRACE names would only raise.
+    backend = sys.modules.get("causalts.ci_tests._backend")
+    if backend is not None and backend._torch_import_error is not None:
+        names = sorted(set(names) - _TORCH_ONLY)
+    return names
 
 
-# Explicit __all__ so that ``from causalts import *`` still exports the lazy
-# names; star-import consults __all__ and never triggers __getattr__ without it.
-# Import helpers and the incidentally-bound submodule ``tigramite_discovery``
-# are not public API.
+# ``__all__`` (served by __getattr__) lists the lazy names so that ``from
+# causalts import *`` still exports them; star-import consults __all__ and never
+# triggers __getattr__ for names it doesn't list. Import helpers and the
+# incidentally-bound submodule ``tigramite_discovery`` are not public API.
 _NOT_EXPORTED = {
     "TYPE_CHECKING",
     "PackageNotFoundError",
     "version",
     "tigramite_discovery",
 }
-__all__ = sorted(
+# GRACE's neural entry points need torch and Lightning. When either is missing,
+# or installed but fails to import, they are left out of ``__all__``; explicit
+# access still works and a call raises the "GRACE needs PyTorch" ImportError.
+# REAP, ``run_cdnots_gated(refine="shrink")`` and ``causalts.grace`` need neither.
+_TORCH_ONLY = {
+    "run_stability_selection",
+    "run_grace",
+}
+
+
+def _grace_installed():
+    from .utils._optional import _installed  # stdlib-only: no torch import
+
+    return _installed("torch") and _installed("pytorch_lightning")
+
+
+# Snapshot at import time: submodules imported later bind as globals and must
+# not join the public names.
+_EXPORT_BASE = frozenset(
     (
         ({name for name in globals() if not name.startswith("_")} - _NOT_EXPORTED)
         | set(_LAZY_ATTRS)
@@ -140,3 +173,21 @@ __all__ = sorted(
     )
     - _NOT_EXPORTED
 )
+
+
+def _export_names(check_import):
+    """Public names; GRACE's only when torch and Lightning are installed and,
+    with ``check_import``, both actually import (torch's attempt is cached)."""
+    ok = _grace_installed()
+    if ok and check_import:
+        import importlib
+
+        from .ci_tests._backend import _import_torch
+
+        ok = _import_torch() is None
+        if ok:
+            try:  # e.g. a torch / Lightning version mismatch
+                importlib.import_module("pytorch_lightning")
+            except Exception:  # noqa: BLE001 - installed but broken
+                ok = False
+    return sorted(_EXPORT_BASE if ok else _EXPORT_BASE - _TORCH_ONLY)

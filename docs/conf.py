@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import os
+import subprocess
 import sys
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
@@ -21,6 +22,29 @@ except PackageNotFoundError:
     release = "0.0.0"
 version = release
 
+
+def _git_short_sha():
+    """Short SHA of the commit being built, or "" when it can't be found."""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+        return out.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        # No git binary or not a checkout (e.g. an sdist): fall back to the
+        # commit Read the Docs reports, if any.
+        return os.environ.get("READTHEDOCS_GIT_COMMIT_HASH", "")[:7]
+
+
+git_short_sha = _git_short_sha()
+# Landing-page footer ("Last updated: {sub-ref}`today`"): month and year only.
+today_fmt = "%B %Y"
+
 extensions = [
     "myst_nb",
     "sphinx_design",
@@ -38,15 +62,7 @@ myst_enable_extensions = [
     "attrs_inline",
     "dollarmath",
     "amsmath",
-    # Enables the ``{sub-ref}`today``` role used for the front-page
-    # "Last updated" stamp, so the date tracks the build instead of
-    # being hand-edited (and going stale).
-    "substitution",
 ]
-
-# Format for the front-page "Last updated" stamp -> e.g. "August 2026".
-today_fmt = "%B %Y"
-
 myst_heading_anchors = 3
 
 # myst-nb: don't execute notebooks on build
@@ -66,14 +82,25 @@ autoapi_member_order = "groupwise"
 autoapi_add_toctree_entry = False
 # Deprecated shim that re-defines CIT_Base; documenting it makes every
 # ``CIT_Base`` type reference ambiguous.
-autoapi_ignore = ["*migrations*", "*/ci_tests/cit_base.py"]
-suppress_warnings = ["autoapi.python_import_resolution"]
+# ``cedar/legacy.py`` keeps the deprecated SYPI entry point for backward
+# compatibility only. Private modules (leading underscore) are left in the
+# build on purpose; they are not listed in the navigation (no
+# ``private-members`` option). Names a public module only re-exports (e.g.
+# ``plot_graph``) are not indexed without AutoAPI's ``imported-members``.
+autoapi_ignore = ["*migrations*", "*/ci_tests/cit_base.py", "*/cedar/legacy.py"]
+# ``design.card_legacy``: the index cards use the ``^^^``/``+++`` separators,
+# which sphinx-design >= 0.8 deprecates in favour of ``card-header`` /
+# ``card-footer``. Those directives don't exist before 0.8, and 0.8 needs
+# Python >= 3.11, so the legacy syntax keeps the docs buildable on 3.10.
+suppress_warnings = ["autoapi.python_import_resolution", "design.card_legacy"]
 
 # Napoleon (numpy-style docstrings)
 napoleon_numpy_docstring = True
 napoleon_google_docstring = False
-# NumPy "Attributes" sections become :ivar: fields, not ``.. attribute::`` objects
-# that collide with the attributes autoapi documents on the same page.
+# Render ``Attributes`` docstring sections as ``:ivar:`` fields instead of
+# ``.. attribute::`` directives. AutoAPI already documents dataclass fields as
+# attributes, so the directive form registered every field twice ("duplicate
+# object description") and made cross-references to them ambiguous.
 napoleon_use_ivar = True
 # The curated docs/api/*.md pages render autodoc entries without re-registering
 # them; the autoapi pages stay the canonical cross-reference targets.
@@ -102,9 +129,10 @@ html_show_sourcelink = False
 
 # The announcement banner is raw HTML injected verbatim into *every* page, so a
 # relative href only resolves from the root document -- from examples/index.html
-# it pointed at examples/examples/... and 404'd. The link target is filled in
-# per page from ``pathto`` in ``_localize_announcement`` below; this literal is
-# the root-relative fallback for the (unused) case where no context is present.
+# the old ``getting_started/index.html`` pointed at examples/getting_started/...
+# and 404'd. The link target is filled in per page from ``pathto`` in
+# ``_localize_announcement`` below; this literal is the root-relative fallback
+# for the (unused) case where no context is present.
 ANNOUNCEMENT_TARGET = "examples/ci_test_selection"
 ANNOUNCEMENT_LEAD = (
     "🚀 New in v0.28 — <code>run_grace</code> / <code>run_reap</code> graph "
@@ -155,7 +183,7 @@ html_theme_options = {
     "show_toc_level": 2,
     "show_nav_level": 2,
     "footer_start": ["copyright", "prev-next"],
-    "footer_end": ["sphinx-version", "theme-version"],
+    "footer_end": ["build-info", "sphinx-version", "theme-version"],
     "primary_sidebar_end": [],
     "secondary_sidebar_items": ["page-toc", "edit-this-page"],
     "use_edit_page_button": True,
@@ -173,6 +201,8 @@ html_context = {
     "github_repo": "causal-ts",
     "github_version": "main",
     "doc_path": "docs",
+    # Shown in the footer by _templates/build-info.html.
+    "git_short_sha": git_short_sha,
 }
 
 
@@ -193,6 +223,44 @@ def _localize_announcement(app, pagename, templatename, context, doctree):
     context["theme_announcement"] = ANNOUNCEMENT_HTML.format(
         link=pathto(ANNOUNCEMENT_TARGET)
     )
+
+
+def setup(app):
+    _sync_notebooks(app)
+    _no_attribute_fallback_for_type_fields(app)
+    app.connect("html-page-context", _localize_announcement)
+    app.connect("html-page-context", _fix_edit_page_source)
+
+
+def _no_attribute_fallback_for_type_fields(app):
+    """Stop bare words in parameter types from fuzzy-matching class attributes.
+
+    Napoleon turns ``x : ndarray, shape (d, d, max_lag+1)`` into a type field,
+    and the Python domain makes a ``class`` cross-reference of every word in it.
+    When no class matches, Sphinx falls back to ``data`` and then to *any*
+    attribute with that name in the whole package (searchmode 1), so ``d``
+    linked to an unrelated dataclass field, or warned "more than one target
+    found" when several classes have a ``d`` field. A word in a type field names
+    a type, so keep the class and module-level ``data`` (type alias) lookups and
+    drop only the attribute fallback for these fuzzy type references. Explicit
+    roles such as :attr:`Foo.d` are unaffected.
+    """
+    from sphinx.domains.python import PythonDomain
+
+    class _PythonDomain(PythonDomain):
+        def resolve_xref(self, env, fromdocname, builder, typ, target, node, cont):
+            if typ == "class" and node.get("refspecific"):
+                mod, cls = node.get("py:module"), node.get("py:class")
+                if not (
+                    self.find_obj(env, mod, cls, target, "class", 1)
+                    or self.find_obj(env, mod, cls, target, "data", 1)
+                ):
+                    return None
+            return super().resolve_xref(
+                env, fromdocname, builder, typ, target, node, cont
+            )
+
+    app.add_domain(_PythonDomain, override=True)
 
 
 def _fix_edit_page_source(app, pagename, templatename, context, doctree):
@@ -244,7 +312,14 @@ def _sync_notebooks(app):
             if dst.is_symlink():
                 dst.unlink()
             if not dst.exists() or src.stat().st_mtime > dst.stat().st_mtime:
-                shutil.copy2(src, dst)
+                # A notebook links docs images as ../docs/_static/... so they
+                # show on GitHub and in Jupyter; from the copy in docs/examples/
+                # the same image is ../_static/...
+                text = src.read_text(encoding="utf-8")
+                dst.write_text(
+                    text.replace("../docs/_static/", "../_static/"), encoding="utf-8"
+                )
+                shutil.copystat(src, dst)
 
     # tutorial.ipynb sits at the repo root and is referenced as ../tutorial
     tut_src = repo_root / "tutorial.ipynb"
@@ -254,9 +329,3 @@ def _sync_notebooks(app):
             tut_dst.unlink()
         if not tut_dst.exists() or tut_src.stat().st_mtime > tut_dst.stat().st_mtime:
             shutil.copy2(tut_src, tut_dst)
-
-
-def setup(app):
-    _sync_notebooks(app)
-    app.connect("html-page-context", _localize_announcement)
-    app.connect("html-page-context", _fix_edit_page_source)

@@ -34,34 +34,9 @@ from causalts.cdnots.skeleton_discovery import (
     skeleton_discovery_pervar,
 )
 from causalts.cdnots.uc_sepset import uc_sepset
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 from causalts.feature_selection import select_features
-
-
-def _stationary_scp(d, T, seed, max_lag=1, contemp_fraction=0.0):
-    """Stationary linear-Gaussian SCP: random lagged (and lag-0) edges, no trend."""
-    rng = np.random.default_rng(seed)
-    lagged = np.zeros((d, d))
-    if max_lag >= 1:
-        mask = rng.random((d, d)) < 1.5 / d
-        lagged[mask] = rng.choice([-1, 1], mask.sum()) * rng.uniform(
-            0.2, 0.4, mask.sum()
-        )
-        np.fill_diagonal(lagged, rng.uniform(0.2, 0.5, d))
-        rho = np.abs(np.linalg.eigvals(lagged)).max()
-        if rho >= 0.9:
-            lagged *= 0.9 / rho
-    contemp = np.zeros((d, d))  # contemp[i, j]: X_i(t) -> X_j(t), i < j
-    upper = np.triu(rng.random((d, d)) < contemp_fraction, k=1)
-    contemp[upper] = rng.choice([-1, 1], upper.sum()) * rng.uniform(
-        0.4, 0.8, upper.sum()
-    )
-    x = np.zeros((T + 100, d))
-    for t in range(1, T + 100):
-        x[t] = x[t - 1] @ lagged + rng.standard_normal(d)
-        for j in range(d):
-            x[t, j] += x[t, :j] @ contemp[:j, j]
-    return {"df": pd.DataFrame(x[100:], columns=[f"X{i}" for i in range(d)])}
+from causalts.synthetic_data.synthetic_datasets import generate_scp
 
 
 def _c_adjacent(res):
@@ -77,7 +52,7 @@ def _c_adjacent(res):
 def _run(fn, df, num_lags):
     return fn(
         df,
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         num_lags=num_lags,
         include_C=True,
         alpha=0.05,
@@ -91,12 +66,12 @@ def test_c_is_rarely_adjacent_on_stationary_data(fn, num_lags):
     flagged = 0
     for seed in range(5):
         if num_lags == 0:
-            b = _stationary_scp(5, 500, seed, max_lag=0, contemp_fraction=0.5)
+            b = generate_scp(5, 500, seed, max_lag=0, contemp_fraction=0.5)
         else:
-            b = _stationary_scp(5, 500, seed, max_lag=1)
+            b = generate_scp(5, 500, seed, max_lag=1)
         flagged += int(_c_adjacent(_run(fn, b["df"], num_lags)).sum())
     # 5 variables x 5 seeds at alpha = 0.05: a handful of false positives at
-    # most. CDNOTS+ used to flag all 25.
+    # most, not all 25.
     assert flagged <= 3, flagged
 
 
@@ -173,10 +148,10 @@ def test_multi_column_c_preset_is_tested_too():
     # Two C columns (linear + sine): both lag-0 C nodes must be screened.
     flagged = 0
     for seed in range(3):
-        b = _stationary_scp(5, 500, seed, max_lag=1)
+        b = generate_scp(5, 500, seed, max_lag=1)
         res = run_cdnots_plus(
             b["df"],
-            ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+            ParCorr(np.zeros((2, 2)), device="cpu"),
             num_lags=1,
             include_C=True,
             c_preset="linear+sin",
@@ -283,7 +258,7 @@ def test_required_edge_lands_on_the_right_node_with_two_c_columns(fn):
     knowledge = CausalKnowledge().add_required_edge("A", "B", cause_lag=1, effect_lag=0)
     res = fn(
         df,
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         num_lags=1,
         include_C=True,
         c_preset="linear+sin",
@@ -304,7 +279,7 @@ def test_forbidden_c_to_x_removes_the_edge(fn):
     bk = BackgroundKnowledge().add_forbidden_by_pattern("^X2$", "^X0$")
     res = fn(
         df,
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         num_lags=0,
         include_C=True,
         alpha=0.01,
@@ -332,7 +307,7 @@ def test_lag_verification_conditions_on_c():
     _keep_only(cg, [(1, 3), (1, 6), (1, 2), (0, 2)])
     out, stats = lag_verification_pass(
         cg,
-        ParCorrGPU(data, device="cpu"),
+        ParCorr(data, device="cpu"),
         alpha=0.05,
         num_lags=2,
         include_C=True,
@@ -357,7 +332,7 @@ def test_select_features_reads_c_edges_from_a_cdnots_result(c_kw, expected):
     df = pd.DataFrame(x, columns=["A", "B", "Z"])
     res = run_cdnots_plus(
         df,
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         num_lags=1,
         include_C=True,
         show_progress=False,
@@ -379,7 +354,7 @@ def test_forbidden_c_edge_keeps_the_ci_separation(fn):
     bk = BackgroundKnowledge().add_forbidden_by_pattern("^X2$", "^X0$")
     res = fn(
         df,
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         num_lags=0,
         include_C=True,
         alpha=0.01,
@@ -410,7 +385,7 @@ def test_forbidden_c_edges_keep_the_ci_separation_for_the_sepset_rule():
     bk.add_forbidden_by_pattern("^X4$", "^X2$")
     g = cdnots_discovery(
         df,
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         num_lags=0,
         include_C=True,
         alpha=0.001,
@@ -433,7 +408,7 @@ def test_knowledge_removed_c_edge_is_no_collider_evidence():
     bk = BackgroundKnowledge().add_forbidden_by_pattern("^X2$", "^X0$")
     res = cdnots_discovery(
         df,
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         num_lags=0,
         include_C=True,
         alpha=0.01,
@@ -580,7 +555,7 @@ def test_collider_vote_conditions_on_c_parents(seed):
     df = pd.DataFrame(x, columns=["X0", "X1", "X2"])
     res = run_cdnots_plus(
         df,
-        ParCorrGPU(df.values, device="cpu"),
+        ParCorr(df.values, device="cpu"),
         num_lags=1,
         alpha=0.01,
         include_C=True,

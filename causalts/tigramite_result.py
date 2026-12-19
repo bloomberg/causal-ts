@@ -19,12 +19,11 @@ import tigramite (an optional extra); running an algorithm without it raises
 from __future__ import annotations
 
 import numbers
-import warnings
 
 import numpy as np
 import pandas as pd
 
-from .result import CausalResult, _resolve_var_names
+from .result import CausalResult
 
 #: Algorithm name -> (wrapper in causalts.tigramite_discovery, the wrapper
 #: parameter a generic ``alpha`` sets).
@@ -60,11 +59,87 @@ TIGRAMITE_CI_TESTS = (
 )
 
 
-def is_tigramite_ci_test(name) -> bool:
-    """Whether ``name`` is a CI test tigramite implements natively."""
-    return isinstance(name, str) and (
-        name.lower().replace("-", "_") in TIGRAMITE_CI_TESTS
+#: Prefix that selects tigramite's own test of a name, e.g. ``"tigramite:parcorr"``.
+TIGRAMITE_PREFIX = "tigramite:"
+
+
+def tigramite_alternative(name):
+    """``"tigramite:<name>"`` when error messages can suggest tigramite's test
+    of ``name``, else None: tigramite has no such test, or the wrappers refuse
+    it (``cmiknn_mixed`` needs a data-type mask they do not pass)."""
+    native = str(name).strip().lower().replace("-", "_")
+    if native in TIGRAMITE_CI_TESTS and native != "cmiknn_mixed":
+        return TIGRAMITE_PREFIX + native
+    return None
+
+
+#: tigramite's ParCorr (the RPCMCI and J-PCMCI+ default; PCMCI, PCMCI+ and
+#: LPCMCI default to the causal-ts ``"parcorr"``).
+TIGRAMITE_PARCORR = TIGRAMITE_PREFIX + "parcorr"
+
+
+def resolve_pcmci_ci_test(name):
+    """``(provider, name)`` for a CI-test name given to the PCMCI wrappers.
+
+    A causal-ts registry name or alias (``"parcorr"``, ``"cmiknn"``,
+    ``"cmiknn-mixed"``, ``"kci"``, ...) is ``("causal-ts", registry name)``:
+    the causal-ts test, run through an adapter. ``"tigramite:<name>"`` is
+    ``("tigramite", <name>)``, tigramite's own test, for any name in
+    :data:`TIGRAMITE_CI_TESTS` (hyphens or underscores, any case). A name
+    only tigramite has (``"gpdc"``, ``"robust_parcorr"``, ...) is tigramite's
+    without the prefix too.
+
+    Raises
+    ------
+    ValueError
+        For a name neither registry knows.
+    """
+    if not isinstance(name, str):
+        raise TypeError(f"CI-test name must be a string, got {type(name).__name__}")
+    key = name.strip()
+    if key.lower().startswith(TIGRAMITE_PREFIX):
+        native = key[len(TIGRAMITE_PREFIX) :].strip().lower().replace("-", "_")
+        if native not in TIGRAMITE_CI_TESTS:
+            raise ValueError(
+                f"Unknown tigramite CI test {name!r}. tigramite's tests: "
+                + ", ".join(TIGRAMITE_PREFIX + t for t in TIGRAMITE_CI_TESTS)
+            )
+        return "tigramite", native
+    from .ci_tests import list_ci_tests, resolve_ci_test
+
+    try:
+        return "causal-ts", resolve_ci_test(key).name
+    except ValueError:
+        pass
+    native = key.lower().replace("-", "_")
+    # A case or underscore variant of a causal-ts name ("Parcorr",
+    # "cmiknn_mixed") must not quietly run tigramite's test of that name.
+    ours = {n.replace("-", "_"): n for n in list_ci_tests(aliases=True)}
+    if native in ours:
+        alt = tigramite_alternative(native)
+        hint = f"; use {alt!r} for tigramite's test" if alt else ""
+        raise ValueError(
+            f"CI test {name!r}: causal-ts names are lower case, with hyphens "
+            f"({ours[native]!r}){hint}"
+        )
+    if native in TIGRAMITE_CI_TESTS:
+        return "tigramite", native
+    raise ValueError(
+        f"Unknown CI test {name!r}. causal-ts tests: "
+        f"{', '.join(sorted(list_ci_tests()))}; tigramite's: "
+        + ", ".join(TIGRAMITE_PREFIX + t for t in TIGRAMITE_CI_TESTS)
     )
+
+
+def is_tigramite_ci_test(name) -> bool:
+    """Whether the PCMCI wrappers run tigramite's own test for ``name``
+    (see :func:`resolve_pcmci_ci_test`); False for objects and unknown names."""
+    if not isinstance(name, str):
+        return False
+    try:
+        return resolve_pcmci_ci_test(name)[0] == "tigramite"
+    except ValueError:
+        return False
 
 
 def _result_data(df, impute, impute_kwargs, tig_df=None):
@@ -85,31 +160,6 @@ def _result_data(df, impute, impute_kwargs, tig_df=None):
     from .imputation import var_em_impute
 
     return var_em_impute(df, **dict(impute_kwargs or {}))
-
-
-def unresolved_marks(marks, names, present=None) -> list[dict]:
-    """Every adjacency ``marks`` leaves without a direction, once each.
-
-    ``{"a", "b", "lag", "mark"}`` per adjacency; a lag-0 one is listed from its
-    first end only. With ``present`` (a binary ``[cause, effect, lag]`` graph),
-    only the adjacencies it does not hold are listed: LPCMCI's ``o->``
-    rendered as an arrow is left out, while an ``o-o``, ``x-x`` or ``<->`` (an
-    adjacency a latent common cause explains, no direct edge either way) is
-    listed.
-    """
-    marks = np.asarray(marks)
-    g = None if present is None else np.asarray(present).astype(bool)
-    out = []
-    for i, j, k in zip(*np.nonzero(~np.isin(marks, _DEFINITE_MARKS))):
-        if k == 0 and i > j:
-            continue
-        if g is not None and i < g.shape[0] and j < g.shape[1] and k < g.shape[2]:
-            if g[i, j, k] or (k == 0 and g[j, i, 0]):
-                continue
-        out.append(
-            {"a": names[i], "b": names[j], "lag": int(k), "mark": str(marks[i, j, k])}
-        )
-    return out
 
 
 def _search_domain(shape, info):
@@ -190,11 +240,11 @@ class TigramiteResult(CausalResult):
     Notes
     -----
     :meth:`tetrad_filter`, :meth:`pds_filter` and :meth:`deconfound` work on
-    ``cg_tig``. A lag-0 ``o-o`` (PCMCI+'s unorientable pair) is not in
-    ``cg_tig``: they warn that it is not tested, and the filters keep it in
-    the marks. PAG-specific marks (``o->``, ``<-o``, ``<->``, ``x-x``,
-    endpoint conflicts such as ``x->``, a lagged ``o-o``) make them raise
-    ``ValueError``.
+    ``cg_tig``. A lag-0 ``o-o`` (PCMCI+'s unorientable pair) is handled as for
+    a CDNOTS CPDAG: they warn that it is neither tested nor removed, and it
+    stays in the marks. PAG-specific marks (``o->``, ``<-o``, ``<->``,
+    ``x-x``, endpoint conflicts such as ``x->``, a lagged ``o-o``) make them
+    raise ``ValueError``.
     """
 
     def __init__(self, cg_tig, df, info):
@@ -207,16 +257,11 @@ class TigramiteResult(CausalResult):
         self.val_matrix = self.info.get("val_matrix")
         # The compiled knowledge= constraints PCMCI(+) enforced, or None.
         self.knowledge_plan = self.info.get("knowledge_plan")
-        # to_marks / to_binary / plot read the marks from here; graph_raw is
-        # an alias, so filters (tetrad_filter, ...) update both.
-        marks = self.info.get("graph_raw")
-        if marks is not None:
-            marks = np.asarray(marks)
-            if marks.dtype.kind == "S":
-                marks = marks.astype(str)
-        self.graph_marks = marks
-        # cg_tig renders o-> as directed and drops lag-0 o-o / x-x and <->:
-        # the DoWhy bridge must not read it as a DAG.
+        # CausalResult.to_marks / to_binary / plot read the marks from here;
+        # graph_raw is an alias, so filters (tetrad_filter, ...) update both.
+        self.graph_marks = self.info.get("graph_raw")
+        # cg_tig renders o-> as directed and drops lag-0 o-o / x-x and <->: the DoWhy
+        # bridge must not read it as a DAG.
         self.bridge_policy = "refuse"
         self.searched_mask = _search_domain(self.cg_tig.shape, self.info)
         self.untestable_mask = _untestable(self.cg_tig.shape, self.info)
@@ -225,94 +270,48 @@ class TigramiteResult(CausalResult):
         self._scm_cache = {}
 
     @property
-    def bridge_policy(self):
-        """How the DoWhy bridge treats unresolved marks: ``"refuse"`` (default),
-        ``"drop_unresolved"`` or ``None``. Changing it clears the fitted-SCM cache,
-        so the next ``fit_scm()`` / ``counterfactual()`` uses the new policy."""
-        return self._bridge_policy
-
-    @bridge_policy.setter
-    def bridge_policy(self, value):
-        self._bridge_policy = value
-        cache = getattr(self, "_scm_cache", None)
-        if cache:
-            cache.clear()
-
-    @property
     def graph_raw(self):
         """Tigramite's edge marks (alias of :attr:`graph_marks`)."""
         return self.graph_marks
 
-    # ------------------------------------------------------------------
-    # Rendering: the marks are the full graph, cg_tig its binary rendering
-    # ------------------------------------------------------------------
-
-    def plot(self, var_names=None, undirected=None, **kwargs):
-        """Draw the discovered graph.
-
-        Left unset, ``undirected`` draws tigramite's marks (:meth:`to_marks`),
-        so unresolved links stay visible. ``"bidirected"`` or ``"drop"``
-        draw :meth:`to_binary` with that policy.
-        """
-        if undirected is None and self.graph_marks is not None:
-            from .plotting._core import plot_graph
-
-            return plot_graph(
-                graph=self.to_marks(),
-                var_names=_resolve_var_names(
-                    var_names, getattr(self, "var_names", None)
-                ),
-                **kwargs,
-            )
-        return super().plot(var_names=var_names, undirected=undirected, **kwargs)
-
-    def to_marks(self):
-        """Tigramite's edge marks (a copy), ``o-o``, ``x-x``, ``o->``, ``<->`` included."""
-        if self.graph_marks is None:
-            return super().to_marks()
-        return np.array(self.graph_marks, copy=True)
-
-    def to_binary(self, undirected=None, conflict=None):
-        """Binary ``[cause, effect, lag]`` rendering of the discovered graph.
-
-        With no arguments this returns :attr:`cg_tig`. Otherwise the lag-0
-        ``o-o`` (``undirected``) and ``x-x`` (``conflict``, default: as
-        ``undirected``) pairs are rendered from the marks as ``"bidirected"``
-        (symmetric 1s) or ``"drop"``; every other cell comes from ``cg_tig``.
-        """
-        if undirected is None and conflict is None:
-            return self.cg_tig
-        if self.graph_marks is None:
-            return super().to_binary(undirected=undirected, conflict=conflict)
-        undirected = undirected or "bidirected"
-        if undirected not in ("bidirected", "drop"):
+    def _refuse_unresolved(self, what):
+        """Raise if ``what`` (a ``cg_tig`` post-processor) would misread marks."""
+        self._require_complete_data(what)
+        marks = getattr(self, "graph_marks", None)
+        if marks is None:
+            return
+        marks = np.asarray(marks).astype(str)
+        bad = ~np.isin(marks, _DEFINITE_MARKS)
+        if marks.ndim == 3 and marks.shape[2]:
+            # A lag-0 o-o (PCMCI+'s unorientable pair) is handled as for a
+            # CDNOTS CPDAG: the base class warns that it is neither tested nor
+            # removed, and keeps it in the marks.
+            bad[:, :, 0] &= marks[:, :, 0] != "o-o"
+        if bad.any():
+            found = sorted({str(m) for m in marks[bad]})
+            n = int(bad.sum())
             raise ValueError(
-                f"undirected must be 'bidirected' or 'drop', got {undirected!r}"
+                f"{what} works on the binary graph cg_tig, which reads o-> as a "
+                "definite parent and cannot hold <->, x-x or conflict marks, but "
+                f"this {self.method or 'tigramite'} result has {n} such marks "
+                f"({', '.join(found)}; see to_marks()). It runs on results whose "
+                "marks are --> or lag-0 o-o."
             )
-        if conflict is not None and conflict not in ("drop", "bidirected"):
+
+    def _require_complete_data(self, what):
+        """The bridge and the filters fit models on ``_df``: it must be complete.
+
+        With ``impute="pairwise_complete"`` or ``"mi"`` the data keeps its gaps
+        (discovery handled them per test).
+        """
+        df = getattr(self, "_df", None)
+        if df is not None and pd.DataFrame(df).isna().to_numpy().any():
             raise ValueError(
-                f"conflict must be 'drop' or 'bidirected', got {conflict!r}"
+                f"{what} needs complete data, but this result's data has missing "
+                "values (discovery ran with impute='pairwise_complete' or 'mi'). "
+                "Fill them first (e.g. causalts.imputation.var_em_impute) and "
+                "build the result on the filled data, or run with impute='var_em'."
             )
-        from .tigramite_discovery import tigramite_graph_to_binary
-
-        marks = np.asarray(self.graph_marks)
-        rendered = tigramite_graph_to_binary(
-            marks, undirected=undirected, conflict=conflict or undirected
-        )
-        out = np.array(self.cg_tig, copy=True)
-        pair = np.isin(marks[:, :, 0], ("o-o", "x-x"))
-        out[:, :, 0][pair] = np.asarray(rendered)[:, :, 0][pair]
-        return out
-
-    # ------------------------------------------------------------------
-    # DoWhy bridge
-    # ------------------------------------------------------------------
-
-    def _bridge(self):
-        from .effects.wrap import wrap_graph
-
-        self._require_complete_data("The DoWhy bridge")
-        return wrap_graph(self._bridge_graph(self.cg_tig), self._df, self.var_names)
 
     def _bridge_graph(self, g):
         """``g`` as the DoWhy bridge should read it, under :attr:`bridge_policy`."""
@@ -358,121 +357,50 @@ class TigramiteResult(CausalResult):
                 g[j, i, 0] = 0
         return g
 
-    # ------------------------------------------------------------------
-    # Post-processing on cg_tig
-    # ------------------------------------------------------------------
-
-    def _refuse_unresolved(self, what):
-        """Raise if ``what`` (a ``cg_tig`` post-processor) would misread marks."""
-        self._require_complete_data(what)
-        marks = self.graph_marks
-        if marks is None:
-            return
-        marks = np.asarray(marks).astype(str)
-        bad = ~np.isin(marks, _DEFINITE_MARKS)
-        if marks.ndim == 3 and marks.shape[2]:
-            # A lag-0 o-o (PCMCI+'s unorientable pair) is not in cg_tig: it is
-            # left untested (with a warning) and kept in the marks.
-            bad[:, :, 0] &= marks[:, :, 0] != "o-o"
-        if bad.any():
-            found = sorted({str(m) for m in marks[bad]})
-            n = int(bad.sum())
-            raise ValueError(
-                f"{what} works on the binary graph cg_tig, which reads o-> as a "
-                "definite parent and cannot hold <->, x-x or conflict marks, but "
-                f"this {self.method or 'tigramite'} result has {n} such marks "
-                f"({', '.join(found)}; see to_marks()). It runs on results whose "
-                "marks are --> or lag-0 o-o."
-            )
-
-    def _warn_if_unseen_pairs(self, what, kept=True):
-        """Warn when the marks hold adjacencies ``cg_tig`` does not."""
-        if self.graph_marks is None:
-            return
-        unresolved = unresolved_marks(
-            self.graph_marks, list(self.var_names), present=self.cg_tig
-        )
-        if unresolved:
-            pairs = ", ".join(
-                f"{u['a']} {u['mark']} {u['b']} (lag {u['lag']})"
-                for u in unresolved[:5]
-            )
-            more = f" and {len(unresolved) - 5} more" if len(unresolved) > 5 else ""
-            fate = (
-                "are neither tested nor removed and stay in to_marks()"
-                if kept
-                else "are not tested and are absent from the returned result"
-            )
-            warnings.warn(
-                f"{what} reads cg_tig, which holds only the directed edges: the "
-                f"unresolved adjacencies {pairs}{more} {fate}.",
-                UserWarning,
-                stacklevel=3,
-            )
-
-    def _require_complete_data(self, what):
-        """The bridge and the filters fit models on ``_df``: it must be complete."""
-        df = getattr(self, "_df", None)
-        if df is not None and pd.DataFrame(df).isna().to_numpy().any():
-            raise ValueError(
-                f"{what} needs complete data, but this result's data has missing "
-                "values. Fill them first (e.g. causalts.imputation.var_em_impute) "
-                "and run discovery on the filled data, or run "
-                "run_tigramite_algorithm with impute='var_em'."
-            )
-
     def tetrad_filter(self, threshold=0.25):
         self._refuse_unresolved("tetrad_filter()")
-        self._warn_if_unseen_pairs("tetrad_filter()")
         return super().tetrad_filter(threshold=threshold)
 
     def pds_filter(self, alpha=1e-10):
         self._refuse_unresolved("pds_filter()")
-        self._warn_if_unseen_pairs("pds_filter()")
         return super().pds_filter(alpha=alpha)
 
     def deconfound(self, **kwargs):
         self._refuse_unresolved("deconfound()")
-        self._warn_if_unseen_pairs("deconfound()", kept=False)
         return super().deconfound(**kwargs)
 
     tetrad_filter.__doc__ = CausalResult.tetrad_filter.__doc__
     pds_filter.__doc__ = CausalResult.pds_filter.__doc__
     deconfound.__doc__ = CausalResult.deconfound.__doc__
 
-    def _with_graph(self, graph):
-        """Shallow copy carrying a *filtered* graph, with the marks to match.
+    @property
+    def bridge_policy(self):
+        """How the DoWhy bridge treats unresolved marks: ``"refuse"`` (default),
+        ``"drop_unresolved"`` or ``None``. Changing it clears the fitted-SCM cache,
+        so the next ``fit_scm()`` / ``counterfactual()`` uses the new policy."""
+        return self._bridge_policy
 
-        A directed edge the filter removed goes from the marks too (with its
-        lag-0 mirror). Unresolved pairs are not in ``cg_tig``, so a filter
-        cannot reach them and their marks stay.
-        """
-        new = super()._with_graph(graph)
-        old, now = np.asarray(self.cg_tig), np.asarray(new.cg_tig)
-        if self.graph_marks is None or old.shape != now.shape:
-            return new
-        marks = np.array(self.graph_marks, copy=True)
-        for i, j, k in zip(*np.nonzero(old.astype(bool) & ~now.astype(bool))):
-            if marks[i, j, k] == "-->":
-                marks[i, j, k] = ""
-                if k == 0 and marks[j, i, 0] == "<--":
-                    marks[j, i, 0] = ""
-        new.graph_marks = marks
-        return new
+    @bridge_policy.setter
+    def bridge_policy(self, value):
+        self._bridge_policy = value
+        cache = getattr(self, "_scm_cache", None)
+        if cache:
+            cache.clear()
+
+    def _bridge(self):
+        from .effects.wrap import wrap_graph
+
+        self._require_complete_data("The DoWhy bridge")
+        return wrap_graph(self._bridge_graph(self.cg_tig), self._df, self.var_names)
 
 
-def _check_var_em_kwargs(algorithm, impute_kwargs):
-    """Unknown ``impute_kwargs`` for ``var_em_impute`` raise ``ValueError``."""
-    import inspect
-
-    from .imputation import var_em_impute
-
-    allowed = set(inspect.signature(var_em_impute).parameters) - {"df"}
-    unknown = set(impute_kwargs) - allowed
+def _check_var_em_kwargs(td, algorithm, impute_kwargs):
+    """Same check as the wrappers' own impute='var_em' (``_impute_setup``)."""
+    unknown = set(impute_kwargs) - set(td._VAR_EM_KWARGS)
     if unknown:
         raise ValueError(
             f"{algorithm}: impute='var_em' takes impute_kwargs "
-            f"{sorted(allowed)}, got unknown {sorted(unknown)}"
+            f"{sorted(td._VAR_EM_KWARGS)}, got unknown {sorted(unknown)}"
         )
 
 
@@ -488,16 +416,26 @@ def _min_threshold(td, fn_name, algorithm, alpha_key, alpha, kw):
 
     params = inspect.signature(getattr(td, fn_name)).parameters
     keys = ("pc_alpha", "alpha_level") if algorithm == "pcmci" else ("pc_alpha",)
-    levels = []
+    pairs = []
     for key in keys:
         if key == alpha_key and alpha is not None:
-            val = alpha
+            pairs.append((key, alpha))
         elif key in kw:
-            val = kw[key]
+            pairs.append((key, kw[key]))
         elif key in params:
-            val = params[key].default
-        else:
-            continue
+            pairs.append((key, params[key].default))
+    return smallest_level(pairs, algorithm)
+
+
+def smallest_level(pairs, algorithm):
+    """Smallest finite significance level in ``[(parameter, value), ...]``.
+
+    A list of ``pc_alpha`` candidates counts by its minimum, and
+    ``pc_alpha=None`` by the minimum of tigramite's automatic grid for
+    ``algorithm`` (where known). None when there is no level.
+    """
+    levels = []
+    for key, val in pairs:
         if val is None and key == "pc_alpha":
             val = _AUTO_PC_ALPHA_MIN.get(algorithm)
         # Python or NumPy numbers, alone or in a list/array; skip NaN/inf.
@@ -515,6 +453,44 @@ def _min_threshold(td, fn_name, algorithm, alpha_key, alpha, kw):
     return min(levels) if levels else None
 
 
+def ci_kwargs_for_level(name, ci_kwargs, level):
+    """Constructor kwargs for the causal-ts test ``name`` run at ``level``.
+
+    The built-in ``dfcit`` sizes its block-shuffle null and early stop from
+    its own ``alpha`` (default 0.05), so it gets the run's smallest threshold,
+    making ``p < level`` reachable, unless ``ci_kwargs`` sets ``alpha``. A test
+    registered over ``"dfcit"`` gets ``ci_kwargs`` unchanged.
+
+    Raises
+    ------
+    ValueError
+        For a ``ci_kwargs`` key the test does not take. The PCMCI wrappers
+        once passed these to tigramite's test of the same name, so dropping
+        them with a warning could quietly change the statistical method.
+    """
+    from .ci_tests import ci_test_class, resolve_ci_test
+
+    kw = dict(ci_kwargs or {})
+    spec = resolve_ci_test(name)
+    known = getattr(ci_test_class(name), "_known_kwargs", None)
+    unknown = sorted(set(kw) - set(known())) if known is not None and kw else []
+    if unknown:
+        alt = tigramite_alternative(spec.name)
+        hint = f"; for tigramite's test pass ci_test={alt!r}" if alt else ""
+        raise ValueError(
+            f"ci_kwargs {unknown} are not options of the causal-ts "
+            f"{spec.name!r} test ({ci_test_class(name).__name__}){hint}"
+        )
+    if (
+        spec.name == "dfcit"
+        and spec.builtin
+        and "alpha" not in kw
+        and level is not None
+    ):
+        kw["alpha"] = level
+    return kw
+
+
 def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, **kw):
     """Run a tigramite wrapper by name and return a :class:`TigramiteResult`.
 
@@ -523,37 +499,33 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
     algorithm : str
         One of :data:`TIGRAMITE_ALGORITHMS`.
     df : pd.DataFrame
-        Time series data, shape ``(T, d)``, finite. Missing values need an
-        ``impute`` option.
+        Time series data, shape ``(T, d)``, complete and finite.
     max_lag : int
         The wrapper's ``tau_max``.
     ci_test : str, object or None
-        ``None`` (default) is tigramite's own ``"parcorr"``. A name in
-        :data:`TIGRAMITE_CI_TESTS` runs tigramite's test of that name (this
-        includes ``"parcorr"``, ``"cmiknn"`` and ``"gsquared"``, which
-        causal-ts also registers). Any other string is a causal-ts CI test
+        ``None`` (default) is ``"parcorr"``. A causal-ts registry name
+        (``"parcorr"``, ``"cmiknn"``, ``"kci"``, ...) is the causal-ts test
         (:func:`~causalts.ci_tests.create_ci_test`, built with ``device`` if
         given and with ``ci_kwargs``), driven through ``CITestAdapter``.
-        Objects pass through. ``"cmiknn_mixed"`` is refused: it needs a
-        data-type mask the wrappers do not pass to tigramite.
+        ``"tigramite:<name>"`` runs tigramite's own test of that name, and so
+        does a name only tigramite has (``"gpdc"``, ``"robust_parcorr"``,
+        ...); see :func:`resolve_pcmci_ci_test`. Objects pass through.
+        ``"tigramite:cmiknn_mixed"`` is refused: it needs a data-type mask
+        the wrappers do not pass to tigramite.
     alpha : float or None
         Significance level: ``alpha_level`` for PCMCI, ``pc_alpha`` for
         PCMCI+ and LPCMCI. ``None`` keeps the wrapper's default.
     **kw
         Passed to the wrapper (``tau_min``, ``fdr_method``, ``knowledge``,
-        ``impute`` / ``impute_kwargs`` for PCMCI and PCMCI+, ...). ``device`` is
-        used only
-        to build a causal-ts CI test. ``impute="var_em"`` fills missing values
-        before the run and the result holds the filled data; PCMCI and PCMCI+
-        also take ``"pairwise_complete"`` and ``"mi"``, which keep the gaps.
-        LPCMCI takes ``impute="var_em"`` only.
+        ``impute`` / ``impute_kwargs`` for PCMCI and PCMCI+, ...). ``device``
+        is used only to build a causal-ts CI test. LPCMCI takes
+        ``impute="var_em"`` only, applied here before the run.
 
     Raises
     ------
     ValueError
-        Unknown ``algorithm``, non-finite data, missing data without an
-        ``impute`` option, or ``alpha`` given together with the parameter it
-        sets.
+        Unknown ``algorithm``, non-finite data, or ``alpha`` given together
+        with the parameter it sets.
     ImportError
         If tigramite is not installed, or gpytorch for ``"gpdc_torch"``.
     """
@@ -587,7 +559,7 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
         if impute is None and impute_kwargs:
             raise ValueError("lpcmci: impute_kwargs given without impute='var_em'.")
         if impute == "var_em":
-            _check_var_em_kwargs(algorithm, impute_kwargs)
+            _check_var_em_kwargs(td, algorithm, impute_kwargs)
         if impute == "var_em" and np.isnan(values).any():
             from .imputation import var_em_impute
 
@@ -608,7 +580,7 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
 
         kw.pop("impute")
         impute_kwargs = dict(kw.pop("impute_kwargs", None) or {})
-        _check_var_em_kwargs(algorithm, impute_kwargs)
+        _check_var_em_kwargs(td, algorithm, impute_kwargs)
         df = var_em_impute(df, **impute_kwargs)
         values = df.to_numpy(dtype=float)
         filled = True
@@ -616,7 +588,12 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
     # (None raises, listing the options; pairwise_complete / mi keep the gaps).
     device = kw.pop("device", None)
     kw.pop("return_result", None)  # always a TigramiteResult here
-    if isinstance(ci_test, str) and ci_test.lower().replace("-", "_") == "gpdc_torch":
+    if ci_test is None:
+        ci_test = "parcorr"
+    provider, name = (
+        resolve_pcmci_ci_test(ci_test) if isinstance(ci_test, str) else (None, None)
+    )
+    if provider == "tigramite" and name == "gpdc_torch":
         import importlib.util
 
         if importlib.util.find_spec("gpytorch") is None:
@@ -627,29 +604,22 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
                 "with: pip install gpytorch",
                 name="gpytorch",
             )
-    if ci_test is None:
-        ci_test = "parcorr"
-    elif isinstance(ci_test, str) and ci_test.lower().replace("-", "_") == (
-        "cmiknn_mixed"
-    ):
+    if provider == "tigramite" and name == "cmiknn_mixed":
         raise ValueError(
             f"{algorithm}: tigramite's cmiknn_mixed needs a data-type mask, which "
             "the causal-ts wrappers do not pass yet. For mixed data use "
-            "cmiknn-mixed-gpu with cdnots, cdnots+, grace or reap."
+            "cmiknn-mixed with cdnots, cdnots+, grace or reap."
         )
-    elif isinstance(ci_test, str) and not is_tigramite_ci_test(ci_test):
+    elif provider == "causal-ts":
         from .ci_tests import create_ci_test
 
         # ci_kwargs are constructor options for the test (the wrapper reads
         # them only for a name, and this name becomes an object below).
-        ci_kw = dict(kw.pop("ci_kwargs", None) or {})
-        if ci_test.lower() == "dfcit" and "alpha" not in ci_kw:
-            # dfcit sizes its block-shuffle null and early stop from its own
-            # alpha (default 0.05): give it the run's smallest threshold so
-            # p < alpha is reachable (as discover_df does for other engines).
-            ci_alpha = _min_threshold(td, fn_name, algorithm, alpha_key, alpha, kw)
-            if ci_alpha is not None:
-                ci_kw["alpha"] = ci_alpha
+        ci_kw = ci_kwargs_for_level(
+            name,
+            kw.pop("ci_kwargs", None),
+            _min_threshold(td, fn_name, algorithm, alpha_key, alpha, kw),
+        )
         ci_test = create_ci_test(ci_test, values, device=device, **ci_kw)
     if not isinstance(ci_test, str) and getattr(ci_test, "discrete_cols", None):
         # CITestAdapter hands the test a fresh (T, k) array per test, so column
@@ -658,7 +628,7 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
         raise ValueError(
             f"{algorithm}: {type(ci_test).__name__} indexes discrete columns of "
             "the input data, which tigramite's per-test arrays do not keep. For "
-            "mixed data use cmiknn-mixed-gpu with cdnots, cdnots+, grace or reap."
+            "mixed data use cmiknn-mixed with cdnots, cdnots+, grace or reap."
         )
     if alpha is not None:
         if alpha_key in kw:
@@ -675,9 +645,9 @@ def run_tigramite_algorithm(algorithm, df, max_lag=1, ci_test=None, alpha=None, 
 
 
 # Runners under the plugin registry's ``fn(df=, ci_test=, max_lag=, **kwargs)``
-# convention (see causalts.algorithms). ``device`` is consumed by
-# run_tigramite_algorithm (to build a causal-ts CI test by name), not passed
-# to the wrappers.
+# convention (see causalts.algorithms). ``device`` is named because
+# run_tigramite_algorithm consumes it (to build a causal-ts CI test by name)
+# rather than the wrappers: a strict kwarg filter keeps only names.
 def run_pcmci_result(df, ci_test=None, max_lag=1, device=None, **kwargs):
     """:func:`run_tigramite_algorithm` for ``"pcmci"``."""
     return run_tigramite_algorithm(

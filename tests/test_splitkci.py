@@ -7,11 +7,12 @@ import math
 
 import numpy as np
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
 from torch.profiler import ProfilerActivity, profile
 
-from causalts.ci_tests import SplitKCIGPU
-from causalts.ci_tests.splitkci_gpu import (
+from causalts.ci_tests import SplitKCI
+from causalts.ci_tests.splitkci import (
     _wild_bootstrap_pvalue,
     splitkci_cind,
     splitkci_uind,
@@ -25,7 +26,7 @@ def test_unconditional_independent():
     x = rng.standard_normal(100).astype(np.float32)
     y = rng.standard_normal(100).astype(np.float32)
     data = np.column_stack([x, y])
-    ci = SplitKCIGPU(data, device=DEVICE)
+    ci = SplitKCI(data, device=DEVICE)
     p, stat = ci(0, 1)
     assert isinstance(p, float)
     assert isinstance(stat, float)
@@ -35,21 +36,21 @@ def test_unconditional_independent():
 
 def test_conditional_independent(independent_data):
     data = independent_data(n=150)
-    ci = SplitKCIGPU(data, device=DEVICE, pval_method="gamma")
+    ci = SplitKCI(data, device=DEVICE, pval_method="gamma")
     p, stat = ci(0, 1, [2])
     assert 0 <= p <= 1
 
 
 def test_conditional_dependent(dependent_data):
     data = dependent_data(n=150)
-    ci = SplitKCIGPU(data, device=DEVICE, pval_method="gamma")
+    ci = SplitKCI(data, device=DEVICE, pval_method="gamma")
     p, stat = ci(0, 1, [2])
     assert 0 <= p <= 1
 
 
 def test_cache(independent_data):
     data = independent_data(n=80)
-    ci = SplitKCIGPU(data, device=DEVICE)
+    ci = SplitKCI(data, device=DEVICE)
     p1, s1 = ci(0, 1, [2])
     n_tests_after_first = ci.n_actual_tests
     p2, s2 = ci(0, 1, [2])
@@ -59,7 +60,7 @@ def test_cache(independent_data):
 
 def test_wild_bootstrap(independent_data):
     data = independent_data(n=100)
-    ci = SplitKCIGPU(data, device=DEVICE, pval_method="wild_bootstrap", n_bootstrap=50)
+    ci = SplitKCI(data, device=DEVICE, pval_method="wild_bootstrap", n_bootstrap=50)
     p, stat = ci(0, 1, [2])
     assert 0 <= p <= 1
 
@@ -270,7 +271,7 @@ def test_wild_bootstrap_accelerator_matches_cpu_exact_fixture():
 
 def test_splitkci_gamma_default_and_seeded_bootstrap_repeatability(independent_data):
     data = independent_data(n=80)
-    ci_default = SplitKCIGPU(data, device=DEVICE)
+    ci_default = SplitKCI(data, device=DEVICE)
     assert ci_default.pval_method == "gamma"
 
     x = torch.tensor(data[:, 0], dtype=torch.float32)
@@ -307,7 +308,7 @@ def test_splitkci_gamma_default_and_seeded_bootstrap_repeatability(independent_d
 def test_splitkci_invalid_options(kwargs, option_name):
     data = np.random.default_rng(0).standard_normal((60, 3)).astype(np.float32)
     with pytest.raises(ValueError, match=option_name):
-        SplitKCIGPU(data, device=DEVICE, **kwargs)
+        SplitKCI(data, device=DEVICE, **kwargs)
 
 
 @pytest.mark.parametrize(
@@ -324,6 +325,183 @@ def test_splitkci_invalid_options(kwargs, option_name):
 )
 def test_splitkci_valid_options(independent_data, kwargs):
     data = independent_data(n=80)
-    ci = SplitKCIGPU(data, device=DEVICE, **kwargs)
+    ci = SplitKCI(data, device=DEVICE, **kwargs)
     p, _ = ci(0, 1, [2])
     assert 0 <= p <= 1
+
+
+@pytest.mark.parametrize("case", ["psd", "indefinite", "negative"])
+def test_hbe_numpy_fast_path_matches_main(case, monkeypatch):
+    # The NumPy hbe fast path (T >= _NUMBA_MIN_N: partial eigensolve, no clip)
+    # gives main's p-value, including CME-centred kernels that are not PSD, and
+    # returns 1.0 when one side keeps no eigenvalue (non-positive spectrum).
+    from causalts.ci_tests import kci
+    from causalts.ci_tests.splitkci import _hbe_pvalue
+
+    rng = np.random.default_rng(3)
+    a, b, c = rng.standard_normal((3, 600, 1))
+    b = b + 0.7 * a
+    Ka = kci.rbf_kernel_gpu(a, "median")
+    Kb = kci.rbf_kernel_gpu(b, "median")
+    if case == "indefinite":  # positive top eigenvalue, negative tail
+        Ka = Ka - 0.5 * kci.rbf_kernel_gpu(c, "median")
+    elif case == "negative":
+        Ka = -Ka
+    stat = float(np.einsum("ij,ji->", Ka, Kb)) / 600
+
+    p_fast = _hbe_pvalue(stat, Ka, Kb)
+    monkeypatch.setattr(kci, "_NUMBA_MIN_N", 10**9)  # main's operations
+    monkeypatch.setattr(kci, "_PARTIAL_MIN_N", 10**9)
+    p_main = _hbe_pvalue(stat, Ka, Kb)
+    if case == "negative":
+        assert p_fast == p_main == 1.0
+    else:
+        assert p_fast == pytest.approx(p_main, rel=1e-6, abs=1e-9)
+
+
+# ---- NumPy fast path ------------------------------------------------------------
+
+_LAMS = [1e-4, 1e-3, 1e-2, 1e-1, 1.0]
+
+
+def _main_operations(monkeypatch):
+    """Run main's NumPy operations: SplitKCI's fast path off. (KCI's size
+    limits stay: main's ``hbe`` uses KCI's partial eigensolve from 300 on.)"""
+    from causalts.ci_tests import splitkci
+
+    monkeypatch.setattr(splitkci, "_FAST_MIN_N", 10**9)
+
+
+def _xyz(T, seed=0):
+    rng = np.random.default_rng(seed)
+    z = rng.standard_normal((T, 2)).astype(np.float32)
+    x = (np.tanh(z[:, :1]) + 0.5 * rng.standard_normal((T, 1))).astype(np.float32)
+    y = (0.2 * x + np.sin(z[:, 1:]) + rng.standard_normal((T, 1))).astype(np.float32)
+    return x, y, z
+
+
+def _count_calls(monkeypatch, module, name):
+    calls = []
+    real = getattr(module, name)
+
+    def spy(*a):
+        calls.append(1)
+        return real(*a)
+
+    monkeypatch.setattr(module, name, spy)
+    return calls
+
+
+@pytest.mark.parametrize("n", [100, 400])
+def test_loo_cv_ridge_multi_is_bit_identical(n, monkeypatch):
+    # Shared solves for several targets: the same lambdas as _loo_cv_ridge per
+    # target, and the very inverse a fresh solve of the chosen lambda gives.
+    from causalts.ci_tests import splitkci as sk
+
+    x, y, z = _xyz(n)
+    Kzz = sk._gaussian_kernel(z, np.float32(2.0))
+    Ks = [sk._gaussian_kernel(v, np.float32(1.0)) for v in (y, x)]
+    calls = _count_calls(monkeypatch, sk, "_LOO_SQ")
+    got = sk._loo_cv_ridge_multi(Kzz, Ks, _LAMS)
+    assert len(calls) == (2 * len(_LAMS) if n >= sk._FAST_MIN_N else 0)
+    eye = np.eye(n, dtype=np.float32)
+    for (lam, A_inv), K in zip(got, Ks):
+        assert lam == sk._loo_cv_ridge(Kzz, K, _LAMS)
+        assert np.array_equal(A_inv, sk.backend_of(Kzz).solve(Kzz + lam * eye, eye))
+
+
+def test_cme_both_matches_one_direction(monkeypatch):
+    # The shared computation is bit-identical to two _cme_one_direction calls.
+    from causalts.ci_tests import splitkci as sk
+
+    x, y, z = _xyz(800)
+    train, test = slice(400, 800), slice(0, 400)
+    s2 = dict(x=np.float32(1.3), y=np.float32(0.9), z=np.float32(2.1))
+    Kzz = sk._gaussian_kernel(z[train], s2["z"])
+    args = (x[train], x[test], y[train], y[test], z[train], z[test])
+    got = sk._cme_both_numpy(*args, s2["x"], s2["y"], s2["z"], Kzz, _LAMS)
+    want = (
+        sk._cme_one_direction(
+            y[train], y[test], z[train], z[test], s2["y"], s2["z"], Kzz, _LAMS, "cpu"
+        ),
+        sk._cme_one_direction(
+            x[train], x[test], z[train], z[test], s2["x"], s2["z"], Kzz, _LAMS, "cpu"
+        ),
+    )
+    for g, ref in zip(got, want):
+        assert np.array_equal(g, ref)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_numpy_centring_and_gamma_match(dtype):
+    # The centring is bit-identical (it must be: see _center_numpy); the gamma
+    # p-value differs only in the float64 sum of (K * L)^2.
+    from causalts.ci_tests import splitkci as sk
+
+    rng = np.random.default_rng(2)
+    K = (5 + rng.standard_normal((350, 350))).astype(dtype)  # a large mean
+    L = (K + 0.3 * rng.standard_normal((350, 350))).astype(dtype)
+    Kc = sk._center_numpy(K)
+    assert np.array_equal(Kc, sk._center_kernel(K))
+    Lc = sk._center_numpy(L)
+    stat, p = sk._hsic_gamma_numpy(Kc, Lc)
+    want_stat = sk._compute_hsic(Kc, Lc)
+    assert type(stat) is type(want_stat) and stat == want_stat
+    assert p == pytest.approx(sk._gamma_pvalue(want_stat, Kc, Lc), rel=1e-5, abs=1e-12)
+
+
+@pytest.mark.parametrize("pval_method", ["gamma", "hbe", "bootstrap"])
+@pytest.mark.parametrize("conditional", [False, True])
+def test_splitkci_numpy_fast_path_matches_main(pval_method, conditional, monkeypatch):
+    # End to end against main's exact operations (all size limits patched off);
+    # the fast run is checked to use the numba centring.
+    from causalts.ci_tests import splitkci as sk
+
+    x, y, z = _xyz(800, seed=3)
+    kw = dict(pval_method=pval_method, n_bootstrap=200, boot_seed=5)
+
+    def call():
+        if conditional:
+            return splitkci_cind(x, y, z, seed=7, **kw)
+        return splitkci_uind(x, y, **kw)
+
+    calls = _count_calls(monkeypatch, sk, "_SUB_ROWS")
+    p_fast, s_fast = call()
+    n_fast = len(calls)
+    assert n_fast == (4 if pval_method == "gamma" else 2)
+    _main_operations(monkeypatch)
+    p_main, s_main = call()
+    assert len(calls) == n_fast  # main's operations: no numba pass
+    assert s_fast == s_main  # bit-identical up to the p-value
+    if pval_method == "gamma":  # float64 sum of (K * L)^2
+        assert p_fast == pytest.approx(p_main, rel=1e-5, abs=1e-12)
+    else:
+        assert p_fast == p_main
+
+
+def test_unused_split_ratio_and_ridge_lambda_warn(independent_data):
+    """Both are accepted but not used (fixed halves, LOO-CV ridge): a value
+    other than the default warns, and the p-value is the default one."""
+    import warnings
+
+    data = independent_data(n=80)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ref = SplitKCI(data, device=DEVICE, backend="numpy")(0, 1, [2])
+    with pytest.warns(UserWarning, match=r"ignores split_ratio=0\.3 and ridge_lambda"):
+        ci = SplitKCI(
+            data, device=DEVICE, backend="numpy", split_ratio=0.3, ridge_lambda=0.1
+        )
+    assert ci(0, 1, [2]) == ref
+    with pytest.warns(UserWarning, match=r"ignores ridge_lambda=1\.0:"):
+        SplitKCI(data, device=DEVICE, backend="numpy", ridge_lambda=1.0)
+
+
+def test_splitkci_former_name_validates():
+    import causalts.ci_tests as ci_tests
+
+    data = np.random.default_rng(0).standard_normal((60, 3)).astype(np.float32)
+    with pytest.warns(FutureWarning, match="SplitKCIGPU is a former name"):
+        SplitKCIGPU = ci_tests.SplitKCIGPU
+    with pytest.raises(ValueError, match="pval_method"):
+        SplitKCIGPU(data, device=DEVICE, pval_method="gama")

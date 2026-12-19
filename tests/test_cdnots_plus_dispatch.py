@@ -31,102 +31,102 @@ def _write_csv(path, T=100, seed=0):
     pd.DataFrame({"X0": x0, "X1": x1, "X2": x2}).to_csv(path, index=False)
 
 
-def test_cdnots_plus_actually_runs():
+def test_cdnots_plus_actually_runs(tmp_path, monkeypatch):
     runner = CliRunner()
-    with runner.isolated_filesystem():
-        _write_csv("data.csv")
-        result = runner.invoke(
-            main,
-            [
-                "--quiet",
-                "-o",
-                "out",
-                "discover",
-                "data.csv",
-                "--algorithm",
-                "cdnots+",
-                "--ci-test",
-                "parcorr-gpu",
-                "--max-lag",
-                "2",
-                "--no-plot",
-            ],
-        )
-        assert result.exit_code == 0, result.output
-        outdir = os.path.join("out", os.listdir("out")[0])
-        graph_path = os.path.join(outdir, "estimated_graph.npy")
-        assert os.path.exists(graph_path), "cdnots+ produced no estimated_graph.npy"
-        graph = np.load(graph_path)
-        # 3 data vars + 1 C column (include_C defaults to True)
-        assert graph.shape == (4, 4, 3)
-        with open(os.path.join(outdir, "summary.json")) as f:
-            summary = json.load(f)
-        assert "n_edges" in summary, "summary missing n_edges -- discovery never ran"
+    monkeypatch.chdir(tmp_path)
+    _write_csv("data.csv")
+    result = runner.invoke(
+        main,
+        [
+            "--quiet",
+            "-o",
+            "out",
+            "discover",
+            "data.csv",
+            "--algorithm",
+            "cdnots+",
+            "--ci-test",
+            "parcorr-gpu",
+            "--max-lag",
+            "2",
+            "--no-plot",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    outdir = os.path.join("out", os.listdir("out")[0])
+    graph_path = os.path.join(outdir, "estimated_graph.npy")
+    assert os.path.exists(graph_path), "cdnots+ produced no estimated_graph.npy"
+    graph = np.load(graph_path)
+    # 3 data vars + 1 C column (include_C defaults to True)
+    assert graph.shape == (4, 4, 3)
+    with open(os.path.join(outdir, "summary.json")) as f:
+        summary = json.load(f)
+    assert "n_edges" in summary, "summary missing n_edges -- discovery never ran"
 
 
-def test_cdnots_plus_supports_pvalues():
+def test_cdnots_plus_supports_pvalues(tmp_path, monkeypatch):
     runner = CliRunner()
-    with runner.isolated_filesystem():
-        _write_csv("data.csv")
-        result = runner.invoke(
-            main,
-            [
-                "--quiet",
-                "-o",
-                "out",
-                "discover",
-                "data.csv",
-                "--algorithm",
-                "cdnots+",
-                "--ci-test",
-                "parcorr-gpu",
-                "--max-lag",
-                "2",
-                "--no-plot",
-                "--pvalues",
-            ],
-        )
-        assert result.exit_code == 0, result.output
-        outdir = os.path.join("out", os.listdir("out")[0])
-        assert os.path.exists(os.path.join(outdir, "pvalues.npy"))
+    monkeypatch.chdir(tmp_path)
+    _write_csv("data.csv")
+    result = runner.invoke(
+        main,
+        [
+            "--quiet",
+            "-o",
+            "out",
+            "discover",
+            "data.csv",
+            "--algorithm",
+            "cdnots+",
+            "--ci-test",
+            "parcorr-gpu",
+            "--max-lag",
+            "2",
+            "--no-plot",
+            "--pvalues",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    outdir = os.path.join("out", os.listdir("out")[0])
+    assert os.path.exists(os.path.join(outdir, "pvalues.npy"))
 
 
-def test_cdnots_plus_supports_validate():
+def test_cdnots_plus_supports_validate(tmp_path, monkeypatch):
     # regression: the --validate bootstrap closure's _disc() passed
     # stable=stable unconditionally; run_cdnots_plus has no `stable` param
     # (and no **kwargs), so `discover --algorithm cdnots+ --validate` raised
     # TypeError: run_cdnots_plus() got an unexpected keyword argument 'stable'.
     # --validate is only rejected for GRACE, so this path was reachable.
     runner = CliRunner()
-    with runner.isolated_filesystem():
-        _write_csv("data.csv")
-        result = runner.invoke(
-            main,
-            [
-                "--quiet",
-                "-o",
-                "out",
-                "discover",
-                "data.csv",
-                "--json",
-                "--algorithm",
-                "cdnots+",
-                "--ci-test",
-                "parcorr-gpu",
-                "--max-lag",
-                "2",
-                "--no-plot",
-                "--validate",
-                "--n-bootstrap",
-                "5",
-            ],
-        )
-        assert result.exit_code == 0, result.output
-        summary = json.loads(result.output[result.output.index("{") :])
-        assert "stability" in summary
-        assert summary["edges"], "expected some edges"
-        for e in summary["edges"]:
-            assert "persistence" in e and 0.0 <= e["persistence"] <= 1.0
+    monkeypatch.chdir(tmp_path)
+    _write_csv("data.csv")
+    result = runner.invoke(
+        main,
+        [
+            "--quiet",
+            "-o",
+            "out",
+            "discover",
+            "data.csv",
+            "--json",
+            "--algorithm",
+            "cdnots+",
+            "--ci-test",
+            "parcorr-gpu",
+            "--max-lag",
+            "2",
+            "--no-plot",
+            "--validate",
+            "--n-bootstrap",
+            "5",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    summary = json.loads(result.output[result.output.index("{") :])
+    assert "stability" in summary
+    assert summary["edges"], "expected some edges"
+    for e in summary["edges"]:
+        assert "persistence" in e and 0.0 <= e["persistence"] <= 1.0
 
 
 if __name__ == "__main__":

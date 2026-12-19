@@ -23,6 +23,7 @@ def _cli(tmp_path, small_df, *args):
     return result, out
 
 
+@pytest.mark.grace
 def test_run_grace_matches_gates(small_df):
     from causalts.grace import run_cdnots_gated, run_grace
 
@@ -97,6 +98,7 @@ def test_run_grace_rejects_skeleton_and_reap_options(small_df):
         run_grace(small_df, max_lag=1, refine="gates")
 
 
+@pytest.mark.grace
 def test_run_reap_rejects_gate_options(small_df):
     from causalts.grace import run_reap
 
@@ -156,13 +158,15 @@ def test_cli_ci_test_reaches_the_candidate_graph(small_df, tmp_path, monkeypatch
     r2, out2 = _cli(tmp_path, small_df, "--algorithm", "reap", "--ci-test", "parcorr")
     assert r1.exit_code == 0, r1.output
     assert r2.exit_code == 0, r2.output
-    assert seen[0] is None  # default: GRACE picks its own test
-    assert type(seen[1](small_df.values)).__name__ == "PartialCorr"
+    # default: GRACE's own test, through a factory that records it
+    assert type(seen[0](small_df.values)).__name__ == "ParCorr"
+    assert type(seen[1](small_df.values)).__name__ == "ParCorr"
     s1 = json.loads((next(out1.glob("*/")) / "summary.json").read_text())
     s2 = json.loads((next(out2.glob("*/")) / "summary.json").read_text())
-    assert s1["ci_test"].startswith("auto") and s2["ci_test"] == "parcorr"
+    assert s1["ci_test"] == s2["ci_test"] == "parcorr"
 
 
+@pytest.mark.grace
 def test_cli_ci_test_reaches_grace_ss(small_df, tmp_path, monkeypatch):
     import causalts.grace as grace
 
@@ -174,7 +178,7 @@ def test_cli_ci_test_reaches_grace_ss(small_df, tmp_path, monkeypatch):
 
     monkeypatch.setattr(grace, "run_stability_selection", spy)
     _cli(tmp_path, small_df, "--algorithm", "grace-ss", "--ci-test", "parcorr")
-    assert type(seen[0](small_df.values)).__name__ == "PartialCorr"
+    assert type(seen[0](small_df.values)).__name__ == "ParCorr"
 
 
 def test_cli_reap_rejects_refine_gates(small_df, tmp_path):
@@ -238,7 +242,7 @@ def test_run_reap_defaults_are_the_experiment_configuration(small_df):
     "kw,msg",
     [
         ({"prune_alpha": 0}, "prune_alpha must be in"),
-        ({"basis": "poly"}, "basis must be 'spline' or 'rff'"),
+        ({"basis": "poly"}, "basis must be 'rff', 'spline' or 'linear'"),
         ({"effect_floor": "auto"}, "effect_floor must be None, 'adaptive'"),
         ({"interactions": True, "effect_floor": "adaptive"}, "interactions=True"),
     ],
@@ -273,6 +277,7 @@ def test_discover_df_reap(small_df):
     np.testing.assert_array_equal(a.cg_tig, b.cg_tig)
 
 
+@pytest.mark.grace
 def test_candidate_graph_with_c_columns(small_df):
     from causalts.grace import run_grace
 
@@ -293,6 +298,7 @@ def test_candidate_graph_with_c_columns(small_df):
         )
 
 
+@pytest.mark.grace
 def test_weighted_candidate_graph_is_binarised(small_df):
     from causalts.grace import run_grace, run_reap
 

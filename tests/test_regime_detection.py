@@ -35,6 +35,24 @@ def test_change_point_detector_assigns_every_row(stat):
     assert labels[:150].mean() < 0.1 and labels[250:].mean() > 0.9
 
 
+def test_change_point_detector_back_fills_interior_and_trailing_gaps():
+    """As documented: interior all-NaN blocks are back-filled, rows after the
+    last defined value get the top regime, and nothing is unassigned."""
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal((400, 2))
+    x[150:250] = np.nan
+    x[350:] = np.nan
+
+    labels = ChangePointRegimeDetector(n_regimes=3, window=20).assign(pd.DataFrame(x))
+
+    assert (labels != REGIME_UNASSIGNED).all()
+    # The rolling indicator is NaN from row 160 (fewer than 10 valid rows in the
+    # window) until row 259, and back-filled from row 259.
+    assert (labels[160:259] == labels[259]).all()
+    # The tail is undefined from row 360 on and gets the top regime.
+    assert (labels[360:] == 2).all()
+
+
 def test_missing_indicator_is_not_assigned_a_regime():
     """A row without an indicator gets no regime (issue #259).
 

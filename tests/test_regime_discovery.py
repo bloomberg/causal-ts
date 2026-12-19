@@ -54,7 +54,7 @@ def _graph(*edges):
 
 
 def test_lag0_edge_found_in_every_segment_is_kept():
-    """The vote looked at lags >= 1 only, so lag-0 edges never passed."""
+    """the vote looked at lags >= 1 only, so lag-0 edges never passed."""
     g = _run([_graph((A, B, 0))] * 3)
     assert g[A, B, 0] == 1
 
@@ -221,7 +221,7 @@ def test_regime_config_positional_order_is_unchanged():
 
 
 def test_all_segments_failing_raises_instead_of_empty_graph():
-    # A discovery_fn bug used to return an empty graph with no warning (#136).
+    # A failing discovery_fn must not yield an empty graph with no warning.
     df = pd.DataFrame(
         np.random.default_rng(0).normal(size=(1200, 3)), columns=list("abc")
     )
@@ -235,7 +235,7 @@ def test_all_segments_failing_raises_instead_of_empty_graph():
 
 
 def test_partial_segment_failure_warns_and_records_metadata():
-    # One regime failing warns once and records the failure (#136).
+    # One regime failing warns once and records the failure.
     df = pd.DataFrame(np.zeros((1200, 3)), columns=["A", "B", "C"])
     labels = np.repeat([0, 1], 600)
 
@@ -257,14 +257,48 @@ def test_partial_segment_failure_warns_and_records_metadata():
 def test_empty_graph_result_has_failed_segments_key():
     # No segment is long enough, so nothing runs: the metadata keys still exist.
     df = pd.DataFrame(np.zeros((60, 3)), columns=["A", "B", "C"])
-    res = run_regime_discovery(
-        df,
-        lambda *a, **k: None,
-        config=RegimeConfig(n_regimes=2, min_segment_length=100),
-        regime_labels=np.repeat([0, 1], 30),
-    )
+    with pytest.warns(UserWarning, match="No regime has a segment of at least 100"):
+        res = run_regime_discovery(
+            df,
+            lambda *a, **k: None,
+            config=RegimeConfig(n_regimes=2, min_segment_length=100),
+            regime_labels=np.repeat([0, 1], 30),
+        )
     assert res.metadata["failed_segments"] == []
     assert res.regime_graphs == {}
+
+
+def test_no_long_enough_segment_warns_and_still_returns_an_empty_graph():
+    # Default minimum length is 2 * max_lag + 30 = 40 for max_lag=5.
+    df = pd.DataFrame(np.zeros((60, 2)), columns=["A", "B"])
+    with pytest.warns(UserWarning, match="at least 40 rows.*graph is empty"):
+        res = run_regime_discovery(
+            df,
+            lambda *a, **k: None,
+            config=RegimeConfig(n_regimes=2),
+            regime_labels=np.repeat([0, 1], 30),
+        )
+    assert res.cg_tig.shape == (2, 2, 6)
+    assert not res.cg_tig.any()
+
+
+def test_unknown_aggregation_warns_at_construction():
+    with pytest.warns(UserWarning, match="Unknown aggregation 'mean'"):
+        config = RegimeConfig(aggregation="mean")
+    assert config.aggregation == "mean"
+
+
+@pytest.mark.parametrize("names", [["calm"], ["a", "b", "c", "d"]])
+def test_regime_names_of_the_wrong_length_warn_at_construction(names):
+    with pytest.warns(UserWarning, match=f"regime_names has {len(names)} entries"):
+        config = RegimeConfig(n_regimes=3, regime_names=names)
+    assert config.regime_names == names
+
+
+def test_valid_regime_config_does_not_warn(recwarn):
+    for agg in ("or", "majority", "weighted", "intersection"):
+        RegimeConfig(n_regimes=2, aggregation=agg, regime_names=["x", "y"])
+    assert not [w for w in recwarn if issubclass(w.category, UserWarning)]
 
 
 def test_failed_regime_does_not_dilute_the_weighted_vote():
@@ -346,3 +380,52 @@ def test_missing_regime_labels_are_ignored_with_a_warning():
 
     assert "100 rows" in str(record[0].message)
     assert res.metadata["regime_weights"] == {0: 100.0, 1: 100.0}
+
+
+class _SegmentDetector:
+    """A detector that returns its own segments (like ``PeltRegimeDetector``)."""
+
+    def detect_segments(self, df):
+        from causalts.regime.segments import Segment
+
+        return [
+            Segment(
+                df=df.iloc[s : s + 100].copy(), regime=0, start_idx=s, end_idx=s + 100
+            )
+            for s in (0, 100)
+        ]
+
+
+def test_buffer_with_segment_detector_warns_and_is_not_applied():
+    """Buffer was ignored silently with detectors that return segments."""
+    df = pd.DataFrame(np.zeros((200, 3)), columns=["A", "B", "C"])
+    seen = []
+
+    def discovery_fn(seg_df, max_lag, alpha, **_):
+        seen.append(len(seg_df))
+        return types.SimpleNamespace(cg_tig=_graph())
+
+    config = RegimeConfig(n_regimes=1, buffer=5)
+    with pytest.warns(UserWarning, match="buffer=5 is ignored"):
+        run_regime_discovery(
+            df, discovery_fn, config=config, detector=_SegmentDetector()
+        )
+    assert seen == [100, 100]
+
+
+def test_no_buffer_warning_without_buffer():
+    import warnings
+
+    df = pd.DataFrame(np.zeros((200, 3)), columns=["A", "B", "C"])
+
+    def discovery_fn(seg_df, max_lag, alpha, **_):
+        return types.SimpleNamespace(cg_tig=_graph())
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        run_regime_discovery(
+            df,
+            discovery_fn,
+            config=RegimeConfig(n_regimes=1),
+            detector=_SegmentDetector(),
+        )

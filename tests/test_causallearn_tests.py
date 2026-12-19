@@ -88,6 +88,37 @@ def test_fisherz_statistic_with_large_scale_float32_z():
     assert abs(stat - big_stat) < 1e-3
 
 
+def test_fisherz_drops_a_conditioning_column_collinear_with_others():
+    # A ramp and its lagged copy (ramp - 1) span the same space as the ramp
+    # with an intercept. The correlation matrix is then singular: causal-learn
+    # raised on Linux/OpenBLAS and inverted rounding noise on macOS.
+    rng = np.random.default_rng(1)
+    T = 400
+    ramp = np.arange(T, dtype=float)
+    z = rng.normal(size=T)
+    x = 0.01 * ramp + 0.5 * z + rng.normal(size=T)
+    y = 0.02 * ramp - 0.4 * z + rng.normal(size=T)
+    data = np.c_[x, y, z, ramp, ramp - 1.0]
+    full = create_ci_test("fisherz", data)(0, 1, [2, 3, 4])
+    reduced = create_ci_test("fisherz", data)(0, 1, [2, 3])
+    assert full == reduced
+
+
+def test_fisherz_drops_collinear_float32_columns():
+    # Non-integer collinear columns stored in float32 carry ~1e-7 rounding, so
+    # a fixed 1e-8 cutoff would keep the redundant one.
+    rng = np.random.default_rng(2)
+    T = 400
+    t = np.arange(T) / T
+    z = rng.normal(size=T)
+    x = 0.5 * t + 0.5 * z + rng.normal(size=T)
+    y = -0.3 * t - 0.4 * z + rng.normal(size=T)
+    data = np.c_[x, y, z, t, 0.7 * t + 0.1].astype(np.float32)
+    full = create_ci_test("fisherz", data)(0, 1, [2, 3, 4])
+    reduced = create_ci_test("fisherz", data)(0, 1, [2, 3])
+    assert full == reduced
+
+
 # --- chisq / gsquared: the statistic is the plug-in CMI in nats -------------
 
 CATEGORICAL = [("chisq", "chisq"), ("gsquared", "gsq")]

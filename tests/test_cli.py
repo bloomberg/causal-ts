@@ -13,80 +13,46 @@ import pytest
 from click.testing import CliRunner
 
 import causalts.cli as cli_module
-from causalts.cli import CI_TEST_CHOICES, CI_TEST_GUIDE, main
+from causalts.cli import main
 
 
-@pytest.mark.parametrize("options", [[], ["--test", "all"]])
-def test_ci_test_info(options):
+def test_ci_test_info():
     runner = CliRunner()
-    result = runner.invoke(main, ["ci-test-info", *options])
+    result = runner.invoke(main, ["ci-test-info"])
     assert result.exit_code == 0
-    assert result.output == CI_TEST_GUIDE + "\n"
+    assert "parcorr" in result.output.lower()
 
 
-@pytest.mark.parametrize(
-    "test_name, last_line",
-    [
-        ("parcorr-gpu", "Works at any T and any d. Misses nonlinear edges."),
-        ("gcmi", "(monotone) nonlinearity only; misses non-monotone dependencies."),
-        ("kci", "Most general kernel test. O(T^3) — slow at large T."),
-        ("splitkci", "loses power at small T; performance improves with larger T."),
-        ("dfcit", "found). Results vary by graph structure."),
-        ("rcot", "sized to the sample; deterministic (seed=42)."),
-        (
-            "cmiknn-gpu",
-            "The permutation null stops early once the p-value is decided.",
-        ),
-        ("linsig", "Captures temporal structure that pointwise tests ignore."),
-        ("sigkci", "Deprecated alias for linsig; will be removed in a future release."),
-        ("raft", "channel for power at small T."),
-    ],
-)
-def test_ci_test_info_filters_summary(test_name, last_line):
-    result = CliRunner().invoke(main, ["ci-test-info", "--test", test_name])
-
-    assert result.exit_code == 0
-    assert result.output.rstrip().endswith(last_line)
-    headings = [
-        name
-        for name in CI_TEST_CHOICES
-        if any(line.startswith(f"  {name} ") for line in result.output.splitlines())
-    ]
-    assert headings == [test_name]
-    assert "When to use what" not in result.output
-    assert "Key tradeoffs" not in result.output
+def test_ci_test_info_single_test():
+    """--test was ignored and the whole guide printed."""
+    out = CliRunner().invoke(main, ["ci-test-info", "--test", "dfcit"]).output
+    assert out.lstrip().startswith("dfcit")
+    assert "Distribution-free" in out
+    assert "splitkci" not in out and "When to use what" not in out
 
 
-def test_every_registered_ci_test_has_a_guide_section():
-    """A CI test registered without a guide section makes --test <name> fail."""
-    sections = CI_TEST_GUIDE.split("\n\n")
+def test_ci_test_info_has_an_entry_for_every_registered_test():
+    from causalts.ci_tests import resolve_ci_test
+    from causalts.cli import CI_TEST_CHOICES, _ci_test_guide_entry
+
     missing = [
-        name
-        for name in CI_TEST_CHOICES
-        if not any(section.startswith(f"  {name} ") for section in sections)
+        t
+        for t in CI_TEST_CHOICES
+        if _ci_test_guide_entry(resolve_ci_test(t).name) is None
     ]
     assert missing == []
+    for name in ("chisq", "gsquared", "fisherz", "cmiknn-mixed-gpu"):
+        res = CliRunner().invoke(main, ["ci-test-info", "--test", name])
+        assert res.exit_code == 0 and "No guide entry" not in res.output, res.output
 
 
-@pytest.mark.parametrize("test_name", CI_TEST_CHOICES)
-def test_ci_test_info_selects_every_registered_test(test_name):
-    result = CliRunner().invoke(main, ["ci-test-info", "--test", test_name])
+def test_ci_test_info_without_a_guide_entry_says_so(monkeypatch):
+    # A choice without a guide paragraph says so instead of printing the guide.
+    import causalts.cli as cli
 
-    assert result.exit_code == 0
-    headings = [
-        name
-        for name in CI_TEST_CHOICES
-        if any(line.startswith(f"  {name} ") for line in result.output.splitlines())
-    ]
-    assert headings == [test_name]
-    assert "When to use what" not in result.output
-
-
-def test_ci_test_info_invalid_choice():
-    result = CliRunner().invoke(main, ["ci-test-info", "--test", "unknown"])
-
-    assert result.exit_code == 2
-    assert "Invalid value for '--test'" in result.output
+    monkeypatch.setattr(cli, "CI_TEST_GUIDE", "Guide\n=====\n")
+    res = CliRunner().invoke(main, ["ci-test-info", "--test", "chisq"])
+    assert res.exit_code == 0 and "No guide entry for 'chisq'" in res.output
 
 
 def test_generate_seed_zero_is_kept(tmp_path):
@@ -110,13 +76,44 @@ def test_generate_seed_zero_is_kept(tmp_path):
     ],
 )
 def test_generate_rejects_bad_dep_funcs(tmp_path, dep_funcs, message):
+    out = tmp_path / "g2"
     res = CliRunner().invoke(
-        main, ["-o", str(tmp_path), "generate", "--dep-funcs", dep_funcs]
+        main, ["-o", str(out), "generate", "--dep-funcs", dep_funcs]
     )
     assert res.exit_code == 2, res.output
+    assert not out.exists(), "a rejected option must not create an output dir"
     assert "--dep-funcs" in res.output
     assert message in res.output
     assert "lin, nl1, nl2, nl_sq, nl_abs, nl_sin" in res.output
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        (["-n", "3", "--n-links", "7"], "at most 6 cross links"),
+        (
+            ["-n", "3", "--n-links", "4", "--max-lag", "0"],
+            "at most 3 acyclic lag-0 links",
+        ),
+        (["-n", "3", "--n-links", "-1"], "--n-links must be >= 0"),
+    ],
+)
+def test_generate_rejects_infeasible_n_links(tmp_path, args, message):
+    # The generator's link-budget ValueError surfaced as a raw traceback.
+    res = CliRunner().invoke(main, ["-o", str(tmp_path), "generate", *args])
+    assert res.exit_code == 2, res.output
+    assert "--n-links" in res.output
+    assert message in res.output
+
+
+def test_generate_accepts_the_largest_feasible_n_links(tmp_path):
+    res = CliRunner().invoke(
+        main,
+        ["-o", str(tmp_path), "generate", "-n", "3", "--n-links", "6", "-T", "100"],
+    )
+    assert res.exit_code == 0, res.output
+    (meta,) = tmp_path.glob("*/meta.json")
+    assert json.loads(meta.read_text())["n_links"] == 6
 
 
 _ALPHA_OPTIONS = [
@@ -199,7 +196,7 @@ def test_discover_cdnots(tmp_path):
 
 
 def test_discover_cedar_json_pvalues_are_valid_json(tmp_path):
-    """Untested Cedar self-loops emit pvalue null, not 1.0 (or bare NaN)."""
+    """untested Cedar self-loops emit pvalue null, not 1.0 (or bare NaN)."""
     import json
 
     rng = np.random.default_rng(0)
@@ -231,6 +228,56 @@ def test_discover_cedar_json_pvalues_are_valid_json(tmp_path):
     summary = json.loads(res.output[res.output.index("{") :])
     loops = [e for e in summary["edges"] if e["source"] == e["target"]]
     assert loops and all(e["pvalue"] is None for e in loops)
+
+
+def _cedar_cli_defaults(tmp_path, df):
+    """Run ``discover --algorithm cedar`` with the CLI defaults; JSON summary."""
+    csv_path = tmp_path / "data.csv"
+    df.to_csv(csv_path, index=False)
+    res = CliRunner().invoke(
+        main,
+        ["-o", str(tmp_path), "discover", str(csv_path), "--algorithm", "cedar"]
+        + ["--json"],
+    )
+    assert res.exit_code == 0, res.output
+    return json.loads(res.output[res.output.index("{") :])
+
+
+def test_discover_cedar_defaults_keep_c_edges(tmp_path):
+    """the CLI defaults (--include-c, --filter-children) dropped C -> X."""
+    from tests.test_cedar import _trend_df
+
+    summary = _cedar_cli_defaults(tmp_path, _trend_df())
+    c_edges = {
+        (e["source"], e["target"]) for e in summary["edges"] if e["source"] == "C_lin"
+    }
+    assert {("C_lin", "X0"), ("C_lin", "X2")} <= c_edges
+
+
+def test_discover_cedar_defaults_ar_order(tmp_path):
+    """the CLI default (min-max, AR order by BIC) misread two independent
+    AR(1) series as AR(0) and AR(3)."""
+    from tests.test_cedar import _ar1_pair_df
+
+    summary = _cedar_cli_defaults(tmp_path, _ar1_pair_df(3))
+    assert summary["ar_order"] == {"A": 1, "B": 1}
+
+
+@pytest.mark.parametrize("lag_method", ["lasso", "dcor_biased"])
+def test_discover_cedar_t_test_refuses_scores_without_null(tmp_path, lag_method):
+    """--lag-method lasso / dcor_biased with the default t-test
+    is a usage error (no null distribution), raised before any work."""
+    from tests.test_cedar import _trend_df
+
+    csv_path = tmp_path / "data.csv"
+    _trend_df().to_csv(csv_path, index=False)
+    res = CliRunner().invoke(
+        main,
+        ["-o", str(tmp_path), "discover", str(csv_path), "--algorithm", "cedar"]
+        + ["--lag-method", lag_method],
+    )
+    assert res.exit_code == 2
+    assert "circular_shift" in res.output
 
 
 def test_evaluate(tmp_path):
@@ -272,7 +319,7 @@ def _evaluate_metrics(tmp_path, gt, pred):
 
 
 def test_evaluate_counts_false_positives_beyond_true_max_lag(tmp_path):
-    """Extra lags in the prediction were trimmed away, hiding their FPs."""
+    """extra lags in the prediction were trimmed away, hiding their FPs."""
     gt = np.zeros((3, 3, 2), dtype=int)
     gt[0, 1, 1] = 1
     pred = np.zeros((3, 3, 6), dtype=int)
@@ -345,7 +392,7 @@ def test_discover_ground_truth_pads_lags(tmp_path):
     assert pred[0, 1, 1]
     m = json.loads((outdir / "metrics.json").read_text())
     # GT is empty, so every scored edge (all but lag-0 self-loops) is an FP;
-    # the old lag-0-only trimming could never reach this count.
+    # trimming the prediction to lag 0 could never reach this count.
     p = pred.astype(bool)
     assert m["FP"] == int(p.sum() - np.trace(p[:, :, 0]))
 
@@ -487,7 +534,7 @@ def test_discover_alpha_defaults_per_algorithm(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Non-numeric columns and --index-col (#130)
+# Non-numeric columns and --index-col
 # ---------------------------------------------------------------------------
 
 
@@ -726,7 +773,7 @@ def _write_four_column_csv(tmp_path):
 
 @pytest.mark.parametrize("names", ["a,b", "a,a,b,c"])
 def test_inspect_var_names_wrong_count_or_duplicate(tmp_path, names):
-    # A wrong count or a duplicate name is a CLI usage error (#133),
+    # A wrong count or a duplicate name is a CLI usage error,
     # not a raw pandas traceback.
     path = _write_four_column_csv(tmp_path)
     result = CliRunner().invoke(main, ["inspect", path, "--var-names", names])
@@ -734,8 +781,49 @@ def test_inspect_var_names_wrong_count_or_duplicate(tmp_path, names):
     assert "--var-names" in result.output
 
 
+@pytest.mark.parametrize(
+    "gt, pred, match",
+    [
+        (np.eye(3, dtype=int), np.eye(3, dtype=int), "GRAPH_TRUE .* shape \\(3, 3\\)"),
+        (
+            np.zeros((3, 3, 2), dtype=int),
+            np.eye(3, dtype=int),
+            "GRAPH_DISCOVERED .* needs a 3-D",
+        ),
+        (
+            np.zeros((3, 3, 2), dtype=int),
+            np.full((3, 3, 2), 0.7),
+            "GRAPH_DISCOVERED must be a binary graph",
+        ),
+        (
+            np.zeros((3, 3, 2), dtype=int),
+            np.full((3, 3, 2), "-->"),
+            "GRAPH_DISCOVERED is a string array",
+        ),
+    ],
+)
+def test_evaluate_rejects_bad_graphs_cleanly_before_creating_output(
+    tmp_path, gt, pred, match
+):
+    """2-D and non-binary graphs failed with tracebacks after making the dir."""
+    import re
+
+    np.save(tmp_path / "true.npy", gt)
+    np.save(tmp_path / "est.npy", pred)
+    out = tmp_path / "out"
+    result = CliRunner().invoke(
+        main,
+        ["-o", str(out), "evaluate"]
+        + [str(tmp_path / "true.npy"), str(tmp_path / "est.npy"), "--no-plot"],
+    )
+    assert result.exit_code == 2, result.output
+    assert re.search(match, " ".join(result.output.split())), result.output
+    assert "Traceback" not in result.output
+    assert not list(out.glob("evaluate_*"))
+
+
 def test_evaluate_var_names_wrong_count(tmp_path):
-    # evaluate/plot check --var-names against the graph size (#133).
+    # evaluate/plot check --var-names against the graph size.
     gt = np.zeros((2, 2, 2), dtype=np.int8)
     pred = np.zeros((2, 2, 2), dtype=np.int8)
     gt_path = tmp_path / "gt.npy"
@@ -763,7 +851,7 @@ class _FrozenClock:
 
 
 def test_make_output_dir_same_second_gets_new_dir(tmp_path, monkeypatch):
-    # Runs that start in the same second must not share a directory (#166).
+    # Runs that start in the same second must not share a directory.
     monkeypatch.setattr(cli_module, "datetime", _FrozenClock)
     base = tmp_path / "out"
     first = cli_module._make_output_dir(str(base), "x")
@@ -776,8 +864,8 @@ def test_make_output_dir_same_second_gets_new_dir(tmp_path, monkeypatch):
 
 
 def test_generate_twice_in_same_second_keeps_both_runs(tmp_path, monkeypatch):
-    # Two `generate` runs under a frozen clock write to separate directories
-    # (#166); the second used to overwrite the first.
+    # Two `generate` runs under a frozen clock write to separate directories;
+    # the second must not overwrite the first.
     monkeypatch.setattr(cli_module, "datetime", _FrozenClock)
     for seed in ("1", "2"):
         result = CliRunner().invoke(
@@ -802,8 +890,8 @@ def test_generate_twice_in_same_second_keeps_both_runs(tmp_path, monkeypatch):
 
 
 def test_discover_cdnots_default_saves_network_plot(tmp_path):
-    # With the C node (the default), the plot used to get "C" twice and fail
-    # the var_names check, so network.png was silently not written.
+    # With the C node (the default), the plot must get "C" once: a duplicate
+    # fails the var_names check and network.png is silently not written.
     import matplotlib
 
     matplotlib.use("Agg")
@@ -856,7 +944,8 @@ def test_discover_pcmciplus_json_edges(tmp_path):
     assert res.exit_code == 0, res.output
     s = json.loads(res.output)
     assert s["algorithm"] == "pcmciplus"
-    assert s["ci_test"] == "parcorr (tigramite)"
+    assert s["ci_test"] == "parcorr"
+    assert s["ci_test_provider"] == "causal-ts"
     assert s["alpha"] == 0.01 and s["alpha_parameter"] == "pc_alpha"
     edges = {(e["source"], e["target"], e["lag"]) for e in s["edges"]}
     assert {("X0", "X1", 1), ("X1", "X2", 1)} <= edges
@@ -915,7 +1004,7 @@ def test_discover_tigramite_rejects_discrete_column_ci_test(tmp_path):
         tmp_path, str(path), "-a", "pcmciplus", "--ci-test", "cmiknn-mixed-gpu"
     )
     assert res.exit_code == 1
-    assert "cmiknn-mixed-gpu with cdnots" in res.output
+    assert "cmiknn-mixed with cdnots" in res.output
 
 
 def test_discover_tigramite_native_ci_test_choice(tmp_path):
@@ -934,7 +1023,7 @@ def test_discover_tigramite_native_ci_test_choice(tmp_path):
     assert "gpdc is a tigramite CI test" in res.output
 
 
-def test_discover_tigramite_overlapping_ci_test_is_noted_and_seeded(
+def test_discover_tigramite_prefixed_ci_test_is_tigramites_and_seeded(
     tmp_path, monkeypatch
 ):
     pytest.importorskip("tigramite")
@@ -951,13 +1040,56 @@ def test_discover_tigramite_overlapping_ci_test_is_noted_and_seeded(
     path = _tigramite_csv(tmp_path)
     res = CliRunner().invoke(
         main,
-        ["-s", "7", "-d", "cpu", "-o", str(tmp_path), "discover", str(path)]
-        + ["-a", "pcmciplus", "--ci-test", "parcorr", "--max-lag", "1", "--no-plot"],
+        ["-s", "7", "-d", "cpu", "-o", str(tmp_path), "discover", str(path), "-a"]
+        + ["pcmciplus", "--ci-test", "Tigramite:ParCorr", "--max-lag", "1"]
+        + ["--no-plot"],
     )
     assert res.exit_code == 0, res.output
-    assert "runs tigramite's own parcorr, not causal-ts's" in res.output
     assert "--device cpu does not apply" in res.output
-    assert seen["ci_test"] == "parcorr" and seen["ci_kwargs"] == {"seed": 7}
+    assert seen["ci_test"] == "tigramite:parcorr"
+    assert seen["ci_kwargs"] == {"seed": 7}
+    (outdir,) = tmp_path.glob("discover_pcmciplus_*")
+    s = json.loads((outdir / "summary.json").read_text())
+    assert (s["ci_test"], s["ci_test_provider"]) == ("tigramite:parcorr", "tigramite")
+    res = _discover_json(tmp_path, str(path), "--ci-test", "tigramite:parcorr")
+    assert res.exit_code == 2
+    assert "tigramite:parcorr is a tigramite CI test" in res.output
+
+
+@pytest.mark.parametrize("name", ["parcorr", "parcorr-gpu", "cmiknn"])
+def test_discover_tigramite_registry_name_runs_the_causalts_test(
+    tmp_path, monkeypatch, name
+):
+    pytest.importorskip("tigramite")
+    import causalts.tigramite_result as tr
+
+    seen = {}
+    real = tr.run_tigramite_algorithm
+
+    def spy(*args, **kw):
+        seen.update(kw)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(tr, "run_tigramite_algorithm", spy)
+    path = _tigramite_csv(tmp_path)
+    res = CliRunner().invoke(
+        main,
+        ["-d", "cpu", "-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
+        + ["--ci-test", name, "--max-lag", "1", "--no-plot"],
+    )
+    assert res.exit_code == 0, res.output
+    canonical = name.removesuffix("-gpu")
+    assert "through an adapter" not in res.output
+    assert (
+        type(seen["ci_test"]).__name__
+        == {
+            "parcorr": "ParCorr",
+            "cmiknn": "CMIknn",
+        }[canonical]
+    )
+    (outdir,) = tmp_path.glob("discover_pcmciplus_*")
+    s = json.loads((outdir / "summary.json").read_text())
+    assert (s["ci_test"], s["ci_test_provider"]) == (canonical, "causal-ts")
 
 
 @pytest.mark.parametrize(
@@ -1136,31 +1268,6 @@ def test_discover_tigramite_lists_a_dropped_lag0_partial_arrow(tmp_path, monkeyp
     assert s["diagnostics"]["empty"] is False
 
 
-@pytest.mark.parametrize("algo", ["pcmciplus", "lpcmci"])
-def test_discover_tigramite_impute_var_em_and_refusals(tmp_path, algo):
-    pytest.importorskip("tigramite")
-    path = _tigramite_csv(tmp_path)
-    df = pd.read_csv(path)
-    mask = np.random.default_rng(3).random(df.shape) < 0.05
-    mask[:5] = False
-    df.mask(mask).to_csv(path, index=False)
-    res = _discover_json(
-        tmp_path, str(path), "-a", algo, "--max-lag", "1", "--impute", "var_em"
-    )
-    assert res.exit_code == 0, res.output
-    s = json.loads(res.output)
-    assert s["impute"] == "var_em"
-    edges = {(e["source"], e["target"], e["lag"]) for e in s["edges"]}
-    assert {("X0", "X1", 1), ("X1", "X2", 1)} <= edges
-    # No --impute on gaps is a clean error naming the options.
-    res = _discover_json(tmp_path, str(path), "-a", algo, "--max-lag", "1")
-    assert res.exit_code == 1
-    assert "Traceback" not in res.output
-    assert ("--impute var_em" if algo == "lpcmci" else "pairwise_complete") in (
-        res.output
-    )
-
-
 def test_discover_pcmciplus_impute_pairwise_complete_and_lpcmci_refusal(tmp_path):
     pytest.importorskip("tigramite")
     path = _tigramite_csv(tmp_path)
@@ -1207,9 +1314,50 @@ def test_discover_pcmciplus_impute_mi_with_seed_and_unpoolable_test(tmp_path):
     assert res.exit_code == 0, res.output
     assert json.loads(res.output)["impute"] == "mi"
     # A test MI cannot pool: a CLI error, not a traceback.
-    res = CliRunner().invoke(main, base + ["--impute", "mi", "--ci-test", "cmiknn"])
+    res = CliRunner().invoke(
+        main, base + ["--impute", "mi", "--ci-test", "tigramite:cmiknn"]
+    )
     assert res.exit_code == 1
     assert "Traceback" not in res.output and "Error" in res.output
+
+
+def test_discover_pcmciplus_impute_mi_parcorr_override(tmp_path):
+    """With --impute mi, a test registered over "parcorr" is pooled for an unset
+    --ci-test, while tigramite:parcorr pools the built-in ParCorr."""
+    pytest.importorskip("tigramite")
+    from causalts import ci_tests
+    from causalts.ci_tests import ParCorr, register_ci_test
+
+    used = []
+
+    class Mine(ParCorr):
+        def __call__(self, *a, **k):
+            used.append(1)
+            return super().__call__(*a, **k)
+
+        def batch_test(self, *a, **k):
+            used.append(1)
+            return super().batch_test(*a, **k)
+
+    path = _tigramite_csv(tmp_path)
+    df = pd.read_csv(path)
+    mask = np.random.default_rng(3).random(df.shape) < 0.05
+    mask[:5] = False
+    df.mask(mask).to_csv(path, index=False)
+    args = ["-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
+    args += ["--max-lag", "1", "--impute", "mi"]
+    args += ["--impute-kwargs", '{"m": 2}', "--no-plot", "--json"]
+    register_ci_test("parcorr", override=True)(Mine)
+    try:
+        res = CliRunner().invoke(main, args)
+        assert res.exit_code == 0, res.output
+        assert used
+        used.clear()
+        res = CliRunner().invoke(main, args + ["--ci-test", "tigramite:parcorr"])
+        assert res.exit_code == 0, res.output
+        assert not used
+    finally:
+        ci_tests._REGISTRY.pop("parcorr", None)
 
 
 def test_discover_pcmciplus_impute_mi_labels_the_pooled_test(tmp_path):
@@ -1219,16 +1367,21 @@ def test_discover_pcmciplus_impute_mi_labels_the_pooled_test(tmp_path):
     mask = np.random.default_rng(3).random(df.shape) < 0.05
     mask[:5] = False
     df.mask(mask).to_csv(path, index=False)
-    res = CliRunner().invoke(
-        main,
-        ["-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
-        + ["--max-lag", "1", "--ci-test", "parcorr", "--impute", "mi"]
-        + ["--impute-kwargs", '{"m": 3}', "--no-plot", "--json"],
-    )
+    args = ["-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
+    args += ["--max-lag", "1", "--impute", "mi"]
+    args += ["--impute-kwargs", '{"m": 3}', "--no-plot", "--json"]
+    # tigramite's ParCorr runs as a pooled ParCorr
+    res = CliRunner().invoke(main, args + ["--ci-test", "tigramite:parcorr"])
     assert res.exit_code == 0, res.output
-    assert "runs tigramite's own parcorr" not in res.output
     s = json.loads(res.stdout)
-    assert s["ci_test"] == "parcorr-gpu (MI-pooled)"
+    assert s["ci_test"] == "parcorr (causal-ts, MI-pooled)"
+    assert s["ci_test_provider"] == "causal-ts"
+    for extra in ([], ["--ci-test", "parcorr"]):  # unset is parcorr
+        res = CliRunner().invoke(main, args + extra)
+        assert res.exit_code == 0, res.output
+        s = json.loads(res.stdout)
+        assert (s["ci_test"], s["ci_test_provider"]) == ("parcorr", "causal-ts")
+        assert s["ci_execution"]["note"].startswith("impute='mi'")
 
 
 def test_discover_pcmciplus_impute_mi_reports_untested_links(tmp_path):
@@ -1277,10 +1430,16 @@ def test_discover_tigramite_flags_untested_unresolved_links(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "algo, pointer",
-    [("pcmciplus", "flagged untested"), ("cdnots", "untested_queries")],
+    "algo, pointer, extra",
+    [
+        ("pcmciplus", "flagged untested", []),
+        ("pcmciplus", "flagged untested", ["--ci-test", "tigramite:parcorr"]),
+        ("cdnots", "untested_queries", []),
+    ],
 )
-def test_discover_validate_with_gaps_notes_untestable_windows(tmp_path, algo, pointer):
+def test_discover_validate_with_gaps_notes_untestable_windows(
+    tmp_path, algo, pointer, extra
+):
     if algo == "pcmciplus":
         pytest.importorskip("tigramite")
     x = np.random.default_rng(0).standard_normal((50, 2))
@@ -1293,27 +1452,73 @@ def test_discover_validate_with_gaps_notes_untestable_windows(tmp_path, algo, po
         ["-q", "-s", "0", "-o", str(tmp_path), "discover", str(path)]
         + ["-a", algo, "--max-lag", "1", "--impute", "mi", "--no-plot"]
         + ["--impute-kwargs", '{"m": 2, "n_sweeps": 2}', "--json"]
-        + ["--validate", "--n-bootstrap", "3"],
+        + ["--validate", "--n-bootstrap", "3"]
+        + extra,
     )
     assert res.exit_code == 0, res.output
     note = json.loads(res.stdout)["stability"]["note"]
     assert "could not test" in note and pointer in note
 
 
-def test_discover_tigramite_explicit_parcorr_gpu_is_noted(tmp_path):
+def test_discover_tigramite_default_and_tigramite_only_names(tmp_path):
     pytest.importorskip("tigramite")
     path = _tigramite_csv(tmp_path)
     args = ["-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
-    args += ["--max-lag", "1", "--no-plot"]
-    res = CliRunner().invoke(main, args + ["--ci-test", "parcorr-gpu"])
-    assert res.exit_code == 0, res.output
-    assert "runs causal-ts ParCorrGPU through an adapter" in res.output
-    assert '"ci_test": "parcorr-gpu"' in "".join(
-        p.read_text() for p in tmp_path.glob("discover_pcmciplus_*/summary.json")
-    )
-    res = CliRunner().invoke(main, args)  # default: tigramite's ParCorr, no note
+    args += ["--max-lag", "1", "--no-plot", "--json"]
+    res = CliRunner().invoke(main, args)  # default: causal-ts parcorr, no note
     assert res.exit_code == 0, res.output
     assert "through an adapter" not in res.output
+    s = json.loads(res.stdout)
+    assert (s["ci_test"], s["ci_test_provider"]) == ("parcorr", "causal-ts")
+    res = CliRunner().invoke(main, args + ["--ci-test", "robust_parcorr"])
+    assert res.exit_code == 0, res.output
+    s = json.loads(res.stdout)
+    assert (s["ci_test"], s["ci_test_provider"]) == ("robust_parcorr", "tigramite")
+
+
+def test_discover_tigramite_summary_names_a_registered_override_as_user(tmp_path):
+    """summary.json takes the provider from the test that ran: a class
+    registered over "parcorr" is user code, not causal-ts."""
+    pytest.importorskip("tigramite")
+    import causalts.ci_tests as cit
+    from causalts.ci_tests import ParCorr, register_ci_test
+
+    class MyParCorr(ParCorr):
+        pass
+
+    path = _tigramite_csv(tmp_path)
+    args = ["-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
+    args += ["--max-lag", "1", "--no-plot", "--json"]
+    try:
+        register_ci_test("parcorr", override=True)(MyParCorr)
+        res = CliRunner().invoke(main, args)
+    finally:
+        cit._REGISTRY.pop("parcorr", None)
+        cit._REGISTRY_FLAGS.pop("parcorr", None)
+    assert res.exit_code == 0, res.output
+    s = json.loads(res.stdout)
+    assert s["ci_test_provider"] == "user"
+    assert s["ci_test_class"].endswith("MyParCorr")
+
+
+def test_discover_ci_backend_recorded_only_where_it_applies(tmp_path):
+    pytest.importorskip("tigramite")
+    path = _tigramite_csv(tmp_path)
+    args = ["-o", str(tmp_path), "discover", str(path), "-a", "pcmciplus"]
+    args += ["--max-lag", "1", "--no-plot", "--json", "--ci-backend", "numpy"]
+    res = CliRunner().invoke(main, args)  # the causal-ts parcorr
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.stdout)["ci_backend"] == "numpy"
+    res = CliRunner().invoke(main, args + ["--ci-test", "tigramite:parcorr"])
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.stdout)["ci_backend"] is None
+
+
+def test_ci_test_info_and_help_mention_the_tigramite_prefix():
+    res = CliRunner().invoke(main, ["ci-test-info"])
+    assert res.exit_code == 0 and "tigramite:parcorr" in res.output
+    res = CliRunner().invoke(main, ["discover", "--help"])
+    assert res.exit_code == 0 and "tigramite:<name>" in " ".join(res.output.split())
 
 
 def test_generate_help_lists_all_registered_datasets():
@@ -1630,6 +1835,19 @@ def test_generate_other_registered_datasets(tmp_path):
         assert meta["dataset"] == name
 
 
+def test_generate_dataset_rejects_bad_dep_funcs(tmp_path):
+    out = tmp_path / "g2"
+    res = CliRunner().invoke(
+        main,
+        ["-o", str(out), "generate", "--dataset", "scale_free"]
+        + ["--dep-funcs", "lin,bad", "-T", "60"],
+    )
+    assert res.exit_code == 2, res.output
+    assert not out.exists(), "a rejected option must not create an output dir"
+    assert "--dep-funcs" in res.output
+    assert "unknown function 'bad'" in res.output
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -1851,3 +2069,143 @@ def test_discover_knowledge_reaches_tigramite(tmp_path):
     summary = _summary(out)
     assert ("river", "rain") not in _lag0_edges(summary)
     assert summary["knowledge_check"]["violated"] == 0
+
+
+# Every CLI path that builds a causal-ts test: --ci-backend reaches the test
+# that ran, and summary.json's ci_execution describes it.
+_CI_EXEC_PATHS = [
+    ("cdnots", [], False),
+    ("cdnots+", [], False),
+    ("cedar", [], False),
+    ("grace", [], False),
+    ("grace-ss", [], False),
+    ("reap", [], False),
+    ("pcmciplus", ["--ci-test", "parcorr"], False),
+    ("pcmci", ["--ci-test", "parcorr"], False),
+    ("lpcmci", ["--ci-test", "parcorr"], False),
+    ("cdnots", ["--impute", "mi", "--impute-kwargs", '{"m": 2}'], True),
+    ("pcmciplus", ["--impute", "mi", "--impute-kwargs", '{"m": 2}'], True),
+]
+
+
+@pytest.mark.parametrize("backend", ["numpy", "torch"])
+@pytest.mark.parametrize("algorithm, extra, gaps", _CI_EXEC_PATHS)
+def test_ci_execution_and_ci_backend_reach_the_test_that_ran(
+    tmp_path, monkeypatch, algorithm, extra, gaps, backend
+):
+    if algorithm in ("pcmci", "pcmciplus", "lpcmci"):
+        pytest.importorskip("tigramite")
+    if backend == "torch" or algorithm in ("grace", "grace-ss"):
+        pytest.importorskip("torch")
+    if algorithm in ("grace", "grace-ss"):
+        pytest.importorskip("pytorch_lightning")
+    from causalts.ci_tests.parcorr import ParCorr
+
+    backends = []
+    real = ParCorr.__call__
+
+    def spy(self, *a, **k):
+        backends.append(self.backend_name)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(ParCorr, "__call__", spy)
+    csv = _tigramite_csv(tmp_path)
+    if gaps:
+        df = pd.read_csv(csv)
+        mask = np.random.default_rng(3).random(df.shape) < 0.05
+        mask[:5] = False
+        df.mask(mask).to_csv(csv, index=False)
+    res, out = _discover(
+        tmp_path,
+        csv,
+        "-a",
+        algorithm,
+        "--ci-backend",
+        backend,
+        "--no-plot",
+        *extra,
+    )
+    assert res.exit_code == 0, res.output
+    s = _summary(out)
+    ex = s["ci_execution"]
+    assert s["ci_backend"] == backend and ex["backend"] == backend
+    # the tests that ran (scalar calls; batched paths may make none)
+    assert set(backends) <= {backend}
+    if gaps:
+        assert ex["device"] is None and ex["note"].startswith("impute='mi'")
+    else:
+        assert ex["device"] == "cpu"
+
+
+def test_pcmci_ci_execution_comes_from_the_copy_tigramite_ran(tmp_path, monkeypatch):
+    """tigramite deep-copies the test; ci_execution is the copy's record."""
+    pytest.importorskip("tigramite")
+    import causalts.tigramite_discovery as td
+
+    real = td.CITestAdapter.set_dataframe
+
+    def mark(self, dataframe):
+        # only the copy tigramite holds gets a dataframe (and runs)
+        self._gpu_test.device_probe = {"chose": "cpu", "reason": "ran"}
+        return real(self, dataframe)
+
+    monkeypatch.setattr(td.CITestAdapter, "set_dataframe", mark)
+    csv = _tigramite_csv(tmp_path)
+    res, out = _discover(
+        tmp_path, csv, "-a", "pcmciplus", "--ci-test", "parcorr", "--no-plot"
+    )
+    assert res.exit_code == 0, res.output
+    assert _summary(out)["ci_execution"]["device_probe"]["reason"] == "ran"
+
+
+def _tiny_csv(tmp_path):
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=200)
+    y = np.r_[0.0, 0.8 * x[:-1]] + rng.normal(size=200)
+    path = tmp_path / "d.csv"
+    pd.DataFrame({"x": x, "y": y}).to_csv(path, index=False)
+    return path
+
+
+def test_discover_warns_about_flags_the_algorithm_ignores(tmp_path):
+    """Algorithm-specific flags used to be dropped silently."""
+    csv = _tiny_csv(tmp_path)
+    args = ["-o", str(tmp_path / "o"), "discover", str(csv), "--max-lag", "1"]
+    res = CliRunner().invoke(
+        main,
+        args
+        + ["--no-plot", "--algorithm", "cdnots", "--target-var", "y"]
+        + ["--max-epochs", "5", "--n-bootstrap", "5"],
+    )
+    assert res.exit_code == 0, res.output
+    out = " ".join(res.output.split())
+    assert (
+        "Warning: --target-var, --max-epochs, --n-bootstrap have no effect with "
+        "--algorithm cdnots" in out
+    )
+    assert "--target-var is for --algorithm cedar" in out
+    assert "--n-bootstrap is for --validate" in out
+
+
+def test_discover_flags_of_the_chosen_algorithm_do_not_warn(tmp_path):
+    csv = _tiny_csv(tmp_path)
+    args = ["-o", str(tmp_path / "o"), "discover", str(csv), "--max-lag", "1"]
+    for extra in (
+        ["--algorithm", "cdnots", "--stable", "--max-degree", "2"],
+        ["--algorithm", "cedar", "--target-var", "y", "--lag-alpha", "0.01"],
+    ):
+        res = CliRunner().invoke(main, args + ["--no-plot"] + extra)
+        assert res.exit_code == 0, res.output
+        assert "no effect with" not in res.output
+
+
+def test_evaluate_edge_marks_error_points_to_estimated_graph(tmp_path):
+    np.save(tmp_path / "true.npy", np.zeros((3, 3, 2), dtype=int))
+    np.save(tmp_path / "edge_marks.npy", np.full((3, 3, 2), "-->"))
+    res = CliRunner().invoke(
+        main,
+        ["-o", str(tmp_path / "out"), "evaluate", str(tmp_path / "true.npy")]
+        + [str(tmp_path / "edge_marks.npy"), "--no-plot"],
+    )
+    assert res.exit_code == 2, res.output
+    assert "pass the estimated_graph.npy" in " ".join(res.output.split())

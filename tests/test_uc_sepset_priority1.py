@@ -21,7 +21,7 @@ import pandas as pd
 import pytest
 
 from causalts.cdnots.phase3_utils import run_cdnots, run_cdnots_plus
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 
 
 def _data(T=400, d=6, seed=0):
@@ -41,7 +41,7 @@ def _data(T=400, d=6, seed=0):
 def test_priority1_runs_with_lags(num_lags):
     """priority=1 used to raise NotImplementedError whenever num_lags > 0."""
     df = _data()
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     res = run_cdnots_plus(
         df,
         ci,
@@ -57,7 +57,7 @@ def test_priority1_runs_with_lags(num_lags):
 def test_priority1_emits_no_contradictory_edge_pairs():
     """A conflict must be dropped, not rendered as i->j AND j->i."""
     df = _data()
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     g = run_cdnots_plus(
         df,
         ci,
@@ -81,7 +81,7 @@ def test_priority1_only_affects_lag0():
     df = _data()
     out = {}
     for p in (1, 2):
-        ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+        ci = ParCorr(np.zeros((2, 2)), device="cpu")
         out[p] = run_cdnots_plus(
             df,
             ci,
@@ -104,7 +104,7 @@ def test_default_priority_unchanged_by_bidirected_branch():
     :func:`test_run_cdnots_still_renders_undirected_edges`.
     """
     df = _data()
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     g = run_cdnots_plus(
         df, ci, num_lags=2, include_C=False, alpha=0.05, show_progress=False
     ).cg_tig
@@ -131,7 +131,7 @@ def test_run_cdnots_still_renders_undirected_edges():
     rng = np.random.default_rng(1)
     df["X6"] = rng.standard_normal(len(df))
     df["X7"] = 0.8 * df["X6"] + rng.standard_normal(len(df))
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     g = run_cdnots(
         df, ci, num_lags=2, include_C=False, alpha=0.01, show_progress=False
     ).cg_tig
@@ -194,7 +194,7 @@ def test_prefix_reuse_matches_direct_call():
 
     direct = {}
     for m in margins:
-        ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+        ci = ParCorr(np.zeros((2, 2)), device="cpu")
         direct[m] = run_cdnots_plus(
             df,
             ci,
@@ -206,7 +206,7 @@ def test_prefix_reuse_matches_direct_call():
             show_progress=False,
         ).cg_tig
 
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     prefix = run_cdnots_plus(
         df,
         ci,
@@ -254,11 +254,11 @@ def test_prefix_finish_defaults_match_direct_call(kwargs, margin, monkeypatch):
     df = _data()
     common = dict(num_lags=2, include_C=True, c_preset="linear", alpha=0.05, **kwargs)
     direct = run_cdnots_plus(
-        df, ParCorrGPU(np.zeros((2, 2)), device="cpu"), show_progress=False, **common
+        df, ParCorr(np.zeros((2, 2)), device="cpu"), show_progress=False, **common
     ).cg_tig
     prefix = run_cdnots_plus(
         df,
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         show_progress=False,
         return_prefix=True,
         **common,
@@ -287,7 +287,7 @@ def test_strength_ordering_priorities_are_rejected(priority):
     ``AttributeError: 'NoneType' object has no attribute 'method'`` from
     inside causal-learn after the skeleton search had already run.
     """
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     with pytest.raises(ValueError, match="not supported"):
         run_cdnots(
             _data(T=200),
@@ -301,7 +301,7 @@ def test_strength_ordering_priorities_are_rejected(priority):
 
 
 def test_out_of_range_priority_is_rejected():
-    ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    ci = ParCorr(np.zeros((2, 2)), device="cpu")
     with pytest.raises(ValueError, match="priority must be 0, 1 or 2"):
         run_cdnots(
             _data(T=200),
@@ -335,7 +335,7 @@ def test_bad_priority_rejected_before_the_skeleton_search(entry, priority, monke
     with pytest.raises(ValueError, match="not supported"):
         fn(
             _data(T=200),
-            ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+            ParCorr(np.zeros((2, 2)), device="cpu"),
             num_lags=1,
             include_C=False,
             priority=priority,

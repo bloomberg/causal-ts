@@ -156,6 +156,7 @@ class GraceResult(CausalResult):
     searched_mask = None  # likewise
     untestable_mask = None  # likewise
     searches_lag0 = None  # likewise
+    shrink_alpha = None  # REAP's edge_pvalue cut; set by run_cdnots_gated
 
     def __init__(
         self,

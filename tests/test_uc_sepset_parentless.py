@@ -44,7 +44,7 @@ def test_cdnots_never_orients_into_c(seed, fn_name, priority):
     import pandas as pd
 
     from causalts.cdnots import phase3_utils
-    from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+    from causalts.ci_tests.parcorr import ParCorr
 
     rng = np.random.default_rng(seed)
     x = rng.standard_normal((400, 8))
@@ -55,7 +55,7 @@ def test_cdnots_never_orients_into_c(seed, fn_name, priority):
     x += np.linspace(0, 3, 400)[:, None] * (np.arange(8) % 2 == 0)
     res = getattr(phase3_utils, fn_name)(
         pd.DataFrame(x),
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         include_C=True,
         priority=priority,
         alpha=0.05,
