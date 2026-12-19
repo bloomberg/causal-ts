@@ -289,9 +289,8 @@ def test_entry_point_reaches_cli(installed_plugin, reloaded_cli, chain, tmp_path
     )
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output[result.output.index("{") :])
-    assert {"source": "X0", "target": "X1", "lag": 1, "pvalue": None} in payload[
-        "edges"
-    ]
+    edge = {"source": "X0", "target": "X1", "lag": 1, "pvalue": None, "mark": "-->"}
+    assert edge in payload["edges"]
 
 
 # ── the benchmark ────────────────────────────────────────────────────────────
