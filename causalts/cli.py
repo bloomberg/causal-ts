@@ -1278,8 +1278,8 @@ def inspect(data, var_names, index_col, max_lag):
     is_flag=True,
     default=False,
     help="REAP: also find contemporaneous (lag-0) edges with "
-    "CDNOTS+, lagged edges pinned to REAP's selection. Writes "
-    "edge_marks.npy (keeps unoriented lag-0 edges as 'o-o').",
+    "CDNOTS+, lagged edges pinned to REAP's selection. Unoriented lag-0 "
+    "edges stay 'o-o' in edge_marks.npy (estimated_graph.npy drops them).",
 )
 @click.option(
     "--stability-threshold",
