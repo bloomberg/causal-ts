@@ -610,11 +610,11 @@ class DFCIT(CIT_Base):
             if not (
                 isinstance(sig_blocklength, (int, np.integer))
                 and not isinstance(sig_blocklength, (bool, np.bool_))
-                and sig_blocklength >= 1
+                and sig_blocklength >= 0  # 0 and 1, like None, mean no blocks
             ):
                 raise ValueError(
-                    "sig_blocklength must be 'auto', None, or a positive integer, "
-                    f"got {sig_blocklength!r}"
+                    "sig_blocklength must be 'auto', None, or a non-negative "
+                    f"integer, got {sig_blocklength!r}"
                 )
         device = resolve_device(self, device, locals())
         self._be = resolve_backend(self, backend, device)

@@ -146,12 +146,13 @@ def test_explicit_block_length_longer_than_complete_rows_falls_back():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         DFCIT(rows, device=DEVICE, n_perm=50, sig_blocklength=18)(0, 1)
-    # None and length 1 cannot fall back, so their cache keys are unchanged.
-    assert "-blNone-" in DFCIT(data, device=DEVICE, sig_blocklength=None).param_hash
-    assert "-bl1-" in DFCIT(data, device=DEVICE, sig_blocklength=1).param_hash
-    # Length 1 means a plain permutation, as before (0 is now rejected).
-    p, _ = DFCIT(data, device=DEVICE, n_perm=50, sig_blocklength=1)(0, 1)
-    assert 0 <= p <= 1
+    # None and lengths <= 1 cannot fall back, so their cache keys are unchanged.
+    for bl in (None, 0, 1):
+        assert f"-bl{bl}-" in DFCIT(data, device=DEVICE, sig_blocklength=bl).param_hash
+    # Lengths <= 1 mean a plain permutation, as before; 0 must not divide.
+    for bl in (0, 1):
+        p, _ = DFCIT(data, device=DEVICE, n_perm=50, sig_blocklength=bl)(0, 1)
+        assert 0 <= p <= 1
 
 
 def test_auto_block_length_is_sqrt_of_tested_rows(monkeypatch):
@@ -417,7 +418,10 @@ def test_cli_and_discover_df_pass_alpha_to_dfcit(monkeypatch):
         ({"bandwidth": float("inf")}, "bandwidth"),
         ({"bandwidth": True}, "bandwidth"),
         ({"sig_blocklength": "automatic"}, "sig_blocklength"),
-        ({"sig_blocklength": 0}, "sig_blocklength"),
+        ({"sig_blocklength": -1}, "sig_blocklength"),
+        ({"sig_blocklength": np.int64(-2)}, "sig_blocklength"),
+        ({"sig_blocklength": 4.0}, "sig_blocklength"),
+        ({"sig_blocklength": np.True_}, "sig_blocklength"),
         ({"sig_blocklength": -3}, "sig_blocklength"),
         ({"sig_blocklength": 2.5}, "sig_blocklength"),
         ({"sig_blocklength": float("nan")}, "sig_blocklength"),
@@ -440,6 +444,8 @@ def test_dfcit_invalid_options(kwargs, option_name):
         {"sig_blocklength": None},
         {"sig_blocklength": 5},
         {"sig_blocklength": np.int64(4)},
+        {"sig_blocklength": 0},
+        {"sig_blocklength": np.int64(0)},
     ],
 )
 def test_dfcit_valid_options(independent_data, kwargs):
@@ -458,3 +464,11 @@ def test_dfcit_former_name_validates():
         DFCITGPU = ci_tests.DFCITGPU
     with pytest.raises(ValueError, match="sig_blocklength"):
         DFCITGPU(data, device=DEVICE, sig_blocklength="automatic")
+
+
+def test_dfcit_zero_block_length_is_plain_permutation():
+    """sig_blocklength=0 stays accepted and, like None and 1, shuffles rows."""
+    data = _independent_ar1()
+    ref = DFCIT(data, device=DEVICE, n_perm=50, sig_blocklength=None)(0, 1)
+    for bl in (0, np.int64(0), 1):
+        assert DFCIT(data, device=DEVICE, n_perm=50, sig_blocklength=bl)(0, 1) == ref
