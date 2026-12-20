@@ -2730,7 +2730,10 @@ def discover(
     if _marks_res is not None and hasattr(_marks_res, "to_marks"):
         try:
             _marks = np.asarray(_marks_res.to_marks())
-        except Exception as e:  # a plugin result may not support marks
+        except Exception as e:
+            # A plugin result may not support marks; a built-in failing is a bug.
+            if algorithm in _BUILTIN_ALGORITHMS:
+                raise
             _log(ctx, f"Warning: could not compute edge marks: {e}")
         if _marks is not None and "edge_marks" not in summary["output_files"]:
             np.save(os.path.join(outdir, "edge_marks.npy"), _marks)

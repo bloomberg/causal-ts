@@ -306,3 +306,18 @@ def test_discover_json_lges_marks(tmp_path):
     marks = {(e["source"], e["target"], e["lag"]): e["mark"] for e in out["edges"]}
     assert marks[("x", "y", 0)] == marks[("y", "x", 0)] == "o-o"
     assert "edge_marks" in out["output_files"]
+
+
+def test_discover_builtin_to_marks_error_is_raised(tmp_path, monkeypatch):
+    # Only a plugin result may fail to give marks; a built-in failing is a bug.
+    from causalts.cdnots.result import CdnotsResult
+
+    def boom(self):
+        raise RuntimeError("to_marks broke")
+
+    monkeypatch.setattr(CdnotsResult, "to_marks", boom)
+    csv = _o_o_csv(tmp_path)
+    res = _discover(tmp_path, csv, "--max-lag", "1", "--json", "--no-plot")
+    assert res.exit_code != 0
+    assert isinstance(res.exception, RuntimeError)
+    assert "to_marks broke" in str(res.exception)

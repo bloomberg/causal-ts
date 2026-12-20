@@ -262,6 +262,45 @@ def test_cli_plugin_json_has_edges_and_diagnostics(cli_with_plugin, csv, tmp_pat
     assert payload["diagnostics"]["n_edges"] == 1
 
 
+class _NoMarksResult(_StubResult):
+    def to_marks(self):
+        raise NotImplementedError("no marks here")
+
+
+def test_cli_plugin_without_marks_still_runs(entry_points, csv, tmp_path):
+    """A plugin result whose to_marks() fails gets a warning, not a crash."""
+    import importlib
+    import json
+
+    import causalts.cli as cli_module
+
+    def _algo(df, ci_test=None, max_lag=2, **kwargs):
+        res = _stub_algorithm(df, ci_test, max_lag)
+        return _NoMarksResult(res.cg_tig, df, res.var_names)
+
+    entry_points([_FakeEntryPoint("nomarks_algo", lambda: _algo)])
+    cli_main = importlib.reload(cli_module).main
+    try:
+        out = tmp_path / "o"
+        result = CliRunner().invoke(
+            cli_main,
+            ["-o", str(out), "discover", csv, "-a", "nomarks_algo", "--json"],
+        )
+    finally:
+        algorithms._entry_points_loaded = False
+        algorithms._ALGO_REGISTRY.pop("nomarks_algo", None)
+        algorithms._ENTRY_POINT_REGISTRY.clear()
+        importlib.reload(cli_module)
+    assert result.exit_code == 0, result.output
+    assert "could not compute edge marks: no marks here" in result.output
+    payload = json.loads(result.output[result.output.index('{\n  "algorithm"') :])
+    assert "edge_marks" not in payload["output_files"]
+    assert not list(out.glob("*/edge_marks.npy"))
+    assert payload["edges"] == [
+        {"source": "X0", "target": "X1", "lag": 1, "pvalue": None}
+    ]
+
+
 def test_cli_still_rejects_unknown_algorithm(csv, tmp_path):
     result = CliRunner().invoke(
         main,
