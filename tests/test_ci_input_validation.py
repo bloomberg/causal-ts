@@ -245,3 +245,66 @@ def test_scalar_conditioning_column_is_checked_for_inf():
     data[50, 2] = np.inf
     with pytest.raises(ValueError, match="infinite"):
         _make("kci", data)(0, 1, 2)
+
+
+# SplitKCI option validation (#275). backend="numpy", so these run
+# without torch (tests/test_splitkci.py skips entirely when torch is missing).
+@pytest.mark.parametrize(
+    ("kwargs", "option_name"),
+    [
+        ({"pval_method": "gama"}, "pval_method"),
+        ({"pval_method": True}, "pval_method"),
+        ({"pval_method": None}, "pval_method"),
+        ({"bandwidth": "silverman"}, "bandwidth"),
+        ({"bandwidth": "1.0"}, "bandwidth"),
+        ({"bandwidth": 0}, "bandwidth"),
+        ({"bandwidth": -1.5}, "bandwidth"),
+        ({"bandwidth": float("nan")}, "bandwidth"),
+        ({"bandwidth": float("inf")}, "bandwidth"),
+        ({"bandwidth": True}, "bandwidth"),
+    ],
+)
+def test_splitkci_invalid_options(kwargs, option_name):
+    from causalts.ci_tests import SplitKCI
+
+    data = np.random.default_rng(0).standard_normal((60, 3)).astype(np.float32)
+    with pytest.raises(ValueError, match=option_name):
+        SplitKCI(data, device="cpu", backend="numpy", **kwargs)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"pval_method": "gamma"},
+        {"pval_method": "hbe"},
+        {"pval_method": "bootstrap", "n_bootstrap": 20},
+        {"pval_method": "wild_bootstrap", "n_bootstrap": 20},
+        {"bandwidth": "median"},
+        {"bandwidth": 1.5},
+        {"bandwidth": 2},
+        {"bandwidth": np.float32(0.8)},
+    ],
+)
+def test_splitkci_valid_options(independent_data, kwargs):
+    from causalts.ci_tests import SplitKCI
+
+    ci = SplitKCI(independent_data(n=80), device="cpu", backend="numpy", **kwargs)
+    p, _ = ci(0, 1, [2])
+    assert 0 <= p <= 1
+
+
+@pytest.mark.parametrize(
+    "name, kwargs, option_name",
+    [
+        ("SplitKCIGPU", {"pval_method": "gama"}, "pval_method"),
+        ("DFCITGPU", {"sig_blocklength": -1}, "sig_blocklength"),
+    ],
+)
+def test_former_names_validate_options(name, kwargs, option_name):
+    import causalts.ci_tests as ci_tests
+
+    data = np.random.default_rng(0).standard_normal((60, 3)).astype(np.float32)
+    with pytest.warns(FutureWarning, match=f"{name} is a former name"):
+        cls = getattr(ci_tests, name)
+    with pytest.raises(ValueError, match=option_name):
+        cls(data, device="cpu", backend="numpy", **kwargs)

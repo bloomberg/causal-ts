@@ -456,16 +456,6 @@ def test_dfcit_valid_options(independent_data, kwargs):
     assert 0 <= p <= 1
 
 
-def test_dfcit_former_name_validates():
-    import causalts.ci_tests as ci_tests
-
-    data = np.random.default_rng(0).standard_normal((60, 3)).astype(np.float32)
-    with pytest.warns(FutureWarning, match="DFCITGPU is a former name"):
-        DFCITGPU = ci_tests.DFCITGPU
-    with pytest.raises(ValueError, match="sig_blocklength"):
-        DFCITGPU(data, device=DEVICE, sig_blocklength="automatic")
-
-
 def test_dfcit_zero_block_length_is_plain_permutation():
     """sig_blocklength=0 stays accepted and, like None and 1, shuffles rows."""
     data = _independent_ar1()
