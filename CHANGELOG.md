@@ -391,7 +391,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `"mark": "o-o"`, so it can be told apart from a two-cycle; `n_edges` still
   counts graph cells. Marks the binary graph does not hold (`x-x`, or an `o-o`
   it dropped) are listed in `unresolved_links`, and `diagnostics.empty` is then
-  false, as tigramite runs already did (#276).
+  false, as tigramite runs already did. Every edge in `--json` output and
+  `summary.json` now has a `mark` key, so code that compares edge dicts exactly
+  needs updating (#276).
 * The on-disk CI test cache (`cache_dir=`) read p-values back up to one ulp off
   under pandas < 3, so a cache hit could differ from the computed value; it now
   reads them exactly.
