@@ -668,8 +668,8 @@ def _read_numeric_data(path, index_col, entity_col=None):
 def _discover_summary(graph_path):
     """The ``summary.json`` ``discover`` wrote next to ``graph_path``.
 
-    ``None`` unless the summary names that file as its graph and lists its
-    variables.
+    ``None`` unless the summary names that file as its graph (or as its
+    edge marks, which share the graph's layout) and lists its variables.
     """
     path = os.path.join(os.path.dirname(os.path.abspath(graph_path)), "summary.json")
     try:
@@ -681,9 +681,12 @@ def _discover_summary(graph_path):
         summary.get("output_files"), dict
     ):
         return None
-    graph_file = summary["output_files"].get("graph")
+    files = summary["output_files"]
     var_names = summary.get("var_names")
-    if graph_file != os.path.basename(graph_path) or not isinstance(var_names, list):
+    if os.path.basename(graph_path) not in (
+        files.get("graph"),
+        files.get("edge_marks"),
+    ) or not isinstance(var_names, list):
         return None
     return summary
 
