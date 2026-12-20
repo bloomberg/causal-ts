@@ -78,10 +78,22 @@ def _test_columns(X, Y, condition_set):
     return [operator.index(c) for c in cols]
 
 
+def _scalar_value(value):
+    """``value`` as a Python number when it is a 0-d array or tensor, else as is.
+
+    The kernels take 0-d NumPy arrays and torch scalars (e.g. a width loaded
+    from an ``.npz``) as they would the number, so validation does too.
+    """
+    if getattr(value, "ndim", None) == 0 and hasattr(value, "item"):
+        return value.item()
+    return value
+
+
 def _validate_bandwidth(value, default_name):
     """Validate a bandwidth option accepting ``default_name`` or a finite positive number."""
     if isinstance(value, str) and value == default_name:
         return
+    value = _scalar_value(value)
     if (
         isinstance(value, numbers.Real)
         and not isinstance(value, (bool, np.bool_))

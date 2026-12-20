@@ -262,6 +262,8 @@ def test_scalar_conditioning_column_is_checked_for_inf():
         ({"bandwidth": float("nan")}, "bandwidth"),
         ({"bandwidth": float("inf")}, "bandwidth"),
         ({"bandwidth": True}, "bandwidth"),
+        ({"bandwidth": np.array(True)}, "bandwidth"),
+        ({"bandwidth": np.array([0.8])}, "bandwidth"),
     ],
 )
 def test_splitkci_invalid_options(kwargs, option_name):
@@ -279,10 +281,13 @@ def test_splitkci_invalid_options(kwargs, option_name):
         {"pval_method": "hbe"},
         {"pval_method": "bootstrap", "n_bootstrap": 20},
         {"pval_method": "wild_bootstrap", "n_bootstrap": 20},
+        {"pval_method": "wild", "n_bootstrap": 20},
         {"bandwidth": "median"},
         {"bandwidth": 1.5},
         {"bandwidth": 2},
         {"bandwidth": np.float32(0.8)},
+        {"bandwidth": np.array(0.8)},
+        {"bandwidth": np.array(2)},
     ],
 )
 def test_splitkci_valid_options(independent_data, kwargs):
@@ -308,3 +313,33 @@ def test_former_names_validate_options(name, kwargs, option_name):
         cls = getattr(ci_tests, name)
     with pytest.raises(ValueError, match=option_name):
         cls(data, device="cpu", backend="numpy", **kwargs)
+
+
+def test_zero_d_options_match_their_scalars(independent_data):
+    """0-d arrays run as the number they hold, as before the validation."""
+    from causalts.ci_tests import DFCIT, SplitKCI
+
+    data = independent_data(n=80)
+    kw = dict(device="cpu", backend="numpy")
+    for cls, extra in ((SplitKCI, {}), (DFCIT, {"n_perm": 20})):
+        ref = cls(data, bandwidth=0.8, **kw, **extra)(0, 1, [2])
+        got = cls(data, bandwidth=np.array(0.8), **kw, **extra)(0, 1, [2])
+        assert got == pytest.approx(ref, rel=1e-5)  # float64 width: last bits
+    for bl in (0, 4):
+        ref = DFCIT(data, n_perm=20, sig_blocklength=bl, **kw)(0, 1)
+        assert DFCIT(data, n_perm=20, sig_blocklength=np.array(bl), **kw)(0, 1) == ref
+
+
+def test_torch_scalar_options_are_accepted(independent_data):
+    torch = pytest.importorskip("torch")
+    from causalts.ci_tests import DFCIT, SplitKCI
+
+    data = independent_data(n=80)
+    kw = dict(device="cpu", backend="torch")
+    for bw in (torch.tensor(0.8), torch.tensor(2)):
+        SplitKCI(data, bandwidth=bw, **kw)
+        DFCIT(data, bandwidth=bw, n_perm=20, **kw)
+    DFCIT(data, sig_blocklength=torch.tensor(4), n_perm=20, **kw)
+    for cls, opt in ((SplitKCI, "bandwidth"), (DFCIT, "sig_blocklength")):
+        with pytest.raises(ValueError, match=opt):
+            cls(data, **{opt: torch.tensor(True)}, **kw)

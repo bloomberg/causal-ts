@@ -25,7 +25,7 @@ from .kci import (
     normalize_gpu,
 )
 
-_VALID_PVAL_METHODS = ("gamma", "hbe", "bootstrap", "wild_bootstrap")
+_VALID_PVAL_METHODS = ("gamma", "hbe", "bootstrap", "wild_bootstrap", "wild")
 
 
 def _eye_default(be, n, like):
@@ -752,9 +752,9 @@ class SplitKCI(CIT_Base):
 
     Parameters
     ----------
-    pval_method : {"gamma", "hbe", "bootstrap", "wild_bootstrap"}, default="gamma"
-        Method used to compute p-values. Both ``"bootstrap"`` and
-        ``"wild_bootstrap"`` run the wild bootstrap.
+    pval_method : {"gamma", "hbe", "bootstrap", "wild_bootstrap", "wild"}, default="gamma"
+        Method used to compute p-values. ``"bootstrap"``, ``"wild_bootstrap"`` and
+        ``"wild"`` all run the wild bootstrap.
     bandwidth : {"median"} or float, default="median"
         Kernel bandwidth heuristic (``"median"``) or a finite positive number.
     """
@@ -782,7 +782,7 @@ class SplitKCI(CIT_Base):
         if not isinstance(pval_method, str) or pval_method not in _VALID_PVAL_METHODS:
             raise ValueError(
                 "pval_method must be one of 'gamma', 'hbe', 'bootstrap', "
-                f"or 'wild_bootstrap', got {pval_method!r}"
+                f"'wild_bootstrap' or 'wild', got {pval_method!r}"
             )
         _validate_bandwidth(bandwidth, "median")
         device = resolve_device(self, device, locals())

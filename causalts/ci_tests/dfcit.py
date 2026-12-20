@@ -14,7 +14,12 @@ import numpy as np
 from ._backend import backend_of, no_grad
 from ._device import maybe_probe, resolve_backend, resolve_device
 from ._numba import Kernel, float_kind
-from .cit_test import DEFAULT_MIN_SAMPLES, CIT_Base, _validate_bandwidth
+from .cit_test import (
+    DEFAULT_MIN_SAMPLES,
+    CIT_Base,
+    _scalar_value,
+    _validate_bandwidth,
+)
 
 
 def _standardize_columns(z):
@@ -607,10 +612,11 @@ class DFCIT(CIT_Base):
         if sig_blocklength is not None and not (
             isinstance(sig_blocklength, str) and sig_blocklength == "auto"
         ):
+            bl = _scalar_value(sig_blocklength)  # a 0-d integer array works too
             if not (
-                isinstance(sig_blocklength, (int, np.integer))
-                and not isinstance(sig_blocklength, (bool, np.bool_))
-                and sig_blocklength >= 0  # 0 and 1, like None, mean no blocks
+                isinstance(bl, (int, np.integer))
+                and not isinstance(bl, (bool, np.bool_))
+                and bl >= 0  # 0 and 1, like None, mean no blocks
             ):
                 raise ValueError(
                     "sig_blocklength must be 'auto', None, or a non-negative "
