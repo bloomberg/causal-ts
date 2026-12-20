@@ -58,7 +58,11 @@ def test_bootstrap_emits_no_deprecation_warning(dependent_data):
 
 @pytest.mark.parametrize("backend", ["torch", "numpy"])
 def test_bootstrap_null_uses_every_eigenvalue(backend):
-    # Regression: the chunked loop dropped the last (largest) chunk of eigenvalues.
+    # Regression: the chunked loop dropped its last, shorter chunk of eigenvalues.
+    # Every chunk size must give exactly the one-chunk null: the draws come
+    # from one stream in the same order, so dropping any chunk (now the
+    # smallest eigenvalues, since the draws are paired largest first) or
+    # misaligning one shows up as a mismatch.
     from causalts.ci_tests import _backend
     from causalts.ci_tests.kci import _bootstrap_null
 
@@ -66,12 +70,13 @@ def test_bootstrap_null_uses_every_eigenvalue(backend):
         pytest.skip("torch not installed")
     be = _backend.get_backend(backend)
     eig = be.xp.arange(1, 251, dtype=be.xp.float64)  # ascending, like eigvalsh
-    for chunk in (eig.shape[0], 100, 60):  # one chunk; remainder 50; remainder 10
-        null = _bootstrap_null(eig, 2000, chunk, be.rng(0))
-        assert null.shape == (2000,)
-        # The null mean is sum(eig) (sd of the estimate ~0.7%); dropping the
-        # last chunk of 50 would give about 0.64 of it.
-        assert abs(be.item(be.xp.mean(null)) / be.item(be.xp.sum(eig)) - 1) < 0.05
+    ref = be.to_numpy(_bootstrap_null(eig, 2000, eig.shape[0], be.rng(0)))
+    assert ref.shape == (2000,)
+    # The null mean is sum(eig) (sd of the estimate ~0.7%).
+    assert abs(ref.mean() / be.item(be.xp.sum(eig)) - 1) < 0.05
+    for chunk in (100, 60, 7):  # remainders 50, 10 and 5 (the smallest ones)
+        null = be.to_numpy(_bootstrap_null(eig, 2000, chunk, be.rng(0)))
+        np.testing.assert_allclose(null, ref, rtol=1e-12)
 
 
 def test_bootstrap_p_on_true_null_matches_hbe(independent_data, monkeypatch):
