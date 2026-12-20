@@ -169,8 +169,9 @@ def detect_trend_form(data, seasonal_band_frac=0.25):
     data : numpy.ndarray, pandas.DataFrame, or pandas.Series
         Time series of shape ``(T, N)`` or ``(T,)``.
     seasonal_band_frac : float, optional
-        Minimum share of detrended power in the seasonal band to classify a
-        column as ``"seasonal"`` (default 0.25).
+        A column is ``"seasonal"`` when the single largest frequency in the
+        seasonal band carries more than this share of the detrended power
+        (default 0.25).
 
     Raises
     ------
