@@ -1,10 +1,12 @@
 # Copyright 2026 Bloomberg Finance L.P.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""KCI and LinSig: unknown ``approx`` / ignored ``path_transform`` warn.
+"""KCI, RCoT and LinSig check ``approx`` when they are built.
 
-The warnings leave every p-value unchanged; the conditional KCI error and the
-lag-structured LinSig permutation error now name the valid values.
+An unknown value raises ``ValueError`` naming the accepted values, instead of
+quietly running another null or failing at the first test. Also: LinSig's
+ignored ``path_transform`` warns, and its lag-structured permutation error
+names the valid values.
 """
 
 import warnings
@@ -12,7 +14,13 @@ import warnings
 import numpy as np
 import pytest
 
-from causalts.ci_tests import KCI, LinSig
+from causalts.ci_tests import KCI, LinSig, RCoT
+
+ACCEPTED = {
+    KCI: ("perm", "bootstrap", "sw", "hbe"),
+    RCoT: ("hbe", "sw", "perm"),
+    LinSig: ("gamma", "hbe", "perm"),
+}
 
 
 @pytest.fixture
@@ -20,45 +28,35 @@ def data():
     return np.random.default_rng(0).normal(size=(80, 3))
 
 
-def _quiet(cls, x, **kw):
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        return cls(x, **kw)
-
-
-@pytest.mark.parametrize("approx", ["perm", "bootstrap", "sw", "hbe"])
-def test_kci_known_approx_does_not_warn(data, approx):
+@pytest.mark.parametrize(
+    "cls, approx",
+    [(cls, approx) for cls, values in ACCEPTED.items() for approx in values],
+)
+def test_accepted_approx_builds_without_warning(data, cls, approx):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        KCI(data, approx=approx, nperms=20)
+        assert cls(data, approx=approx).approx == approx
 
 
-def test_kci_unknown_approx_warns_and_keeps_the_gamma_p(data):
-    with pytest.warns(UserWarning, match=r"approx='gamma' is not one of"):
-        bad = KCI(data, approx="gamma")
-    # unconditional: the same gamma null as "sw"
-    assert bad(0, 1) == _quiet(KCI, data, approx="sw")(0, 1)
-
-
-def test_kci_unknown_approx_conditional_raises_valueerror(data):
-    bad = _quiet(KCI, data, approx="gamma")
-    with pytest.raises(ValueError, match=r"approx='gamma' is not supported"):
-        bad(0, 1, [2])
-
-
-@pytest.mark.parametrize("approx", ["gamma", "hbe", "perm"])
-def test_linsig_known_approx_does_not_warn(data, approx):
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        LinSig(data, approx=approx, nperms=20)
-
-
-def test_linsig_unknown_approx_warns_and_keeps_the_hbe_p(data):
-    with pytest.warns(UserWarning, match=r"approx='sw' is not one of"):
-        bad = LinSig(data, approx="sw")
-    good = _quiet(LinSig, data, approx="hbe")
-    assert bad(0, 1, [2]) == good(0, 1, [2])
-    assert bad(0, 1) == good(0, 1)
+@pytest.mark.parametrize(
+    "cls, bad",
+    [
+        (KCI, "gama"),
+        (KCI, "gamma"),
+        (RCoT, "gamma"),
+        (RCoT, "bootstrap"),
+        (LinSig, "gama"),
+        (LinSig, "sw"),
+    ],
+)
+def test_unknown_approx_raises_at_construction(data, cls, bad):
+    with pytest.raises(ValueError) as err:
+        cls(data, approx=bad)
+    msg = str(err.value)
+    assert "approx" in msg
+    assert repr(bad) in msg
+    for value in ACCEPTED[cls]:
+        assert repr(value) in msg
 
 
 def test_linsig_path_transform_warns_and_is_ignored(data):

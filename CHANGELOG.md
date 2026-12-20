@@ -215,6 +215,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 * A custom `c_array` whose length differs from the data's rows now raises
   `ValueError` in Cedar and the local skeleton search instead of being padded
   or cut, as CDNOTS already did.
+* `KCI`, `RCoT` and `LinSig` raise `ValueError` at construction for an unknown
+  `approx`, listing the accepted values. KCI and LinSig used to warn and run
+  another null; RCoT failed at the first test with an unrelated `TypeError`.
 * CDNOTS / CDNOTS+ `pvalue_matrix` (and `plot_pvalues`, the CLI's `pvalues.npy`)
   holds each link's largest p-value over the conditioning sets tested, the one
   that decides whether the link is kept (it held the smallest).

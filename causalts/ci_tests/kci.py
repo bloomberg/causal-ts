@@ -1,8 +1,6 @@
 # Copyright 2025 Bloomberg Finance L.P.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-import warnings
-
 import numpy as np
 from scipy.stats import gamma
 
@@ -1334,8 +1332,7 @@ class KCI(CIT_Base):
     conditional tests. Unconditional tests (empty conditioning set) only have a
     permutation null and the two-moment gamma: ``"perm"`` permutes, every other
     value (including the default ``"hbe"`` and ``"bootstrap"``) uses the gamma.
-    Any other value warns at construction and raises ``ValueError`` at the first
-    conditional test.
+    Any other value raises ``ValueError`` at construction.
     """
 
     rejects_inf = True  # an infinite tested value raises ValueError
@@ -1376,6 +1373,12 @@ class KCI(CIT_Base):
         **kwargs
             Additional parameters for KCI.
         """
+        approx = kwargs.get("approx", "hbe")
+        if approx not in KCI_APPROX:
+            raise ValueError(
+                f"approx must be one of {', '.join(map(repr, KCI_APPROX))}, "
+                f"got {approx!r}"
+            )
         device = resolve_device(self, device, locals())
         self._be = resolve_backend(self, kwargs.pop("backend", "auto"), device)
         self.backend_name = self._be.name
@@ -1404,15 +1407,7 @@ class KCI(CIT_Base):
         self.n_actual_tests = 0
         self.n_tests = 0
         self.nperms = kwargs.get("nperms", 200)
-        self.approx = kwargs.get("approx", "hbe")
-        if self.approx not in KCI_APPROX:
-            warnings.warn(
-                f"KCI: approx={self.approx!r} is not one of "
-                f"{', '.join(map(repr, KCI_APPROX))}; unconditional tests use the "
-                "gamma null and conditional tests raise ValueError.",
-                UserWarning,
-                stacklevel=self._caller_stacklevel(),
-            )
+        self.approx = approx
         self.width_xz = kwargs.get("width_xz", "median")
         self.width_z = kwargs.get("width_z", "median")
         self.width_x = kwargs.get("width_x", "median")
