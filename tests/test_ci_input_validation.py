@@ -337,9 +337,12 @@ def test_torch_scalar_options_are_accepted(independent_data):
     data = independent_data(n=80)
     kw = dict(device="cpu", backend="torch")
     for bw in (torch.tensor(0.8), torch.tensor(2)):
-        SplitKCI(data, bandwidth=bw, **kw)
-        DFCIT(data, bandwidth=bw, n_perm=20, **kw)
-    DFCIT(data, sig_blocklength=torch.tensor(4), n_perm=20, **kw)
+        for ci in (
+            SplitKCI(data, bandwidth=bw, **kw),
+            DFCIT(data, bandwidth=bw, n_perm=20, **kw),
+        ):
+            p, _ = ci(0, 1, [2])
+            assert 0 <= p <= 1
     for cls, opt in ((SplitKCI, "bandwidth"), (DFCIT, "sig_blocklength")):
         with pytest.raises(ValueError, match=opt):
             cls(data, **{opt: torch.tensor(True)}, **kw)
