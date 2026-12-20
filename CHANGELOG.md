@@ -385,7 +385,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 * `SplitKCI` and `DFCIT` now validate `pval_method`, `bandwidth`, and
   `sig_blocklength` in their constructors and raise `ValueError` on invalid
-  values (#275).
+  values. Values that used to run and now raise: an unknown `SplitKCI`
+  `pval_method` (ran the wild bootstrap); a zero, negative, bool or
+  numeric-string `bandwidth`; and a negative, bool or float `sig_blocklength`
+  (#275).
 * The on-disk CI test cache (`cache_dir=`) read p-values back up to one ulp off
   under pandas < 3, so a cache hit could differ from the computed value; it now
   reads them exactly.
