@@ -6,7 +6,6 @@ lag-0 cycles and duplicate names raise in every consumer; evidence ranking
 for "require any" never prefers a missing or NaN p-value; a forbidden lag-0
 direction is never left possible."""
 
-import importlib.util
 import warnings
 
 import numpy as np
@@ -14,15 +13,11 @@ import pandas as pd
 import pytest
 
 from causalts.cdnots.ancestral import CausalKnowledge
-from causalts.ci_tests import ParCorrGPU
-
-needs_tigramite = pytest.mark.skipif(
-    importlib.util.find_spec("tigramite") is None, reason="needs tigramite"
-)
+from causalts.ci_tests import ParCorr
 
 
 def _ci():
-    return ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    return ParCorr(np.zeros((2, 2)), device="cpu")
 
 
 def _df(cols=("X", "Y", "Z"), seed=0, T=200):
@@ -34,7 +29,7 @@ def _legacy_required(*edge):
     return CausalKnowledge()._add_legacy_edge(True, *edge)
 
 
-# --- legacy CDNOTS requirements ------------------------------------------
+# --- #3: legacy CDNOTS requirements ------------------------------------------
 
 
 @pytest.mark.parametrize("runner", ["run_cdnots", "run_cdnots_plus"])
@@ -78,7 +73,10 @@ def test_cdnots_legacy_slots_under_a_gapped_lag_list_still_validate_as_slots():
         _resolve_knowledge(_legacy_required("X", "Y", 3, 0), *args, lags=[0, 1, 3])
 
 
-# --- Cedar target_var --------------------------------------------------------
+# --- #4: contexts --------------------------------------------------------------
+
+
+# --- #5: Cedar target_var --------------------------------------------------------
 
 
 def test_cedar_target_var_refuses_an_any_lag_range_on_another_effect():
@@ -114,7 +112,7 @@ def test_cedar_accepts_legacy_edges_with_a_none_lag():
     assert lc.forbidden == {(1, 2, 0), (1, 2, 1), (1, 2, 2)}
 
 
-# --- lag-0 cycles -------------------------------------------------------------
+# --- #6: lag-0 cycles -------------------------------------------------------------
 
 
 def _three_cycle(legacy=False):
@@ -174,7 +172,7 @@ def test_resolver_refuses_duplicate_names():
         kn.resolve_lag_constraints(["X", "Y", "X"], range(2))
 
 
-@needs_tigramite
+@pytest.mark.tigramite
 def test_pcmciplus_refuses_duplicate_names_with_knowledge():
     from causalts.tigramite_discovery import run_pcmciplus
 
@@ -183,10 +181,10 @@ def test_pcmciplus_refuses_duplicate_names_with_knowledge():
         run_pcmciplus(_df(("X", "Y", "X")), tau_max=1, knowledge=kn)
 
 
-# --- PCMCI one-way lag-0 forbid -----------------------------------------------
+# --- #1: PCMCI one-way lag-0 forbid -----------------------------------------------
 
 
-@needs_tigramite
+@pytest.mark.tigramite
 @pytest.mark.parametrize("lags", [0, None])
 def test_pcmci_refuses_a_one_way_lag0_forbid(monkeypatch, lags):
     from tigramite.pcmci import PCMCI
@@ -202,7 +200,7 @@ def test_pcmci_refuses_a_one_way_lag0_forbid(monkeypatch, lags):
         run_pcmci(_df(), tau_max=1, tau_min=0, knowledge=kn)
 
 
-@needs_tigramite
+@pytest.mark.tigramite
 def test_pcmci_accepts_a_two_way_lag0_forbid_and_positive_lag_ranges():
     from causalts.tigramite_discovery import run_pcmci
 
@@ -289,6 +287,9 @@ def test_skeleton_flags_abstained_queries():
     assert _abstained(Abst(), 0, 1, (2,))
     assert not _abstained(Abst(), 0, 1, ())
     assert not _abstained(object(), 0, 1, (2,))
+
+
+# --- #7: contexts forbidden direction ----------------------------------------------
 
 
 def test_cedar_refuses_a_cell_required_and_forbidden_by_legacy_edges():

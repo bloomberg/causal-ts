@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/cedar_benchmark.ipynb)
+
+# %% [markdown]
 # # CEDAR Benchmark: Scaling vs CDNOTS+
 #
 # How do the two discovery algorithms compare as dimensionality grows?
@@ -24,6 +27,12 @@
 #
 # Benchmark: sparse mixed linear/nonlinear SCP, T=300, max_lag=2, 4 seeds, CPU only.
 
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
+
 # %%
 import warnings; warnings.filterwarnings('ignore')
 import time
@@ -34,7 +43,7 @@ import matplotlib.pyplot as plt
 from tqdm.auto import tqdm
 
 from causalts.synthetic_data.synthetic_datasets import SCPGraphGenerator
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 from causalts import run_cdnots_plus
 from causalts.cedar import run_cedar
 from causalts.utils.helpers import precision_recall_3d, shd_3d
@@ -69,10 +78,10 @@ def eval_graph(est, gt):
 # %% [markdown]
 # ## Algorithms
 #
-# - **CDNOTS+** — `run_cdnots_plus(df, ci, num_lags=2, alpha=0.01)` with `PartialCorr`.
+# - **CDNOTS+** — `run_cdnots_plus(df, ci, num_lags=2, alpha=0.01)` with `ParCorr`.
 #   PCMCI+-style two-phase skeleton: Phase 1 discovers a parent superset per variable,
 #   Phase 2 MCI-retests each edge conditioning only on those parents — fewer FPs than CDNOTS.
-# - **CEDAR** — `run_cedar(df, ci, max_lag=2)` with `PartialCorr`.
+# - **CEDAR** — `run_cedar(df, ci, max_lag=2)` with `ParCorr`.
 #   Pairwise minimum-lag; O(d²) CI tests; precise at any d.
 
 # %%
@@ -82,7 +91,7 @@ def run_one(d, T=300, seed=42):
                             dependency_funcs=('lin','lin','nl1','nl2'))
     res = gen.sample(seed=seed, T=T, n_links=None, max_tries=10000)
     df, gt = res['df'], res['ground_truth']
-    ci = PartialCorr(df.values)
+    ci = ParCorr(df.values)
 
     results = {}
 
@@ -112,7 +121,7 @@ for algo, vals in out20['results'].items():
     print(f"{algo:<10} {p:6.3f} {r:6.3f} {f:6.3f} {s:5d} {e:6d} {t:7.2f}s")
 
 # Re-run with same alpha=0.01 used in the benchmark for consistent visualization
-ci20 = PartialCorr(df20.values)
+ci20 = ParCorr(df20.values)
 r_cdnots_plus = run_cdnots_plus(df20, ci20, num_lags=2, alpha=0.01)
 r_cedar        = run_cedar(df20, ci20, alpha_cond1=0.01, alpha_cond2=0.01, max_lag=2)
 
@@ -188,26 +197,29 @@ axes[1].set_xlabel('d (variables)'); axes[1].set_ylabel('Runtime (s)')
 axes[1].set_title('Runtime vs Dimensionality'); axes[1].legend()
 axes[1].set_xticks(D_VALUES)
 
-plt.suptitle('SCP benchmark — PartialCorr, T=300, max_lag=2, 4 seeds', fontsize=11)
+plt.suptitle('SCP benchmark — ParCorr, T=300, max_lag=2, 4 seeds', fontsize=11)
 plt.tight_layout()
 plt.show()
 
 # %% [markdown]
 # ## Key Takeaways
 #
-# These are findings from this benchmark (sparse SCP, PartialCorr, T=300, max_lag=2,
+# These are findings from this benchmark (sparse SCP, ParCorr, T=300, max_lag=2,
 # 4 seeds), not a general recommendation.
 #
 # - **Runtime.** In the sweep, CEDAR is about 2x faster than CDNOTS+ at every d
-#   (d=40: 0.62 s vs 1.22 s). Its pairwise design uses O(d²) CI tests, while
+#   (1.8-2.5x; d=40: 0.54 s vs 1.04 s). Its pairwise design uses O(d²) CI tests, while
 #   CDNOTS+'s cost grows with the conditioning-set size. The single d=20 run above
-#   shows the opposite (CEDAR 2.07 s vs CDNOTS+ 0.30 s) because it is the first CEDAR
+#   shows the opposite (CEDAR 1.75 s vs CDNOTS+ 0.25 s) because it is the first CEDAR
 #   call in the session and includes one-off setup cost; the sweep's d=20 mean for
-#   CEDAR is 0.17 s.
-# - **Accuracy.** Mean F1 is close at most d (d=20: CEDAR 0.815 vs CDNOTS+ 0.805; d=40: CEDAR
-#   0.764 vs CDNOTS+ 0.766; d=15: CDNOTS+ slightly ahead). CEDAR is ahead at d=10
-#   (0.824 vs 0.750) and d=35 (0.805 vs 0.784). With only 4 seeds per d, differences
-#   of a few hundredths should not be over-read.
+#   CEDAR is 0.15 s.
+# - **Accuracy.** Mean F1 is close at most d (d=5: 0.950 for both; d=20: CEDAR 0.815 vs
+#   CDNOTS+ 0.805; d=40: CEDAR 0.764 vs CDNOTS+ 0.766; d=15: CDNOTS+ slightly ahead).
+#   CEDAR is clearly ahead only at d=10 (0.824 vs 0.750). On the single d=20 dataset
+#   above, CDNOTS+ is ahead (F1 0.884 vs 0.844). CDNOTS+'s MCI conditioning (Phase 2
+#   re-tests each edge only against its parent superset) keeps its false-positive rate
+#   below vanilla CDNOTS's, but its conditioning sets still grow with d. With only 4
+#   seeds per d, differences of a few hundredths should not be over-read.
 # - **Scope.** The generator produces autoregressive data, which matches CEDAR's
 #   design assumption. On data without that structure, this comparison may not hold.
 #   For general use, the library's recommended workflow is CDNOTS with a CI test

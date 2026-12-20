@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/probabilistic_queries.ipynb)
+
+# %% [markdown]
 # # Probabilistic Queries on Causal Graphs
 #
 # After discovering a causal graph, we often want to answer probabilistic "what-if" questions:
@@ -29,6 +32,12 @@
 # 4. Comparing interventional vs observational answers
 # 5. Kernel bandwidth for soft conditioning
 # 6. The standalone query functions
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[dowhy] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings
@@ -53,7 +62,7 @@ np.random.seed(0)
 
 # %%
 from causalts import run_cdnots
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 
 # Generate data
 result = ex3(seed=42, T=500)
@@ -63,7 +72,7 @@ print(f'Variables: {var_names}')
 print(f'Shape: T={len(df)}, d={df.shape[1]}')
 
 # Discover graph
-ci = PartialCorr(data=np.zeros((2, 2)))
+ci = ParCorr(data=np.zeros((2, 2)))
 _res = run_cdnots(
     df, ci, num_lags=3, include_C=False, alpha=0.05, stable=True
 )

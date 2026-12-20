@@ -9,6 +9,8 @@ converters and ``generate_structural_causal_process`` /
 ``check_stationarity``.
 """
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -239,6 +241,59 @@ def test_scp_soft_intervention_adds_to_the_mechanism():
     assert soft[-1, 1] == pytest.approx(base[-1, 1] + 1.6, rel=1e-5)
 
 
+def test_scp_warns_when_an_intervention_falls_on_the_initial_rows():
+    # max_lag is 2 and there is no transient, so rows 0-1 are initial
+    # conditions: the intervention there is not applied (unchanged), but warns.
+    T = 30
+    iv = np.full(T, 5.0)
+    with pytest.warns(UserWarning, match="first 2 returned row.*variables \\[1\\]"):
+        data, _ = scp.structural_causal_process(
+            LINKS,
+            T,
+            func_map=FUNC_MAP,
+            seed=0,
+            intervention={1: iv},
+            transient_fraction=0.0,
+        )
+    assert not np.any(data[:2, 1] == 5.0)
+    np.testing.assert_array_equal(data[2:, 1], 5.0)
+
+
+def test_scp_intervention_outside_the_initial_rows_does_not_warn():
+    T = 30
+    iv = np.full(T, np.nan)
+    iv[2:] = 5.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        scp.structural_causal_process(
+            LINKS,
+            T,
+            func_map=FUNC_MAP,
+            seed=0,
+            intervention={1: iv},
+            transient_fraction=0.0,
+        )
+        # A transient longer than max_lag covers the initial rows.
+        scp.structural_causal_process(
+            LINKS, T, func_map=FUNC_MAP, seed=0, intervention={1: np.full(T, 5.0)}
+        )
+
+
+def test_simulate_scp_with_noise_warns_when_a_lag_exceeds_max_lag():
+    links = {0: [((0, -1), 0.3, "lin")], 1: [((0, -3), 0.5, "lin")]}
+    kw = dict(N=2, T=50, regime="gaussian", func_map=FUNC_MAP, burn_in=10)
+    with pytest.warns(UserWarning, match="lag 3 > max_lag=1"):
+        short = scp.simulate_scp_with_noise(
+            links, max_lag=1, rng=np.random.default_rng(0), **kw
+        )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        scp.simulate_scp_with_noise(
+            links, max_lag=3, rng=np.random.default_rng(0), **kw
+        )
+    assert short.shape == (50, 2)
+
+
 def test_scp_intervention_type_dict_and_none():
     T = 20
     iv = np.ones(T)
@@ -381,6 +436,95 @@ def test_generate_scp_max_lag_zero_is_purely_contemporaneous():
     # No autodependencies without a lag, and every link is at lag 0.
     assert all(lag == 0 for ps in links.values() for (_i, lag), _c, _f in ps)
     assert len(_cross_links(links)) == 2
+
+
+@pytest.mark.parametrize("contemp_fraction", [0.0, 0.01, 0.5, 1.0])
+def test_generate_scp_link_budget_does_not_depend_on_contemp_fraction(
+    contemp_fraction,
+):
+    # Regression: any contemp_fraction > 0 used to cap the TOTAL at
+    # N(N-1)/2 = 6, so 0.01 dropped four links without adding a lag-0 one.
+    links, _ = scp.generate_structural_causal_process(
+        N=4,
+        L=10,
+        max_lag=2,
+        contemp_fraction=contemp_fraction,
+        seed=0,
+        dependency_coeffs=[0.3],
+    )
+    cross = _cross_links(links)
+    assert len(cross) == 10
+    # Distinct ordered pairs, and the lag-0 share is int(f * L) capped at 6.
+    assert len({(i, j) for i, j, _lag in cross}) == 10
+    n_contemp = sum(lag == 0 for _i, _j, lag in cross)
+    assert n_contemp == min(int(contemp_fraction * 10), 6)
+    g = scp._Graph(4)
+    for i, j, lag in cross:
+        if lag == 0:
+            g.addEdge(i, j)
+    assert not g.isCyclic()
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        dict(N=4, L=13, max_lag=2, contemp_fraction=0.0),
+        dict(N=4, L=13, max_lag=2, contemp_fraction=0.5),
+        dict(N=4, L=7, max_lag=0),
+        dict(N=3, L=4, max_lag=0, contemp_fraction=0.2),
+    ],
+)
+def test_generate_scp_infeasible_link_budget_raises(kw):
+    with pytest.raises(ValueError, match="cross links requested"):
+        scp.generate_structural_causal_process(seed=0, **kw)
+
+
+@pytest.mark.parametrize("contemp_fraction", [0.0, 0.5])
+def test_generate_scp_negative_link_budget_raises(contemp_fraction):
+    # L=-1 sliced from the end: N(N-1)-1 cross links instead of an error.
+    with pytest.raises(ValueError, match="L must be >= 0"):
+        scp.generate_structural_causal_process(
+            N=4, L=-1, max_lag=2, contemp_fraction=contemp_fraction, seed=0
+        )
+
+
+@pytest.mark.parametrize("contemp_fraction", [-0.2, 1.5])
+def test_generate_scp_contemp_fraction_out_of_range_raises(contemp_fraction):
+    # N=4, L=3, contemp_fraction=1.5 gave 11 cross links (negative slicing).
+    with pytest.raises(ValueError, match="contemp_fraction must be in"):
+        scp.generate_structural_causal_process(
+            N=4, L=3, max_lag=2, contemp_fraction=contemp_fraction, seed=0
+        )
+
+
+def test_generate_mlp_scp_contemp_fraction_out_of_range_raises():
+    from causalts.synthetic_data.synthetic_datasets import generate_mlp_scp
+
+    with pytest.raises(ValueError, match="contemp_fraction must be in"):
+        generate_mlp_scp(4, 100, 0, max_lag=2, n_links=3, contemp_fraction=1.5)
+
+
+def test_generate_mlp_scp_negative_n_links_raises():
+    from causalts.synthetic_data.synthetic_datasets import (
+        SCPGraphGenerator,
+        generate_mlp_scp,
+    )
+
+    with pytest.raises(ValueError, match="L must be >= 0"):
+        generate_mlp_scp(4, 100, 0, max_lag=2, n_links=-1)
+    with pytest.raises(ValueError, match="L must be >= 0"):
+        SCPGraphGenerator(4, max_lag=2).sample(seed=0, T=100, n_links=-1)
+
+
+def test_generate_scp_feasible_extremes():
+    links, _ = scp.generate_structural_causal_process(
+        N=4, L=12, max_lag=1, contemp_fraction=1.0, seed=1, dependency_coeffs=[0.3]
+    )
+    assert len(_cross_links(links)) == 12
+    links, _ = scp.generate_structural_causal_process(
+        N=4, L=6, max_lag=0, seed=1, dependency_coeffs=[0.3]
+    )
+    assert len(_cross_links(links)) == 6
 
 
 def test_generate_scp_skips_zero_coefficients():

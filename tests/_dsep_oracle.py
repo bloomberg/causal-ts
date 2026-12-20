@@ -19,6 +19,10 @@ from __future__ import annotations
 import networkx as nx
 import numpy as np
 
+# d-separation answers depend only on the graph, so oracles built from the same
+# links share one cache (tests build a fresh oracle per run and per mode).
+_SHARED_CACHES = {}
+
 
 class DSepOracle:
     """Callable ``(x, y, S) -> (p, stat)``: p = 1 if d-separated, else 0."""
@@ -47,7 +51,9 @@ class DSepOracle:
         self.graph = g
         self.data = None  # run_cdnots assigns the embedded data here
         self.calls = 0
-        self._cache = {}
+        key = (links.shape, links.astype(bool).tobytes(), num_lags, horizon)
+        key += (tuple(int(c) for c in c_children), self.n_c)
+        self._cache = _SHARED_CACHES.setdefault(key, {})
 
     def node(self, idx):
         lag, v = divmod(int(idx), self.n_inst)

@@ -12,7 +12,7 @@ from causalts.cdnots.phase3_utils import (
     run_cdnots_plus,
 )
 from causalts.cdnots.skeleton_discovery import initialize_graph
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 
 
 def _masked(seed=0, T=500, b=0.25):
@@ -32,7 +32,7 @@ def _masked(seed=0, T=500, b=0.25):
 def _run(df, ci=None, **kw):
     return run_cdnots_plus(
         df,
-        ci if ci is not None else ParCorrGPU(df.values, device="cpu"),
+        ci if ci is not None else ParCorr(df.values, device="cpu"),
         num_lags=1,
         include_C=False,
         alpha=0.01,
@@ -99,7 +99,7 @@ def test_added_links_refresh_the_ancestry_cache():
     df = _masked()
     res = run_cdnots_plus(
         df,
-        ParCorrGPU(df.values, device="cpu"),
+        ParCorr(df.values, device="cpu"),
         num_lags=2,
         include_C=False,
         alpha=0.01,
@@ -140,7 +140,7 @@ def test_forbidden_link_is_not_added():
 
 def test_ci_test_state_is_restored_and_prefix_is_reusable():
     df = _masked()
-    ci = ParCorrGPU(df.values, device="cpu")
+    ci = ParCorr(df.values, device="cpu")
     state = _run(df, ci=ci, return_prefix=True, addback_alpha=1e-4, veto_alpha=1e-3)
     window = ci.data
     out = finish_cdnots_plus(state)
@@ -345,7 +345,7 @@ def test_required_lag_copy_protects_the_link_from_the_veto():
     )
     res = run_cdnots_plus(
         df,
-        ParCorrGPU(df.values, device="cpu"),
+        ParCorr(df.values, device="cpu"),
         num_lags=2,
         include_C=False,
         alpha=0.01,
@@ -417,7 +417,7 @@ def test_contiguous_lag_list_is_accepted():
     df = _masked(T=200)
     res = run_cdnots_plus(
         df,
-        ParCorrGPU(df.values, device="cpu"),
+        ParCorr(df.values, device="cpu"),
         lag_list=[1],
         include_C=False,
         alpha=0.01,
@@ -447,4 +447,4 @@ def test_rejects_bad_settings_before_discovery(kw, match):
     base = dict(num_lags=1, include_C=False, alpha=0.01, show_progress=False)
     base.update(kw)
     with pytest.raises(ValueError, match=match):
-        run_cdnots_plus(df, ParCorrGPU(df.values, device="cpu"), **base)
+        run_cdnots_plus(df, ParCorr(df.values, device="cpu"), **base)

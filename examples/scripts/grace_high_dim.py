@@ -13,9 +13,20 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/grace_high_dim.ipynb)
+
+# %% [markdown]
 # # GRACE for High-Dimensional Time Series (d=30)
 #
 # This notebook runs GRACE (Gated Refinement for Accurate Causal Edge discovery) on a 30-variable causal system, where constraint-based methods such as CDNOTS keep many false edges, and compares it with CDNOTS on the same data.
+#
+# Needs the `grace` extra (PyTorch and Lightning): `pip install "causalts[grace]"`.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[grace] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import time
@@ -27,7 +38,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 from causalts.synthetic_data.synthetic_datasets import SCPGraphGenerator
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 from causalts import run_cdnots
 from causalts import run_grace
 from causalts.utils import evaluate_graph
@@ -62,7 +73,7 @@ print(f"True causal edges: {n_edges}")
 # Constraint-based discovery with partial correlation. At d=30, conditioning sets become large relative to T=1000, causing some precision loss.
 
 # %%
-ci_test = PartialCorr(np.ascontiguousarray(df.values))
+ci_test = ParCorr(np.ascontiguousarray(df.values))
 
 t0 = time.time()
 _r = run_cdnots(

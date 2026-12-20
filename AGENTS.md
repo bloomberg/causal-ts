@@ -43,7 +43,7 @@ These apply to the whole repository. Human contributors should also read
 Run these and fix what fails; CI runs the same lint checks.
 
 ```bash
-pip install -e ".[dev]" "black==24.*" Flake8-pyproject codespell
+pip install -e ".[dev,grace]" "black==24.*" Flake8-pyproject codespell
 python -m pytest tests/test_<module>.py   # tests for what you changed
 black --check .                           # CI pins black 24; newer versions format differently
 isort --check .

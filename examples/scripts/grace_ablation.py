@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/grace_ablation.ipynb)
+
+# %% [markdown]
 # # GRACE Ablations: Lag Misspecification and Non-Additive Data
 #
 # Two focused ablation experiments, both with GRACE at its defaults, starting from the CDNOTS graph:
@@ -22,6 +25,14 @@
 # **Part B — Lorenz-96 (Non-Additive):** Lorenz-96 has multiplicative interactions, outside GRACE's additive model class.
 #
 # Lorenz-96 dynamics (indices cyclic): $\dfrac{dx_i}{dt} = (x_{i+1} - x_{i-2})\, x_{i-1} - x_i + F$
+#
+# Needs the `grace` extra (PyTorch and Lightning): `pip install "causalts[grace]"`.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts[grace] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import time
@@ -33,7 +44,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 from causalts.synthetic_data.synthetic_datasets import SCPGraphGenerator, lorenz96
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 from causalts import run_cdnots
 from causalts import run_grace
 from causalts.utils import evaluate_graph
@@ -82,7 +93,7 @@ for assumed_lag in assumed_lags:
     gt = padded(ground_truth, L_eval)
 
     # CDNOTS
-    ci = PartialCorr(np.ascontiguousarray(df.values))
+    ci = ParCorr(np.ascontiguousarray(df.values))
     t0 = time.time()
     _r = run_cdnots(
         df=df, indep_test=ci, num_lags=assumed_lag,
@@ -136,7 +147,7 @@ plt.show()
 print(df_res.to_string(index=False))
 
 # %% [markdown]
-# **Takeaway:** GRACE has higher F1 and lower SHD than CDNOTS at every assumed lag. Over-specifying the lag costs GRACE little (F1 0.963 at the true lag, 0.949 at lag 10; SHD 8 → 11). Under-specifying costs both methods much more, because edges beyond the assumed lag cannot be found (at lag 2, GRACE's F1 is 0.691 and CDNOTS's is 0.559). When in doubt, over-specify `max_lag`.
+# **Takeaway:** GRACE has higher F1 and lower SHD than CDNOTS at every assumed lag. Over-specifying the lag costs GRACE little (F1 0.967 at the true lag, 0.949 at lag 10; SHD 7 → 11). Under-specifying costs both methods much more, because edges beyond the assumed lag cannot be found (at lag 2, GRACE's F1 is 0.691 and CDNOTS's is 0.562). When in doubt, over-specify `max_lag`.
 
 # %% [markdown]
 # ---
@@ -155,8 +166,8 @@ print(f"True edges: {int(gt_l96.sum())} (4 parents × {df_l96.shape[1]} nodes at
 # %%
 # CDNOTS
 import tempfile as _tf
-ci_l96 = PartialCorr(np.ascontiguousarray(df_l96.values),
-                     cache_dir=_tf.mkdtemp(prefix="causalts_l96_"))
+ci_l96 = ParCorr(np.ascontiguousarray(df_l96.values),
+                 cache_dir=_tf.mkdtemp(prefix="causalts_l96_"))
 t0 = time.time()
 _r = run_cdnots(df=df_l96, indep_test=ci_l96, num_lags=1,
                           include_C=True, alpha=0.05, stable=True)

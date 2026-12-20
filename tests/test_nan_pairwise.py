@@ -35,29 +35,25 @@ def _inject_nan(data, col, rows):
 
 def _all_ci_tests(data):
     from causalts.ci_tests import (
-        CMIKNN,
-        DFCITGPU,
-        GCMIGPU,
-        KCIGPU,
-        RCOTGPU,
-        CMIknnGPU,
-        LinSigCIGPU,
-        ParCorrGPU,
-        PartialCorr,
-        SplitKCIGPU,
+        DFCIT,
+        GCMI,
+        KCI,
+        CMIknn,
+        LinSig,
+        ParCorr,
+        RCoT,
+        SplitKCI,
     )
 
     return [
-        ("parcorr-gpu", ParCorrGPU(data, device=DEVICE)),
-        ("kci", KCIGPU(data, device=DEVICE)),
-        ("rcot", RCOTGPU(data=data, device=DEVICE)),
-        ("cmiknn", CMIKNN(data=data, k=0.2, sig_samples=20)),
-        ("cmiknn-gpu", CMIknnGPU(data, device=DEVICE, sig_samples=20)),
-        ("parcorr", PartialCorr(data=data)),
-        ("splitkci", SplitKCIGPU(data, device=DEVICE, sig_samples=20)),
-        ("dfcit", DFCITGPU(data, device=DEVICE, n_perm=20)),
-        ("linsig", LinSigCIGPU(data, device=DEVICE)),
-        ("gcmi", GCMIGPU(data, device=DEVICE)),
+        ("parcorr", ParCorr(data, device=DEVICE)),
+        ("kci", KCI(data, device=DEVICE)),
+        ("rcot", RCoT(data=data, device=DEVICE)),
+        ("cmiknn", CMIknn(data, device=DEVICE, sig_samples=20)),
+        ("splitkci", SplitKCI(data, device=DEVICE)),
+        ("dfcit", DFCIT(data, device=DEVICE, n_perm=20)),
+        ("linsig", LinSig(data, device=DEVICE)),
+        ("gcmi", GCMI(data, device=DEVICE)),
     ]
 
 
@@ -127,7 +123,7 @@ def test_pairwise_matches_manual_filter():
 
 def test_p_nan_never_reaches_skeleton():
     from causalts.cdnots.phase3_utils import run_cdnots
-    from causalts.ci_tests import ParCorrGPU
+    from causalts.ci_tests import ParCorr
 
     rng = np.random.default_rng(5)
     data = rng.standard_normal((60, 3))
@@ -135,7 +131,7 @@ def test_p_nan_never_reaches_skeleton():
     arr[rng.random(arr.shape) < 0.20] = np.nan
     df = pd.DataFrame(arr, columns=["A", "B", "C"])
 
-    ci = ParCorrGPU(data=np.zeros((2, 2)), device=DEVICE)
+    ci = ParCorr(data=np.zeros((2, 2)), device=DEVICE)
     res = run_cdnots(
         df=df,
         indep_test=ci,

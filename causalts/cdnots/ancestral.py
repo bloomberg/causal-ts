@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import warnings
 from collections import deque
-from copy import deepcopy
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import combinations
 from typing import NamedTuple
 
 import numpy as np
+
+from ._graph_copy import copy_graph
 
 # Cut-set search for forbidden ancestors the greedy cleanup leaves violated.
 _CUT_SEARCH_MAX_SIZE = 4
@@ -50,7 +51,7 @@ KIND_LABELS = {
 
 def _warn_legacy_edge(old, new, cause, effect, cause_lag, effect_lag):
     """Deprecation warning naming the exact replacement call (a forbid written
-    backwards in time swaps cause and effect, as the old method read it)."""
+    backwards in time swaps cause and effect, as the deprecated method reads it)."""
     if cause_lag is None or effect_lag is None:
         lag = None
     else:
@@ -450,7 +451,9 @@ class CausalKnowledge:
     raises. A forbidden lag-0 direction is ruled out in the returned graph, not
     only left unoriented: CDNOTS / CDNOTS+ orient the pair the allowed way, or
     remove the adjacency if that would close a directed cycle or complete a
-    forbidden-ancestor path. Cases that only warn: CDNOTS ancestor constraints that name
+    forbidden-ancestor path. Contexts discovery raises for edge knowledge with
+    a PAG-producing stage 1, and for ancestor knowledge unless stage 1 is CDNOTS
+    / CDNOTS+. Cases that only warn: CDNOTS ancestor constraints that name
     unknown variables or that the result cannot satisfy (listed in
     ``result.ancestral_violations``). :meth:`validate` checks only the legacy
     constraints; :meth:`compile` validates them all.
@@ -1950,6 +1953,25 @@ def _directed_path(graph, a, d):
     return None
 
 
+def _shift_within(col, lag: int, block_id=None) -> np.ndarray:
+    """``col`` moved down ``lag`` rows, NaN where the source row lies in another
+    ``block_id`` run, so a lag never spans the seam between two datasets."""
+    col = np.asarray(col, dtype=float)
+    if block_id is not None and len(block_id) != len(col):
+        raise ValueError(f"block_id has length {len(block_id)}, expected {len(col)}")
+    out = np.full(len(col), np.nan)
+    if lag < len(col):
+        out[lag:] = col[: len(col) - lag]
+        if block_id is not None and lag:
+            # Runs, not labels: a label that recurs later is a new block, as
+            # in the lag embedding itself.
+            from ..utils._embedding import block_run_ids
+
+            runs = block_run_ids(block_id).to_numpy()
+            out[lag:][runs[lag:] != runs[: len(col) - lag]] = np.nan
+    return out
+
+
 def apply_ancestral_constraints(
     cg,
     knowledge: CausalKnowledge,
@@ -1960,6 +1982,7 @@ def apply_ancestral_constraints(
     df=None,
     verbose: bool = False,
     num_c_cols: int | None = None,
+    block_id=None,
 ) -> tuple:
     """Enforce ancestral constraints on an oriented CausalGraph.
 
@@ -2005,7 +2028,7 @@ def apply_ancestral_constraints(
         return cg, violations
 
     # A constraint naming a variable the data does not have cannot be enforced;
-    # it used to be skipped without a word. The callers warn about it.
+    # it is recorded under violations["ignored"] and the callers warn about it.
     for kind, pairs in (
         ("required_ancestor", knowledge._required_ancestors),
         ("forbidden_ancestor", knowledge._forbidden_ancestors),
@@ -2019,6 +2042,9 @@ def apply_ancestral_constraints(
     forb_pairs = knowledge.resolve_forbidden_ancestor_pairs(
         var_names, num_lags, include_C, num_c_cols=num_c_cols
     )
+
+    def _shift(col, lag: int) -> np.ndarray:
+        return _shift_within(col, lag, block_id)
 
     def _var_label(idx: int) -> str:
         lag = idx // n_per_lag
@@ -2045,8 +2071,7 @@ def apply_ancestral_constraints(
 
             # AR(1) residualize the descendant: d_col = desc(t) - β·desc(t-1)
             d_col = d_raw.copy().astype(float)
-            yp = np.roll(d_raw, 1).astype(float)
-            yp[0] = np.nan
+            yp = _shift(d_raw, 1)
             mask_ar = ~np.isnan(d_raw) & ~np.isnan(yp)
             if mask_ar.sum() >= 10:
                 A = np.column_stack([np.ones(mask_ar.sum()), yp[mask_ar]])
@@ -2057,8 +2082,7 @@ def apply_ancestral_constraints(
 
             scores = []
             for lag in lagged:
-                a_col = np.roll(a_base, lag).astype(float)
-                a_col[:lag] = np.nan
+                a_col = _shift(a_base, lag)
                 mask = ~np.isnan(a_col) & ~np.isnan(d_col)
                 r = (
                     abs(np.corrcoef(a_col[mask], d_col[mask])[0, 1])
@@ -2190,8 +2214,8 @@ def apply_ancestral_constraints(
                         if nb_var is None or df is None or nb_var not in df.columns:
                             return -1.0
                         nb_lag = nb_idx // n_per_lag
-                        nb_col = df[nb_var].shift(nb_lag).values.astype(float)
-                        anc_col = df[anc_name].shift(best_k).values.astype(float)
+                        nb_col = _shift(df[nb_var].values, nb_lag)
+                        anc_col = _shift(df[anc_name].values, best_k)
                         mask = ~np.isnan(nb_col) & ~np.isnan(anc_col)
                         if mask.sum() < 5:
                             return -1.0
@@ -2224,6 +2248,13 @@ def apply_ancestral_constraints(
                     edge_ex = cg.G.get_edge(cg.G.nodes[a_idx_best], cg.G.nodes[d_idx])
                     if edge_ex is not None:
                         cg.G.remove_edge(edge_ex)
+                    else:
+                        # Provenance for explain_edge: an adjacency no test
+                        # kept. A new frozenset, so a graph copied from this
+                        # one is never changed through it.
+                        cg.ancestral_added = frozenset(
+                            getattr(cg, "ancestral_added", None) or ()
+                        ) | {(a_idx_best, d_idx)}
                     cg.G.add_edge(
                         Edge(
                             cg.G.nodes[a_idx_best],
@@ -2259,6 +2290,8 @@ def apply_ancestral_constraints(
     # Pass 2: If a genuine multi-hop path still exists, remove last-hop Y→D.
     # Undirected Y—D is never touched; proactive Meek guard prevents →D.
 
+    owned_origin = [None]  # the ambiguous_origin dict this step copied
+
     def _mark_new_triples_ambiguous(a: int, b: int) -> None:
         """Mark the triples a - m - b that removing a - b unshields as ambiguous.
 
@@ -2274,6 +2307,12 @@ def apply_ancestral_constraints(
             if cg.is_fully_directed(a, m) and cg.is_fully_directed(b, m):
                 continue  # already an oriented collider
             cg.ambiguous_triples.update({(a, int(m), b), (b, int(m), a)})
+            origin = getattr(cg, "ambiguous_origin", None)
+            if origin is not None:
+                if origin is not owned_origin[0]:
+                    # Copied once: it may be shared with the graph cg came from.
+                    origin = cg.ambiguous_origin = owned_origin[0] = dict(origin)
+                origin[(a, int(m), b)] = origin[(b, int(m), a)] = "unshielded"
 
     def _required(a: int, b: int) -> bool:
         return background_knowledge is not None and background_knowledge.is_required(
@@ -2339,11 +2378,14 @@ def apply_ancestral_constraints(
             # remove() only deletes fully directed edges (listed in pending)
             # and adds ambiguous triples, so both are easy to undo.
             saved_amb = set(getattr(cg, "ambiguous_triples", set()))
+            saved_origin = dict(getattr(cg, "ambiguous_origin", None) or {})
             kept = remove() and needed <= _satisfied_required_ancestors()
             if not kept:
                 for u, v in pending:
                     cg.G.add_directed_edge(cg.G.nodes[u], cg.G.nodes[v])
                 cg.ambiguous_triples = saved_amb
+                if getattr(cg, "ambiguous_origin", None) is not None:
+                    cg.ambiguous_origin = owned_origin[0] = saved_origin
         if kept:
             cut_log.extend((u, v, reason) for u, v in pending)
         return kept
@@ -2464,7 +2506,7 @@ def apply_ancestral_constraints(
     _print_cut_log()
     cut_log.clear()
     cg_p1 = (
-        deepcopy(cg)
+        copy_graph(cg)
         if (knowledge._required_ancestors or background_knowledge is not None)
         and _violated(cg.G.graph)
         else None

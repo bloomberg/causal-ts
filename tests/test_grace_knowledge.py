@@ -53,7 +53,12 @@ def _reap(df, kn=None, **kw):
         return run_reap(df, 1, knowledge=kn, verbose=False, **kw)
 
 
-@pytest.mark.parametrize("run", [_grace, _reap], ids=["grace", "reap"])
+# GRACE's cases need torch and Lightning (skipped without them); REAP's do not.
+_RUNS = [pytest.param(_grace, id="grace", marks=pytest.mark.grace), _reap]
+_RUN_FNS = [pytest.param(run_grace, id="grace", marks=pytest.mark.grace), run_reap]
+
+
+@pytest.mark.parametrize("run", _RUNS, ids=["grace", "reap"])
 def test_forbid_removes_a_found_edge_and_require_adds_a_dropped_one(df, run):
     base = _g(run(df))
     assert base[0, 1, 1] and not base[2, 0, 1]
@@ -66,6 +71,7 @@ def test_forbid_removes_a_found_edge_and_require_adds_a_dropped_one(df, run):
     assert not cand[0, 1, 1] and cand[2, 0, 1]
 
 
+@pytest.mark.grace
 def test_grace_pins_required_gates_open(df):
     kn = CausalKnowledge().require_edge("X2", "X0", 1)
     res = _grace(df, kn, ar_path=False, gate_threshold=0.99, effect_floor=0.0)
@@ -73,12 +79,14 @@ def test_grace_pins_required_gates_open(df):
     assert _g(res)[2, 0, 1]
 
 
+@pytest.mark.grace
 def test_grace_forbidden_gate_closed_even_at_zero_cutoff(df):
     kn = CausalKnowledge().forbid_edge("X0", "X1", lags=1)
     res = _grace(df, kn, ar_path=False, gate_threshold=0.0, effect_floor=0.0)
     assert res.gate_values[0, 1, 1] == 0.0 and not _g(res)[0, 1, 1]
 
 
+@pytest.mark.grace
 def test_grace_self_loops_follow_knowledge_under_ar_path(df):
     base = _g(_grace(df))
     assert base[0, 0, 1] and not base[1, 1, 1]
@@ -87,7 +95,7 @@ def test_grace_self_loops_follow_knowledge_under_ar_path(df):
     assert not G[0, 0, 1] and G[1, 1, 1]
 
 
-@pytest.mark.parametrize("run", [_grace, _reap], ids=["grace", "reap"])
+@pytest.mark.parametrize("run", _RUNS, ids=["grace", "reap"])
 def test_grow_rounds_skip_forbidden_cells(df, run):
     cand = np.zeros((3, 3, 2), dtype=np.int8)
     cand[1, 2, 1] = 1  # X0 -> X1 left out: the grow round finds it
@@ -128,6 +136,7 @@ def test_reap_lag0_knowledge_goes_to_cdnots_plus(df_lag0):
     assert G[0, 1, 1]  # lagged edges unchanged
 
 
+@pytest.mark.grace
 def test_required_lag0_needs_a_lag0_model(df):
     kn = CausalKnowledge().require_edge("X1", "X0", 0)
     with pytest.raises(ValueError, match="contemporaneous=True"):
@@ -165,12 +174,13 @@ def test_empty_knowledge_changes_nothing(df):
     ],
     ids=["any_range", "any_all_lags", "ancestor"],
 )
-@pytest.mark.parametrize("run", [run_grace, run_reap], ids=["grace", "reap"])
+@pytest.mark.parametrize("run", _RUN_FNS, ids=["grace", "reap"])
 def test_unsupported_kinds_raise(df, run, kn):
     with pytest.raises(NotImplementedError, match="not supported by (GRACE|REAP)"):
         run(df, 2, knowledge=kn, verbose=False)
 
 
+@pytest.mark.grace
 def test_raw_background_knowledge_and_stability_selection_raise(df):
     from causalts.grace import run_stability_selection
 
@@ -245,6 +255,7 @@ def test_pinned_lag_knowledge_merges_lag0_cells():
         assert (f"X{1 + 2 * s}", f"X{0 + 2 * s}") not in bk._forbidden
 
 
+@pytest.mark.grace
 def test_pinned_gates_do_not_move_the_cutoff():
     from causalts.grace.gated_discovery import li_threshold
 
@@ -266,6 +277,7 @@ def test_pinned_gates_do_not_move_the_cutoff():
     assert li_threshold(res.gate_values) != free
 
 
+@pytest.mark.grace
 def test_lambda_cv_models_pin_required_gates(df, monkeypatch):
     from causalts.grace import gated_discovery as gd
 
@@ -291,6 +303,7 @@ def test_lambda_cv_models_pin_required_gates(df, monkeypatch):
     assert len(pins) == 2  # the CV model and the final model
 
 
+@pytest.mark.grace
 def test_ar_head_drops_forbidden_self_lags():
     import torch
 
@@ -322,6 +335,7 @@ def test_ar_head_drops_forbidden_self_lags():
     assert m._ar_keep is None
 
 
+@pytest.mark.grace
 def test_grace_forbidden_self_lag_is_no_model_input(df, monkeypatch):
     from causalts.grace import gated_discovery as gd
     from causalts.grace import grow
@@ -351,7 +365,7 @@ _SHORTHAND = hasattr(CausalKnowledge(), "exogenous")
 
 
 @pytest.mark.skipif(not _SHORTHAND, reason="needs exogenous / sink / tiers")
-@pytest.mark.parametrize("run", [_grace, _reap], ids=["grace", "reap"])
+@pytest.mark.parametrize("run", _RUNS, ids=["grace", "reap"])
 def test_shorthand_is_enforced(df, run):
     # exogenous / tiers expand to fixed-lag forbids, which GRACE and REAP enforce
     G = _g(run(df, CausalKnowledge().exogenous("X1")))
@@ -360,7 +374,7 @@ def test_shorthand_is_enforced(df, run):
     assert not G[[0, 1], 2].any()
 
 
-@pytest.mark.parametrize("run", [_grace, _reap], ids=["grace", "reap"])
+@pytest.mark.parametrize("run", _RUNS, ids=["grace", "reap"])
 def test_knowledge_compiled_once_and_kept_on_result(df, run, monkeypatch):
     from causalts.cdnots.ancestral import CausalKnowledge as CK
 
@@ -380,6 +394,7 @@ def test_knowledge_compiled_once_and_kept_on_result(df, run, monkeypatch):
     assert run(df).knowledge_plan is None
 
 
+@pytest.mark.grace
 def test_search_domain_metadata(df, df_lag0):
     res = _grace(df)  # default: lagged edges only, AR head
     m = res.searched_mask
@@ -410,7 +425,7 @@ def test_search_domain_metadata(df, df_lag0):
     assert res.searches_lag0 is True
 
 
-@pytest.mark.parametrize("run", [_grace, _reap], ids=["grace", "reap"])
+@pytest.mark.parametrize("run", _RUNS, ids=["grace", "reap"])
 def test_search_domain_is_before_knowledge(df, df_lag0, run):
     # A forbidden cell left the candidates only because of the knowledge, so it
     # counts as searched: knowledge never narrows the search domain.
@@ -445,7 +460,7 @@ def _has_audit():
 
 
 @pytest.mark.skipif(not _has_audit(), reason="needs result.check_knowledge")
-@pytest.mark.parametrize("run", [_grace, _reap], ids=["grace", "reap"])
+@pytest.mark.parametrize("run", _RUNS, ids=["grace", "reap"])
 def test_audit_of_an_enforced_forbid_is_satisfied(df, df_lag0, run):
     kn = CausalKnowledge().forbid_edge("X0", "X1", 1)
     check = run(df, kn).check_knowledge(kn)
@@ -466,7 +481,7 @@ def test_old_pickles_get_none_for_new_fields():
 
 
 @pytest.mark.skipif(not _has_audit(), reason="needs result.check_knowledge")
-@pytest.mark.parametrize("run", [_grace, _reap], ids=["grace", "reap"])
+@pytest.mark.parametrize("run", _RUNS, ids=["grace", "reap"])
 def test_a_forbid_whose_test_would_be_undefined_is_unresolved(df, run):
     # A constant cause has no feature block: had the cell not been forbidden its
     # test would have been undefined, so the forbid is not "searched and absent".
@@ -514,6 +529,7 @@ def test_untestable_lag0_pairs_of_the_contemporaneous_step(df_lag0, monkeypatch)
         assert len(check.unresolved) == 1 and not check.violated
 
 
+@pytest.mark.grace
 def test_runs_without_knowledge_have_no_untestable_cells(df):
     assert _grace(df).untestable_mask is None
     assert _reap(df, contemporaneous=True).untestable_mask is None

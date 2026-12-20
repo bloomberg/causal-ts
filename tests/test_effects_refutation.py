@@ -9,6 +9,8 @@ perturb the data and ask whether the estimator holds still, and the
 unobserved-confounder sensitivity analysis.
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -266,6 +268,88 @@ def test_refute_effect_does_not_run_the_sensitivity_precheck(monkeypatch):
     r = refute_effect(g, df, "V0", "V1", 1, num_simulations=10)
     assert r["passed"]
     assert abs(r["estimated_effect"] - 0.5) < 0.05
+    assert r["reason"] is None
+
+
+def _lag3_only():
+    """Only X(t-3) -> Y(t), plus self-loops: no path from X(t-2) to Y(t)."""
+    rng = np.random.default_rng(3)
+    n = 600
+    x = rng.normal(size=n)
+    y = rng.normal(size=n)
+    y[3:] += 0.8 * x[:-3]
+    df = pd.DataFrame({"X": x, "Y": y})
+    g = np.zeros((2, 2, 4), dtype=np.int8)
+    g[0, 1, 3] = 1
+    g[0, 0, 1] = g[1, 1, 1] = 1
+    return g, df
+
+
+@pytest.mark.parametrize("method", list(REFUTERS))
+def test_refute_effect_no_directed_path_gives_no_verdict(method):
+    """No path from the treatment lag: a no-verdict dict, not a DoWhy crash."""
+    g, df = _lag3_only()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        r = refute_effect(g, df, "X", "Y", 2, method=method, num_simulations=5)
+    assert r["refuter"] == method
+    assert r["passed"] is None
+    assert r["p_value"] is None
+    assert r["estimated_effect"] == 0.0
+    assert np.isnan(r["new_effect"]) and np.isnan(r["reference_effect"])
+    assert r["summary"] is None and r["details"] is None
+    assert "X(t-2)" in r["reason"] and "directed path" in r["reason"]
+
+
+def test_refute_effect_no_directed_path_self_loops_only():
+    rng = np.random.default_rng(1)
+    df = pd.DataFrame(rng.normal(size=(400, 2)), columns=["V0", "V1"])
+    g = np.zeros((2, 2, 2), dtype=np.int8)
+    g[0, 0, 1] = g[1, 1, 1] = 1
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        r = refute_effect(g, df, "V0", "V1", 1, num_simulations=5)
+    assert r["passed"] is None
+    assert "V0(t-1)" in r["reason"] and "directed path" in r["reason"]
+
+
+def test_wrapped_refute_effect_passes_the_no_verdict_dict_through():
+    from causalts.effects.wrap import wrap_graph
+
+    g, df = _lag3_only()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        r = wrap_graph(g, df).refute_effect("X", "Y", 2, num_simulations=5)
+    assert r["passed"] is None
+    assert "X(t-2)" in r["reason"]
+
+
+def test_refute_effect_with_a_path_is_unchanged_and_has_no_reason():
+    g, df = _lag3_only()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        r = refute_effect(g, df, "X", "Y", 3, num_simulations=10, random_state=0)
+    assert r["reason"] is None
+    assert r["passed"] is True
+    assert abs(r["estimated_effect"] - 0.8) < 0.15
+    assert r["details"] is not None
+
+
+def test_refute_precheck_ignores_a_missing_estimator():
+    """Only a missing path stops a refuter; the sensitivity precheck's second
+    condition (no fitted estimator) must not."""
+    from causalts.effects.validate import _refute_precheck
+
+    class _Identified:
+        no_directed_path = False
+
+    class _EstimatorIsNone:
+        estimator = None
+
+    kw = dict(treatment="X", outcome="Y", treatment_lag=0)
+    assert _refute_precheck(_Identified(), _EstimatorIsNone(), **kw) is None
+    _Identified.no_directed_path = True
+    assert "X(t) to Y" in _refute_precheck(_Identified(), _EstimatorIsNone(), **kw)
 
 
 @pytest.mark.parametrize(

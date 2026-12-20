@@ -60,6 +60,90 @@ appended last) where `cg_tig[cause, effect, lag]` marks
    :show-inheritance:
 ```
 
+### HTML report
+
+`result.report(path, df=None, title=None, settings=None, interactive=False,
+preview=False)` writes a one-file HTML report: run settings, a data summary
+when `df` is given (the index span and `describe()` per numeric column,
+aggregates only; `preview=True` adds the first and last 5 rows, which puts raw
+values in the file), the {func}`~causalts.inspection.inspect_df` data-health
+facts,
+the graph from `result.plot()`, an edge table read from `result.to_marks()`
+(one row per adjacency) and a p-value histogram when the result holds p-values
+(REAP's `edge_pvalue`, compared with `shrink_alpha`; CEDAR's Cond1 p-values,
+compared with `alpha_cond1`). The algorithm is read from `result.algorithm`
+(the CLI's `--algorithm` name), the CI test from a tigramite result's
+`info["ci_test"]` and the C preset from a CDNOTS result's `c_node_names`.
+Results do not all record their CI test, C preset or runtime; pass them as
+`settings={"ci_test": "parcorr", ...}` or they show as "not recorded". The
+CLI equivalent is `causal-ts discover --report`, which fills those settings
+from its options.
+
+The page is static by default (no JavaScript). `interactive=` also embeds the
+{func}`~causalts.plotting.interactive.plot_interactive` viewer of the result
+below the static figure: `"offline"` (or `True`) inlines Cytoscape.js, so the
+report stays one file that opens without a network (the pinned build is
+downloaded once and cached; a `RuntimeError` says how to pass a local copy
+when that fails, and nothing is written); `"cdn"` loads it from the pinned CDN
+build when the page is opened; a path to a local `cytoscape.min.js` inlines
+that file.
+
+```python
+result = run_cdnots(df=df, indep_test=ci, num_lags=2, return_pvals=True)
+result.report("run.html", df=df, settings={"ci_test": "parcorr"})
+result.report("run_interactive.html", df=df, interactive="offline")
+```
+
+```{eval-rst}
+.. automodule:: causalts.report
+   :members: write_report, report_edges
+```
+
+### Explaining an edge
+
+`result.explain_edge(source, target, lag=None)` says why an edge is in or out of
+the graph and why it points the way it does. `source` and `target` are names or
+indices (C nodes by their labels, e.g. `"C_lin"`); `lag=None` explains every lag
+of the pair. It reads what discovery recorded and runs no test.
+
+```python
+res = run_cdnots(df, ci_test, num_lags=2, return_pvals=True)
+print(res.explain_edge("X", "W", 0))
+# X -/- W  [CDNOTS]
+#   absent: removed by a CI test in the skeleton phase: X and W independent given {Z}
+#     test: independent given {Z}, p=... > alpha=0.05 (ParCorr, skeleton)
+print(res.explain_edge("Z", "W", 0))
+# Z --> W  [CDNOTS]
+#   present: dependent in all ... recorded CI test(s)
+#   oriented [Meek R1]: Meek R1: X -> Z - W with X, W non-adjacent, so Z -> W ...
+```
+
+The returned `EdgeExplanation` (a list of them for `lag=None`) also holds the raw
+fields: `present`, `mark`, `removal` (the stage and, when recorded, the removing
+test: conditioning set, p-value, alpha, CI test, phase), `evidence` (the weakest
+and strongest dependence among the tested sets, or why the edge was kept without
+a test) and `orientation` (the step that set the direction: time order, C node,
+knowledge, a collider with its third variable, separating set and majority
+vote, a Meek rule with its witness, the C-node rule with its score, LiNGAM, or
+why the edge stayed unoriented: an ambiguous triple, a Meek conflict, the C-node
+step abstaining, or plain Markov equivalence).
+
+- **CDNOTS / CDNOTS+**: fully supported. Each stage records which pairs it
+  changed (a cheap comparison of the graph, no extra tests). Test p-values are
+  kept only with `return_pvals=True`; without them a removed edge is explained by
+  its recorded separating set. `skeleton_early_stop=True` leaves the records
+  incomplete. Results built with an older version get a partial explanation.
+- **Cedar**: an absent edge is explained by lag selection, the Cond1 / Cond2
+  test that rejected that lag, MCI pruning, or "never tested at this lag" (not a
+  lag-selection candidate, or an earlier lag was accepted first); an edge kept
+  only by `require_edge(..., quantifier="any")` is reported as kept by
+  knowledge. Cedar now stores these per-lag outcomes (`lag_tests`,
+  `mci_removed`). Cedar has no orientation step: lagged edges follow time and a
+  lag-0 edge points to the target whose search accepted it.
+- Other results raise `NotImplementedError`.
+
+The CLI prints the same text: `causal-ts discover data.csv --explain "X->Y@1"`.
+
 ## CDNOTS
 
 ```{eval-rst}
@@ -99,9 +183,27 @@ way, or remove the adjacency when that direction would close a directed cycle or
 complete a forbidden-ancestor path. Removed adjacencies are listed in
 `result.knowledge_dropped`, with a warning.
 
-```python
-from causalts import CausalKnowledge
+The snippets in this section share this toy data, in which rain drives the river
+two steps later and the river drives the flow one step later:
 
+```python
+import numpy as np
+import pandas as pd
+
+from causalts import CausalKnowledge, run_cdnots_plus, run_cedar
+from causalts.ci_tests import ParCorr
+
+rng = np.random.default_rng(0)
+T = 500
+rain, river, flow = rng.normal(size=T), np.zeros(T), np.zeros(T)
+for t in range(2, T):
+    river[t] = 0.6 * rain[t - 2] + 0.3 * river[t - 1] + rng.normal()
+    flow[t] = 0.7 * river[t - 1] + rng.normal()
+df = pd.DataFrame({"rain": rain, "river": river, "flow": flow})
+ci_test = ParCorr(np.zeros((2, 2)), device="cpu")
+```
+
+```python
 kn = (
     CausalKnowledge()
     .require_edge("rain", "river", lags=range(1, 4))  # at some lag in 1-3
@@ -113,12 +215,12 @@ result.knowledge_dropped      # lag-0 adjacencies the knowledge removed
 result.knowledge_plan         # the compiled constraints the run enforced
 ```
 
-| Constraint | Cedar | CDNOTS / CDNOTS+ | PCMCI / PCMCI+ | LGES / TGES / GES | GRACE / REAP | LPCMCI / RPCMCI |
-|---|---|---|---|---|---|---|
-| `forbid_edge`, `require_edge` at fixed lags | yes | yes | yes | yes | yes | no |
-| `require_edge(..., quantifier="any")` over a range | yes | yes | yes | yes | no | no |
-| `add_forbidden_edge`, `add_required_edge` (deprecated) | yes | yes | yes | yes | yes | no |
-| `require_ancestor`, `forbid_ancestor` | no | yes | no | no | no | no |
+| Constraint | Cedar | CDNOTS / CDNOTS+ | PCMCI / PCMCI+ | LGES / TGES / GES | GRACE / REAP | LPCMCI / J-PCMCI+ / RPCMCI | LASSO-VAR / Granger / VARLiNGAM |
+|---|---|---|---|---|---|---|---|
+| `forbid_edge`, `require_edge` at fixed lags | yes | yes | yes | yes | yes | no | no |
+| `require_edge(..., quantifier="any")` over a range | yes | yes | yes | yes | no | no | no |
+| `add_forbidden_edge`, `add_required_edge` (deprecated) | yes | yes | yes | yes | yes | no | no |
+| `require_ancestor`, `forbid_ancestor` | no | yes | no | no | no | no | no |
 
 Each algorithm checks the constraint kinds against this table before running and
 raises `NotImplementedError` for any it does not enforce (the table is generated from
@@ -251,12 +353,18 @@ decides them. Legacy `add_*_edge` constraints use the
 relative lag `cause_lag - effect_lag`; on a gapped CDNOTS `lag_list` it is a window
 slot, as CDNOTS compiles it.
 
+Here the knowledge wrongly forbids `rain → river`, which the data shows at lag 2,
+so the check reports it as violated and `check.ok` is `False`:
+
 ```python
-kn = CausalKnowledge().forbid_edge("river", "rain").require_ancestor("rain", "flow")
+kn = CausalKnowledge().forbid_edge("rain", "river").require_ancestor("rain", "flow")
 check = run_cedar(df, ci_test, 4, include_lag0=True).check_knowledge(kn)
-check.ok          # True when every constraint is satisfied (verified)
-check.violated    # [ConstraintCheck(constraint="forbid_edge('river', 'rain', lags=None)", lags=(1,), ...)]
+check.ok          # False: one constraint is violated (True only if all are satisfied)
+check.violated    # [ConstraintCheck(constraint="forbid_edge('rain', 'river', lags=None)", lags=(2,), detail='edge present')]
 print(check.summary())
+# KnowledgeCheck(ok=False, satisfied=1, violated=1, unresolved=0, not_evaluated=0)
+#   violated: forbid_edge('rain', 'river', lags=None) at lags [2]: edge present
+#   satisfied: require_ancestor('rain', 'flow'): directed path
 ```
 
 ## C basis & knowledge API
@@ -336,7 +444,7 @@ print(check.summary())
 .. autofunction:: causalts.grace.grow.grow_candidates
 ```
 
-## Score-based
+## Score-based and VAR baselines
 
 LGES, TGES and GES search for the best-scoring (BIC) equivalence class on the lag-embedded
 variables, with edges into the past forbidden. Lasso-VAR, VARLiNGAM and Granger causality
@@ -367,7 +475,7 @@ read edges off a fitted vector autoregression. All six are also reachable as
 
 Detect regimes (change points, hidden states, distribution shifts) and discover
 a causal graph per regime. See the
-[regime discovery notebook](../examples/regime_discovery.ipynb).
+[regime discovery notebook](../examples/regime_discovery).
 
 ```{eval-rst}
 .. autofunction:: causalts.regime.run_regime_discovery
@@ -380,11 +488,38 @@ a causal graph per regime. See the
 .. autoclass:: causalts.regime.RegimeParams
 ```
 
-Detectors (all subclass `causalts.regime.RegimeDetector`):
-`PeltRegimeDetector`, `ChangePointRegimeDetector`, `CusumRegimeDetector`,
-`HMMRegimeDetector`, `KSRegimeDetector`, `LeveneRegimeDetector`,
-`QuantileRegimeDetector`, `SeasonalRegimeDetector`, `ColumnRegimeDetector`,
-`EnsembleRegimeDetector`.
+Detectors follow the `causalts.regime.RegimeDetector` protocol: an `assign(df)`
+method returning one integer label per row. They do not subclass it, so any
+object with that method works. In
+`QuantileRegimeDetector` and `ColumnRegimeDetector`, a row whose indicator is
+missing gets `causalts.regime.REGIME_UNASSIGNED` (-1). `ChangePointRegimeDetector`
+never returns -1: it back-fills missing indicator values, including interior
+gaps, and gives rows after the last defined value the top regime.
+
+```{eval-rst}
+.. autoclass:: causalts.regime.RegimeDetector
+   :members: assign
+
+.. autoclass:: causalts.regime.QuantileRegimeDetector
+
+.. autoclass:: causalts.regime.ColumnRegimeDetector
+
+.. autoclass:: causalts.regime.SeasonalRegimeDetector
+
+.. autoclass:: causalts.regime.ChangePointRegimeDetector
+
+.. autoclass:: causalts.regime.PeltRegimeDetector
+
+.. autoclass:: causalts.regime.CusumRegimeDetector
+
+.. autoclass:: causalts.regime.KSRegimeDetector
+
+.. autoclass:: causalts.regime.LeveneRegimeDetector
+
+.. autoclass:: causalts.regime.HMMRegimeDetector
+
+.. autoclass:: causalts.regime.EnsembleRegimeDetector
+```
 
 ### Calendar regimes
 
@@ -407,7 +542,7 @@ import numpy as np
 import pandas as pd
 
 from causalts import run_cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts.regime import RegimeConfig, SeasonalRegimeDetector, run_regime_discovery
 
 idx = pd.date_range("2020-01-01", periods=4 * 365, freq="D")
@@ -420,7 +555,7 @@ def discovery_fn(seg, max_lag, alpha, **kw):
     # Forward the regime's alpha; a callback that ignores it uses Cedar's defaults.
     return run_cedar(
         seg,
-        ParCorrGPU(np.zeros((2, 2)), device="cpu"),
+        ParCorr(np.zeros((2, 2)), device="cpu"),
         max_lag=max_lag,
         alpha_cond1=alpha,
         alpha_cond2=alpha,
@@ -439,7 +574,7 @@ print(sorted(res.regime_graphs))  # [0, 1, 2, 3]
 ## Tigramite wrappers
 
 Run PCMCI, PCMCI+ and LPCMCI with causal-ts CI tests and get the same result
-objects. Requires `pip install causalts[tigramite]`.
+objects. Requires `pip install "causalts[tigramite]"`.
 
 ```{eval-rst}
 .. autofunction:: causalts.tigramite_discovery.run_pcmci
@@ -460,17 +595,19 @@ marks, `o-o`, `x-x`, `o->` and `<->` included). It also has the DoWhy bridge
 `o-o`/`x-x` and `<->` links and renders `o->` as directed, `bridge_policy` defaults to `"refuse"`:
 the bridge raises while unresolved marks remain. Set
 `res.bridge_policy = "drop_unresolved"` to bridge without them.
-`tetrad_filter()`, `pds_filter()` and `deconfound()` work on `cg_tig`; they
-leave a lag-0 `o-o` (PCMCI+'s unorientable pair) untested and in the marks,
-with a warning. PAG-specific marks (`o->`, `<-o`, `<->`, `x-x`, endpoint
-conflicts such as `x->`) make them raise.
+`tetrad_filter()`, `pds_filter()` and `deconfound()` treat a lag-0 `o-o`
+(PCMCI+'s unorientable pair) as for a CDNOTS CPDAG: they warn that it is
+neither tested nor removed, and keep it. PAG-specific marks (`o->`, `<-o`,
+`<->`, `x-x`, endpoint conflicts such as `x->`) make them raise. The bridge
+and the filters fit models on the result's data, so they need it complete:
+after `impute="pairwise_complete"` or `"mi"` (which keep the gaps) they raise;
+`run_tigramite_algorithm` / `discover_df` with `impute="var_em"` store the
+filled data.
 
 `run_tigramite_algorithm` runs them by name (`"pcmci"`, `"pcmciplus"`,
 `"lpcmci"`) and returns a `TigramiteResult`. It is what
 `discover_df(df, algorithm="pcmciplus")`, `run_algorithm` and
-`causal-ts discover --algorithm` call (see the [CLI reference](../cli)). The
-data must be complete, or pass `impute="var_em"` to fill it first (the result
-then holds the filled data).
+`causal-ts discover --algorithm` call (see the [CLI reference](../cli)).
 
 ```{eval-rst}
 .. autoclass:: causalts.tigramite_result.TigramiteResult
@@ -490,7 +627,7 @@ with `method="pcmci"` or `"pcmciplus"`) take the same `impute=` /
 |---|---|---|---|---|
 | `None` (default) | CDNOTS, CDNOTS+, Cedar: same as `"pairwise_complete"`. PCMCI: NaN raises `ValueError` listing the options | yes | yes | raises on NaN |
 | `"pairwise_complete"` | each CI test drops the rows with a gap in its own variables and lags | yes | yes | yes (tigramite `missing_flag`, any CI test) |
-| `"mi"` | `m` imputed copies (`mi_impute`, BVAR), every CI test pooled over them (`MIPooledCIT`): Rubin's rules for `ParCorrGPU` (`GCM` / `PCM` experimental); experimental pooled p-values (`"pooling": "auto"` picks D2 and warns, or `"licht_rubin"`) for KCI, SplitKCI, RCoT, CMIknn, RAFT, DFCIT, WGCM | yes | experimental (CI stages only) | yes (also tigramite `"parcorr"`, run as `ParCorrGPU`) |
+| `"mi"` | `m` imputed copies (`mi_impute`, BVAR), every CI test pooled over them (`MIPooledCIT`): Rubin's rules for `ParCorr` (`GCM` / `PCM` experimental); experimental pooled p-values (`"pooling": "auto"` picks D2 and warns, or `"licht_rubin"`) for KCI, SplitKCI, RCoT, CMIknn, RAFT, DFCIT, WGCM | yes | experimental (CI stages only) | yes (also tigramite's ParCorr, `"tigramite:parcorr"`, run as `ParCorr`) |
 | `"var_em"` | one VAR-EM fill before discovery | yes | yes | yes |
 | `"causal_iterative"` | one fill from the discovered Markov blankets | yes | no | no |
 
@@ -500,9 +637,9 @@ rows each lagged CI query keeps, whether deletion is valid for it, and whether
 the imputation model fits. `"mi"` assumes the gaps are missing at random (MAR)
 and degrades when whether a value is missing depends on the value itself
 (MNAR). Measured cost: about 14 times complete-case discovery at `m=10` on our
-linear grid. In our nonlinear simulations it was 3-26 times with RaFT
+linear grid. In the release-gate nonlinear runs it was 3-26 times with RaFT
 and 12-65 times with RCoT, and 20-70 times for a single nonlinear query (imputation, cloning and `m` times the CI tests). For
-every algorithm it works only with the CI tests it can pool: `ParCorrGPU` by
+every algorithm it works only with the CI tests it can pool: `ParCorr` by
 Rubin's rules, experimentally `GCM` and `PCM` (moment pooling; a nuisance fit
 that fails on one copy makes the query untestable), and experimentally the
 nonlinear tests below by their p-values. Other tests raise
@@ -533,11 +670,13 @@ node's strongest link to either endpoint). During phase 1 only the current
 target's strengths exist (the strength phase 1 currently ranks the effect's
 parents by), so for a query between two variables the cause's shifted parents
 are unranked and fall in the middle tier. This order is a heuristic that keeps the effect's parents, the main
-deconfounding set, longest. In our simulations it beat dropping the fewest
+deconfounding set, longest. In the release gate it beat dropping the fewest
 nodes with the least strength. Only an
 independence on the smaller set is used: it removes the link, and the set
 tested becomes its p-value record. The separating set holds only its explicit
-part, the variables inside the search's conditioning set. Under the causal
+part, the variables inside the search's conditioning set: C columns that
+`c_condition` adds implicitly are in the p-value record and `result.ci_audit`,
+not in the separating set. Under the causal
 Markov and adjacency-faithfulness assumptions that rules out a direct edge
 when the data are missing completely at random. When missingness depends on
 observed values (MAR), deleting rows per test can hide separating sets and
@@ -552,10 +691,9 @@ answered in full is in `result.ci_audit`, and
 `result.impute_info["ci_outcomes"]` counts full, reduced-independent,
 reduced-dependent, untestable and numerical-failure answers per phase (five
 kinds read from the three-way `CIOutcome.status`, full / reduced / untestable,
-and the level). In our
-CDNOTS+ simulations at 40-60% missing, complete-case F1 was significantly higher
-than with the previous behaviour (an untestable query read as
-independence) in 23 of 24 cells. On linear data at `d=5` with 60% MCAR or
+and the level). In the
+CDNOTS+ release gate at 40-60% missing, complete-case F1 was significantly higher
+than the last release in 23 of 24 cells. On linear data at `d=5` with 60% MCAR or
 block gaps it over-connects (SHD block +3.6, MCAR +5.0), and MI did better there.
 Because unknown collider votes leave a triple undecided, fewer lag-0 edges get
 an arrowhead when many votes are unknown. On graphs with lag-0 edges at 40-60%
@@ -567,8 +705,8 @@ and counted in `result.impute_info`, which for `"mi"` also holds the resolved
 settings (`m`, `seed`, `n_lags`, `n_sweeps`, `ridge`), the resolved pooling
 rule and the stationarity-draw counts. On complete data nothing changes.
 
-Nonlinear CI tests (experimental). `KCIGPU`, `SplitKCIGPU`, `RCOTGPU`,
-`CMIKNN`, `RAFTCI`, `DFCITGPU` and `WGCM` expose no estimate with a known
+Nonlinear CI tests (experimental). `KCI`, `SplitKCI`, `RCoT`,
+`CMIknn`, `RAFTCI`, `DFCIT` and `WGCM` expose no estimate with a known
 variance, so their `m` p-values are pooled instead: by D2 (Li, Meng,
 Raghunathan & Rubin 1991), which `"pooling": "auto"` selects, or, by name,
 `"licht_rubin"` (z-transform the p-values, then Rubin's rules; Licht 2010).
@@ -584,7 +722,7 @@ Compare D2 with `"licht_rubin"` as a sensitivity analysis rather than relying
 on one rule.
 
 ```python
-run_cdnots(df, RCOTGPU(...), impute="mi", impute_kwargs={"m": 20})  # BVAR, D2 (warns)
+run_cdnots(df, RCoT(...), impute="mi", impute_kwargs={"m": 20})  # BVAR, D2 (warns)
 ```
 
 When it helps. In the developmental simulations MI beat complete case for
@@ -662,7 +800,7 @@ the algorithm's maximum tested lag exactly (`max_lag=0` gives a VAR(0); pass
 to `n_lags`, so a direct effect at a deeper lag is imputed as absent (the VAR
 still carries indirect dependence at every lag); a lower `n_lags` therefore
 raises unless `allow_short_imputation_lag=True`. `ridge` (1.0) is the prior
-precision of the standardised lag and `exog` coefficients. `ParCorrGPU` is pooled on Fisher z with Barnard-Rubin
+precision of the standardised lag and `exog` coefficients. `ParCorr` is pooled on Fisher z with Barnard-Rubin
 degrees of freedom; `GCM` and `PCM` on their mean residual product and its
 standard error. Every copy must give a valid answer; a query untestable on
 any copy is untestable as a whole (no survivor pooling). On complete data
@@ -683,7 +821,8 @@ structurally valid in that null; it is not in general). The
 
 Register your own algorithm so `run_algorithm` (and, through the
 `causalts.algorithms` entry point, `causal-ts discover --algorithm`) can run it.
-See the [custom algorithm notebook](../examples/custom_algorithm.ipynb).
+See the [custom algorithm notebook](../examples/custom_algorithm) for a walkthrough
+and [Add your own CI test or algorithm](../extending.md) for the complete guide.
 
 ```{eval-rst}
 .. autofunction:: causalts.algorithms.register_algorithm
@@ -696,7 +835,7 @@ See the [custom algorithm notebook](../examples/custom_algorithm.ipynb).
 ## Legacy
 
 `cdnots_discovery` is kept for backward compatibility; prefer
-:func:`~causalts.cdnots.phase3_utils.run_cdnots`, which returns a `CdnotsResult`.
+{func}`~causalts.cdnots.phase3_utils.run_cdnots`, which returns a `CdnotsResult`.
 
 ```{eval-rst}
 .. autofunction:: causalts.cdnots.phase3_utils.cdnots_discovery

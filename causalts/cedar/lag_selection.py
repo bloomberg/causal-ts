@@ -3,18 +3,25 @@
 
 """Vectorized lag selection for CEDAR.
 
-Three methods for lag significance:
-1. dcor t-test (fast, no permutation, ~200x faster than permutation)
+Lag importance scores (``compute_lag_importance``), three methods for their
+significance (``compute_lag_pvalues``):
+1. Asymptotic t-test (fast, no permutation, ~200x faster than permutation)
 2. Circular shift permutation (proper for AR data, preserves autocorrelation)
-3. BH-FDR correction across all hypotheses
+3. Random permutation (legacy)
+then lag selection (``select_lags``, ``select_all_significant_lags``) with
+BH-FDR correction across all (cause, effect, lag) hypotheses.
 
 All functions operate on numpy arrays.
 """
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 from scipy.stats import t as t_dist
+
+from .._warnings import external_stacklevel
 
 try:
     from joblib import Parallel, delayed
@@ -60,9 +67,10 @@ def _lasso_pair(
 ) -> np.ndarray:
     """Lag importance via LassoCV: fit all lags simultaneously as design matrix.
 
-    Matches SyPI (Mastakouri et al., ICML 2021): the lag with the maximum
-    absolute Lasso coefficient is taken as the selected lag. LassoCV with
-    cv=5 chooses lambda automatically.
+    The lag score of SyPI (Mastakouri et al., ICML 2021), which takes the lag
+    with the maximum absolute Lasso coefficient (with no significance test;
+    Cedar tests the lags with a resampling method). LassoCV with cv=5
+    chooses lambda automatically.
 
     Parameters
     ----------
@@ -138,7 +146,7 @@ def _compute_one_pair(
     else:
         raise ValueError(
             f"Unknown lag importance method: {method!r}. "
-            "Choose 'dcor', 'dcor_biased', 'pearson', 'lasso', or 'partial_dcor'."
+            f"Choose one of {LAG_METHODS} or a callable."
         )
 
     scores = np.zeros(n_lags)
@@ -203,6 +211,10 @@ def _compute_one_pair_partial_dcor(
     return scores
 
 
+# Named lag-importance methods of compute_lag_importance (it also takes a callable)
+LAG_METHODS = ("partial_dcor", "dcor", "dcor_biased", "pearson", "lasso")
+
+
 def compute_lag_importance(
     data: np.ndarray,
     max_lag: int,
@@ -213,9 +225,10 @@ def compute_lag_importance(
 ) -> np.ndarray:
     """Compute lag importance matrix for all variable pairs.
 
-    Uses the unbiased U-centered distance correlation by default,
-    which is properly centered at 0 under independence regardless of
-    sample size (no positive bias at small n).
+    Uses the unbiased U-centered squared distance correlation by default
+    (``method="dcor"``; :class:`Cedar` passes its own ``lag_method``,
+    ``"partial_dcor"`` by default), which is properly centered at 0 under
+    independence regardless of sample size (no positive bias at small n).
 
     Parameters
     ----------
@@ -224,15 +237,19 @@ def compute_lag_importance(
     max_lag : int
         Maximum lag to consider.
     method : str or callable
-        "dcor" (default, unbiased U-centered), "dcor_biased", "pearson",
-        "partial_dcor" (dcor against the target's AR(1) residual), "lasso"
-        (LassoCV per pair, matching SyPI Mastakouri et al. 2021), or a
-        callable ``metric(source, target) -> float`` applied to each
-        (pair, lag) on the NaN-free rows.
+        "dcor" (default, unbiased U-centered squared dcor, can be negative),
+        "dcor_biased" (biased dcor), "pearson" (absolute correlation),
+        "partial_dcor" (unbiased squared dcor against the target's AR(1)
+        OLS residual), "lasso" (absolute LassoCV coefficients per pair, the lag
+        score of SyPI, Mastakouri et al. 2021), or a callable
+        ``metric(source, target) -> float`` applied to each (pair, lag) on the
+        NaN-free rows.
     include_lag0 : bool
         Whether to include contemporaneous effects (lag 0).
     n_jobs : int
-        Number of parallel workers (requires joblib).
+        Number of parallel workers (threads, requires joblib). A callable
+        ``method`` is then called from several threads, so it must be pure
+        and thread-safe.
     target_col : int or None
         If set, compute only the 2d-1 pairs that involve this column as
         cause or effect. All other entries remain 0. Use with ``target_var``
@@ -242,7 +259,8 @@ def compute_lag_importance(
     -------
     ndarray, shape (d, d, max_lag+1)
         ``result[cause, effect, lag]`` = importance score.
-        Lag 0 slot is zero unless ``include_lag0=True``.
+        Lag 0 slot is zero unless ``include_lag0=True``, except its diagonal,
+        which is always 1.0.
     """
     T, d = data.shape
     start_lag = 0 if include_lag0 else 1
@@ -279,12 +297,23 @@ def compute_lag_importance(
     if method == "partial_dcor":
         resid_matrix = _residualize_targets(data, max_lag)
         resid_eff = resid_matrix[max_lag:]  # (eff_T, d) aligned with targets
-        for c_idx, e_idx in pairs:
-            result[c_idx, e_idx, start_lag:] = _compute_one_pair_partial_dcor(
-                sources[:, :, c_idx],
-                resid_eff[:, e_idx],
-                n_lags,
+        if n_jobs != 1 and _HAS_JOBLIB:
+            # Pairs are independent, so the scores do not depend on n_jobs.
+            scores = Parallel(n_jobs=n_jobs, prefer="threads")(
+                delayed(_compute_one_pair_partial_dcor)(
+                    sources[:, :, c_idx], resid_eff[:, e_idx], n_lags
+                )
+                for c_idx, e_idx in pairs
             )
+        else:
+            scores = [
+                _compute_one_pair_partial_dcor(
+                    sources[:, :, c_idx], resid_eff[:, e_idx], n_lags
+                )
+                for c_idx, e_idx in pairs
+            ]
+        for (c_idx, e_idx), s in zip(pairs, scores):
+            result[c_idx, e_idx, start_lag:] = s
     elif n_jobs != 1 and _HAS_JOBLIB:
         scores = Parallel(n_jobs=n_jobs, prefer="threads")(
             delayed(_compute_one_pair)(
@@ -311,6 +340,13 @@ def compute_lag_importance(
 # ---------------------------------------------------------------------------
 
 
+# lag_method scores the "t_test" lag p-values have a null distribution for
+# (a subset of LAG_METHODS; a new score without one stays out of this list).
+# dcor_biased has no asymptotic null, and an OLS t-test is not a test of a
+# Lasso coefficient: both need a resampling test.
+T_TEST_LAG_METHODS = ("dcor", "partial_dcor", "pearson")
+
+
 def compute_lag_pvalues(
     data: np.ndarray,
     lag_importance: np.ndarray,
@@ -321,6 +357,7 @@ def compute_lag_pvalues(
     include_lag0: bool = False,
     n_jobs: int = 1,
     target_col: int | None = None,
+    lag_method=None,
 ) -> np.ndarray:
     """Compute p-values for lag importance scores.
 
@@ -335,14 +372,26 @@ def compute_lag_pvalues(
     method : str
         One of:
 
-        - ``"t_test"`` — dcor t-test (Székely & Rizzo 2013), asymptotic,
-          no permutation, ~200x faster. Uses Student-t null distribution
-          based on unbiased U-centered estimator. Well-calibrated for
-          n >= 20. Slightly inflated FPR (~15%) for autocorrelated data.
+        - ``"t_test"`` — asymptotic test of the ``lag_method`` score, no
+          permutation, ~200x faster. For ``"dcor"`` and ``"partial_dcor"`` the
+          dcor t-test (Székely & Rizzo 2013) of the unbiased squared dcor,
+          Student-t null, well-calibrated for n >= 20, slightly inflated FPR
+          (~15%) for autocorrelated data. For ``"pearson"`` the two-sided
+          t-test of the correlation. ``"dcor_biased"``, ``"lasso"`` and a
+          callable ``lag_method`` have no asymptotic null: ``"t_test"``
+          raises ``ValueError`` for them; use a resampling method.
         - ``"circular_shift"`` — circular shift permutation. Preserves
           autocorrelation within the target by shifting rather than
           shuffling. Properly calibrated FPR (~5%) for AR data.
         - ``"permutation"`` — standard random permutation (legacy).
+
+        The permutation methods recompute the ``lag_method`` score on the
+        shifted or permuted target (for ``"partial_dcor"`` the target's AR(1)
+        residual) and compare it with ``lag_importance``. For ``"lasso"``
+        each shuffle reruns the full LassoCV (5-fold, penalty chosen afresh)
+        on all lags of the pair at once, so the null statistic is the
+        observed one: ``n_permutations`` LassoCV fits per tested pair, far
+        slower than the dcor scores (use ``n_jobs``).
     n_permutations : int
         Number of permutations (for "circular_shift" and "permutation").
     seed : int
@@ -350,31 +399,68 @@ def compute_lag_pvalues(
     include_lag0 : bool
         Whether lag 0 was included.
     n_jobs : int
-        Parallelism (future use).
+        Parallel workers (threads, requires joblib) over the pairs of the
+        permutation methods; the p-values do not depend on it. Unused by
+        ``"t_test"`` (closed form) and by the legacy permutation tests run
+        without ``lag_method``. A callable
+        ``lag_method`` is then called from several threads, so it must be
+        pure and thread-safe.
     target_col : int or None
         If set, only compute p-values for the 2d-1 pairs that involve this
         column. Must match the ``target_col`` passed to
         :func:`compute_lag_importance`.
+    lag_method : str or callable, optional
+        The ``method`` of :func:`compute_lag_importance` that produced
+        ``lag_importance``; the p-values test that score. Pass it. The
+        default ``None`` (deprecated, emits ``DeprecationWarning``) keeps the
+        legacy behaviour: the permutation methods rank the biased dcor of
+        the raw columns (``lag_importance`` only selects the lags to test),
+        and ``"t_test"`` reads the score as the unbiased squared dcor (right
+        only for ``"dcor"`` and ``"partial_dcor"`` scores).
 
     Returns
     -------
     ndarray, shape (d, d, max_lag+1)
-        P-values. Entries where lag_importance <= 0 get p-value = 1.0.
+        Raw (unadjusted) p-values. Entries where lag_importance <= 0, the
+        self-pairs (cause == effect) and, with ``target_col``, the pairs not
+        involving it are not tested and get p-value = 1.0.
     """
-    if method == "t_test":
-        return _pvalues_t_test(data, lag_importance, max_lag, include_lag0, target_col)
-    elif method == "circular_shift":
-        return _pvalues_circular_shift(
-            data,
-            lag_importance,
-            max_lag,
-            n_permutations,
-            seed,
-            include_lag0,
-            target_col,
+    if lag_method is None and method in (
+        "t_test",
+        "circular_shift",
+        "permutation",
+    ):
+        warnings.warn(
+            "compute_lag_pvalues without lag_method tests the lag scores as "
+            "distance correlations, as in earlier releases (the t-test reads them as "
+            "unbiased squared dcor, the permutation tests rank the columns' "
+            "biased dcor); pass lag_method, the method given to "
+            "compute_lag_importance, to test the score itself. The default "
+            "will change.",
+            DeprecationWarning,
+            stacklevel=external_stacklevel(),
         )
-    elif method == "permutation":
-        return _pvalues_random_permutation(
+        if method != "t_test":
+            legacy = (
+                _legacy_pvalues_circular_shift
+                if method == "circular_shift"
+                else _legacy_pvalues_random_permutation
+            )
+            return legacy(
+                data,
+                lag_importance,
+                max_lag,
+                n_permutations,
+                seed,
+                include_lag0,
+                target_col,
+            )
+    if method == "t_test":
+        return _pvalues_t_test(
+            data, lag_importance, max_lag, include_lag0, target_col, lag_method
+        )
+    elif method in ("circular_shift", "permutation"):
+        return _pvalues_permutation(
             data,
             lag_importance,
             max_lag,
@@ -382,11 +468,59 @@ def compute_lag_pvalues(
             seed,
             include_lag0,
             target_col,
+            lag_method,
+            circular=method == "circular_shift",
+            n_jobs=n_jobs,
         )
     raise ValueError(
         "method must be one of {'t_test', 'circular_shift', 'permutation'}, "
         f"got {method!r}"
     )
+
+
+def _tested_pairs(d: int, target_col: int | None) -> list:
+    """Off-diagonal (cause, effect) pairs, or those involving ``target_col``."""
+    if target_col is not None:
+        return [(c, target_col) for c in range(d) if c != target_col] + [
+            (target_col, e) for e in range(d) if e != target_col
+        ]
+    return [(c, e) for c in range(d) for e in range(d) if c != e]
+
+
+def _lagged_sources(data: np.ndarray, max_lag: int, start_lag: int) -> np.ndarray:
+    """``(n_lags, T - max_lag, d)`` lagged copies, as compute_lag_importance."""
+    T = data.shape[0]
+    return np.stack(
+        [data[max_lag - lag : T - lag, :] for lag in range(start_lag, max_lag + 1)],
+        axis=0,
+    )
+
+
+def _dcor_t_pvalue(r_u_sq: float, n: int) -> float:
+    """dcor t-test (Székely & Rizzo 2013) of the unbiased squared dcor.
+
+    T_n = sqrt(v-1) * R_U^2 / sqrt(1 - R_U^4)
+    where v = n(n-3)/2, df = v-1.
+    Under H0: T_n ~ Student-t(df).
+    """
+    if not np.isfinite(r_u_sq) or r_u_sq <= 0:
+        return 1.0
+    v = n * (n - 3) / 2
+    if v <= 1:
+        return 1.0
+    denom = 1 - r_u_sq**2
+    t_stat = np.inf if denom <= 0 else np.sqrt(v - 1) * r_u_sq / np.sqrt(denom)
+    return float(t_dist.sf(t_stat, df=v - 1))
+
+
+def _pearson_t_pvalue(abs_r: float, n: int) -> float:
+    """Two-sided t-test of a correlation from its absolute value ``|r|``."""
+    if not np.isfinite(abs_r) or abs_r <= 0 or n <= 2:
+        return 1.0
+    if abs_r >= 1:
+        return 0.0
+    t_stat = abs_r * np.sqrt((n - 2) / (1 - abs_r**2))
+    return float(2 * t_dist.sf(t_stat, df=n - 2))
 
 
 def _pvalues_t_test(
@@ -395,53 +529,145 @@ def _pvalues_t_test(
     max_lag: int,
     include_lag0: bool,
     target_col: int | None = None,
+    lag_method=None,
 ) -> np.ndarray:
-    """P-values via dcor t-test (Székely & Rizzo 2013).
-
-    T_n = sqrt(v-1) * R_U^2 / sqrt(1 - R_U^4)
-    where v = n(n-3)/2, df = v-1.
-    Under H0: T_n ~ Student-t(df).
-    """
+    """Asymptotic p-values of the ``lag_method`` score (see compute_lag_pvalues)."""
+    if lag_method is None:  # unknown score: read as the unbiased R_U^2
+        lag_method = "dcor"
+    if callable(lag_method) or lag_method not in T_TEST_LAG_METHODS:
+        raise ValueError(
+            f"lag p-value method 't_test' has no null distribution for "
+            f"lag_method={lag_method!r}; use 'circular_shift' or 'permutation'"
+        )
     T, d = data.shape
     start_lag = 0 if include_lag0 else 1
     n_lags = max_lag + 1 - start_lag
     pvalues = np.ones_like(lag_importance)
-
-    effective_T = T - max_lag
-
-    if target_col is not None:
-        pairs = [(c, target_col) for c in range(d) if c != target_col] + [
-            (target_col, e) for e in range(d) if e != target_col
-        ]
+    # Each score was computed on the rows where its source lag and target are
+    # both observed, so its test uses that row count (T - max_lag on complete
+    # data). partial_dcor scores the target's AR(1) residual, which has its
+    # own NaNs.
+    sources = _lagged_sources(data, max_lag, start_lag)
+    if lag_method == "partial_dcor":
+        targets = _residualize_targets(data, max_lag)[max_lag:]
     else:
-        pairs = [(c, e) for c in range(d) for e in range(d) if c != e]
+        targets = data[max_lag:, :]
+    observed = ~np.isnan(sources)  # (n_lags, n, d)
+    target_observed = ~np.isnan(targets)  # (n, d)
 
-    for c_idx, e_idx in pairs:
+    for c_idx, e_idx in _tested_pairs(d, target_col):
+        scores = lag_importance[c_idx, e_idx, start_lag:]
+        n_valid = (observed[:, :, c_idx] & target_observed[:, e_idx]).sum(axis=1)
         for lag_idx in range(n_lags):
-            lag = start_lag + lag_idx
-            r_u_sq = lag_importance[c_idx, e_idx, lag]
-            if r_u_sq <= 0:
-                pvalues[c_idx, e_idx, lag] = 1.0
-                continue
-
-            n = effective_T
-            v = n * (n - 3) / 2
-            if v <= 1:
-                pvalues[c_idx, e_idx, lag] = 1.0
-                continue
-
-            denom = 1 - r_u_sq**2
-            if denom <= 0:
-                t_stat = np.inf
-            else:
-                t_stat = np.sqrt(v - 1) * r_u_sq / np.sqrt(denom)
-
-            pvalues[c_idx, e_idx, lag] = 1 - t_dist.cdf(t_stat, df=v - 1)
+            score = scores[lag_idx]
+            if not score > 0:
+                continue  # p = 1
+            n = int(n_valid[lag_idx])
+            if lag_method == "pearson":
+                p = _pearson_t_pvalue(score, n)
+            else:  # dcor, partial_dcor: the score is the unbiased R_U^2
+                p = _dcor_t_pvalue(score, n)
+            pvalues[c_idx, e_idx, start_lag + lag_idx] = p
 
     return pvalues
 
 
-def _pvalues_circular_shift(
+def _pvalues_permutation(
+    data: np.ndarray,
+    lag_importance: np.ndarray,
+    max_lag: int,
+    n_permutations: int,
+    seed: int,
+    include_lag0: bool,
+    target_col: int | None = None,
+    lag_method="dcor",
+    circular: bool = True,
+    n_jobs: int = 1,
+) -> np.ndarray:
+    """P-values via circular shift (``circular=True``) or random permutation.
+
+    The ``lag_method`` score of every lag of a pair is recomputed on the
+    shifted / permuted target and compared with ``lag_importance``. A circular
+    shift by a random offset (1..n-1) preserves the target's autocorrelation
+    while breaking the cross-dependence with the source; random permutation
+    (legacy) does not. The same offsets / permutations serve every pair, so
+    pairs are independent and run in parallel with ``n_jobs``.
+    """
+    T, d = data.shape
+    start_lag = 0 if include_lag0 else 1
+    n_lags = max_lag + 1 - start_lag
+    effective_T = T - max_lag
+
+    rng = np.random.default_rng(seed)
+    pvalues = np.ones_like(lag_importance)
+
+    sources = _lagged_sources(data, max_lag, start_lag)
+    if lag_method == "partial_dcor":
+        targets = _residualize_targets(data, max_lag)[max_lag:]
+    else:
+        targets = data[max_lag:, :]
+
+    # Circular shifts are stored as scalar offsets and applied on demand, so
+    # memory stays O(T) for long series. Random permutations keep one index
+    # array each (as the legacy implementation did).
+    if circular:
+        shuffles = [int(rng.integers(1, effective_T)) for _ in range(n_permutations)]
+    else:
+        shuffles = [rng.permutation(effective_T) for _ in range(n_permutations)]
+
+    def pair_pvalues(c_idx, e_idx):
+        lags = np.flatnonzero(lag_importance[c_idx, e_idx, start_lag:] > 0)
+        if lags.size == 0:
+            return None
+        observed = lag_importance[c_idx, e_idx, start_lag + lags]
+        src = sources[:, :, c_idx]
+        tgt = targets[:, e_idx]
+        if lag_method == "lasso":
+            # Lasso fits all lags jointly: each shuffle reruns the whole
+            # LassoCV (penalty chosen afresh, as for the observed score) on
+            # the full design and reads the tested lags off its coefficients.
+
+            def score(y):
+                return _lasso_pair(src, y, n_lags)[lags]
+
+        else:
+            # Every other score is per lag: score only the tested lags.
+            src_t = src[lags]
+            k = lags.size
+            if lag_method == "partial_dcor":
+
+                def score(y):
+                    return _compute_one_pair_partial_dcor(src_t, y, k)
+
+            else:
+
+                def score(y):
+                    return _compute_one_pair(src_t, y, k, lag_method)
+
+        count_ge = np.zeros(lags.size)
+        for idx in shuffles:
+            shuffled = np.roll(tgt, idx) if circular else tgt[idx]
+            null = np.nan_to_num(score(shuffled), nan=-np.inf)
+            count_ge += null >= observed
+        p = np.ones(n_lags)
+        p[lags] = (count_ge + 1) / (n_permutations + 1)
+        return p
+
+    pairs = _tested_pairs(d, target_col)
+    if n_jobs != 1 and _HAS_JOBLIB:
+        results = Parallel(n_jobs=n_jobs, prefer="threads")(
+            delayed(pair_pvalues)(c_idx, e_idx) for c_idx, e_idx in pairs
+        )
+    else:
+        results = [pair_pvalues(c_idx, e_idx) for c_idx, e_idx in pairs]
+    for (c_idx, e_idx), p in zip(pairs, results):
+        if p is not None:
+            pvalues[c_idx, e_idx, start_lag:] = p
+
+    return pvalues
+
+
+def _legacy_pvalues_circular_shift(
     data: np.ndarray,
     lag_importance: np.ndarray,
     max_lag: int,
@@ -450,7 +676,10 @@ def _pvalues_circular_shift(
     include_lag0: bool,
     target_col: int | None = None,
 ) -> np.ndarray:
-    """P-values via circular shift permutation.
+    """Legacy circular shift test, kept verbatim for ``lag_method=None``.
+
+    Ranks the biased dcor of the raw columns (``lag_importance`` only selects
+    the lags to test), with the same random draws as in earlier releases.
 
     Shifts the target by a random offset (1..n-1), preserving its
     autocorrelation structure while breaking the cross-dependence with source.
@@ -511,7 +740,7 @@ def _pvalues_circular_shift(
     return pvalues
 
 
-def _pvalues_random_permutation(
+def _legacy_pvalues_random_permutation(
     data: np.ndarray,
     lag_importance: np.ndarray,
     max_lag: int,
@@ -520,7 +749,10 @@ def _pvalues_random_permutation(
     include_lag0: bool,
     target_col: int | None = None,
 ) -> np.ndarray:
-    """P-values via standard random permutation (legacy method)."""
+    """Legacy random permutation test, kept verbatim for ``lag_method=None``.
+
+    Ranks the biased dcor of the raw columns, as in earlier releases.
+    """
     import dcor
 
     T, d = data.shape
@@ -582,11 +814,38 @@ def _pvalues_random_permutation(
 # ---------------------------------------------------------------------------
 
 
+def _warn_nan_family(flat_pvals: np.ndarray) -> None:
+    """Warn when the BH-FDR family holds untestable (non-finite) p-values.
+
+    Those cells are left out of the Benjamini-Hochberg family and are never
+    selected; the remaining hypotheses are adjusted among themselves.
+    """
+    n_bad = int((~np.isfinite(flat_pvals)).sum())
+    if n_bad:
+        warnings.warn(
+            f"{n_bad} of {flat_pvals.size} lag p-values in the BH-FDR family are "
+            "NaN or non-finite (e.g. from a constant or degenerate series); "
+            "those cells are untestable, left out of the Benjamini-Hochberg "
+            "adjustment and never selected",
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
+
+
 def _bh_fdr(pvalues_flat: np.ndarray, alpha: float) -> np.ndarray:
     """Benjamini-Hochberg FDR correction.
 
-    Returns adjusted p-values (monotonized).
+    Returns adjusted p-values (monotonized). Non-finite p-values are
+    untestable: they are excluded from the family (the denominator counts
+    finite p-values only) and come back as NaN.
     """
+    pvalues_flat = np.asarray(pvalues_flat, dtype=float)
+    finite = np.isfinite(pvalues_flat)
+    if not finite.all():
+        result = np.full_like(pvalues_flat, np.nan)
+        result[finite] = _bh_fdr(pvalues_flat[finite], alpha)
+        return result
+
     n = len(pvalues_flat)
     if n == 0:
         return pvalues_flat.copy()
@@ -622,14 +881,17 @@ def select_lags(
     Parameters
     ----------
     lag_importance : ndarray, shape (d, d, max_lag+1)
-        Importance scores (unbiased dcor²).
+        Importance scores of any ``lag_method`` (from
+        :func:`compute_lag_importance`).
     lag_pvalues : ndarray, shape (d, d, max_lag+1)
         P-values from significance testing.
     alpha : float
         Significance threshold (applied after FDR correction if enabled).
     strategy : str
         "min_significant" — smallest significant lag (paper's approach).
-        "max_importance" — among significant lags, pick highest importance.
+        "max_importance" (default, what :class:`Cedar` uses) — among
+        significant lags, pick highest importance. Any other value behaves as
+        "min_significant".
     include_lag0 : bool
         Whether lag 0 is valid.
     fdr_correction : bool
@@ -641,7 +903,8 @@ def select_lags(
     Returns
     -------
     ndarray, shape (d, d)
-        Selected lag for each pair. NaN where no significant lag exists.
+        Selected lag for each pair. NaN where no significant lag exists and
+        on the diagonal (self-pairs are never selected).
     """
     d = lag_importance.shape[0]
     start_lag = 0 if include_lag0 else 1
@@ -658,6 +921,7 @@ def select_lags(
         if exclude_mask is not None:
             mask &= ~exclude_mask
         flat_pvals = lag_pvalues[mask]
+        _warn_nan_family(flat_pvals)
         adjusted = _bh_fdr(flat_pvals, alpha)
         adj_pvalues = lag_pvalues.copy()
         adj_pvalues[mask] = adjusted
@@ -730,6 +994,7 @@ def select_all_significant_lags(
         if exclude_mask is not None:
             mask &= ~exclude_mask
         flat_pvals = lag_pvalues[mask]
+        _warn_nan_family(flat_pvals)
         adjusted = _bh_fdr(flat_pvals, alpha)
         adj_pvalues = lag_pvalues.copy()
         adj_pvalues[mask] = adjusted

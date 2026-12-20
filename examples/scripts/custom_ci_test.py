@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/custom_ci_test.ipynb)
+
+# %% [markdown]
 # # Plugging a Custom CI Test into causal-ts
 #
 # causal-ts is designed so that any conditional-independence test can be registered in three steps:
@@ -28,6 +31,12 @@
 # test — partial correlation computed on rank-transformed data, which catches monotone
 # nonlinear relationships that plain (Pearson) partial correlation misses.
 
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
+
 # %%
 import warnings; warnings.filterwarnings('ignore')
 import numpy as np
@@ -36,7 +45,7 @@ from scipy import stats
 
 from causalts.ci_tests import register_ci_test, create_ci_test, list_ci_tests
 from causalts.ci_tests.cit_test import CIT_Base
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 from causalts import run_cdnots
 from causalts.utils import evaluate_graph
 import causalts.plotting as tp
@@ -172,14 +181,14 @@ print("Same graph via discover_df:", np.array_equal(res_by_name.cg_tig, res_spea
 # %% [markdown]
 # ## Step 5 — Compare against a built-in test
 #
-# Same data, same algorithm, only the CI test differs. `ParCorrGPU` (Pearson partial
+# Same data, same algorithm, only the CI test differs. `ParCorr` (Pearson partial
 # correlation) treats the exponential `X0 -> X1` relationship as noisier than it is,
 # since Pearson correlation only sees the linear component of a monotone-but-curved
 # relationship — this can cost precision even though the true edge is still detected.
 
 # %%
 res_parcorr = run_cdnots(
-    df=df, indep_test=ParCorrGPU(df.values.astype(np.float32), device="cpu"),
+    df=df, indep_test=ParCorr(df.values.astype(np.float32), device="cpu"),
     num_lags=1, include_C=False, alpha=0.05,
 )
 m_parcorr = evaluate_graph(res_parcorr.cg_tig, gt)
@@ -263,3 +272,8 @@ plt.show()
 # - `seed=` — pass a fixed seed to `CIT_Base.__init__` for any test that samples internally
 # - `min_samples=` — raise/lower the pairwise-complete-rows floor for NaN handling
 # - A custom `__repr__` or additional constructor kwargs (e.g. a bandwidth, a kernel choice)
+
+# %% [markdown]
+# ## Going further
+#
+# [Add your own CI test or algorithm](https://causal-ts.readthedocs.io/en/latest/extending.html) is the reference for a custom CI test: what it must handle inside the discovery algorithms (missing values, strict mode, the cache key and seeds), using it from the command line through a small wrapper script (CI tests have no entry point), and benchmarking it against the built-ins.

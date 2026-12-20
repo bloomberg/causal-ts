@@ -7,10 +7,16 @@
 #       format_version: '1.3'
 #       jupytext_version: 1.19.6
 #   kernelspec:
-#     display_name: .venv-nbrun
+#     display_name: py311
 #     language: python
 #     name: python3
 # ---
+
+# %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/ci_test_comparison.ipynb)
+
+# %% [markdown]
+# > **Note.** The benchmark result cells below were **cleared** — re-execute the notebook (GPU recommended, and you can raise `T_VALUES`) to repopulate them.
 
 # %% [markdown]
 # # CI Test Comparison
@@ -32,7 +38,13 @@
 # | `ex1_nonstationary` | 5+C | 2 | Nonlinear + trend | Quadratic & periodic trends; C=time node |
 #
 # > **See also:** `tutorial.ipynb` for a narrative walkthrough of CDNOTS/CEDAR/GRACE with a subset of these tests.
-# > For mixed discrete-continuous data see `mixed_data.ipynb`. `LinSigCIGPU` (covered below) is designed for SDE/stochastic-process data.
+# > For mixed discrete-continuous data see `mixed_data.ipynb`; for path-valued / SDE data use `LinSig` (covered below).
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import time
@@ -105,47 +117,56 @@ plt.show()
 # %% [markdown]
 # ## CI Tests
 #
-# All tests share a common interface. `CMIknnGPU` is left out of this grid: it took
+# All tests share a common interface. `CMIknn` is left out of this grid: it took
 # more than an hour on its own here, far longer than all other tests combined.
 #
 # | Test | Registry name | What it tests | Notes |
 # |------|---------------|---------------|-------|
-# | `PartialCorr` | `parcorr` | Linear partial correlation (CPU) | Analytic p-value |
-# | `ParCorrGPU` | `parcorr-gpu` | Linear partial correlation | Torch implementation |
-# | `GCMIGPU` | `gcmi` | Gaussian-copula partial correlation | Rank-normalised ParCorr, not a general MI estimator |
+# | `ParCorr` | `parcorr` | Linear partial correlation | Analytic p-value, batched |
+# | `GCMI` | `gcmi` | Gaussian-copula partial correlation | Rank-normalised ParCorr, not a general MI estimator |
 # | `RAFTCI` | `raft` | Conditional mean only | Random-feature F-test; fast |
 # | `GCM` | `gcm` | Residual moment | Generalised covariance measure |
 # | `PCM` | `pcm` | Conditional mean only | Projected covariance measure |
-# | `SplitKCIGPU` | `splitkci` | Full CI (kernel) | Faster than KCI |
-# | `DFCITGPU` | `dfcit` | Full CI (distribution-free) | Assumes continuous data |
-# | `RCOTGPU` | `rcot` | Full CI (random Fourier features) | Also detects variance-only dependence |
-# | `LinSigCIGPU` | `linsig` | Linear signature kernel on increments | Designed for stochastic processes / SDEs |
-# | `KCIGPU` | `kci` | Full CI (kernel) | Slow at large T |
+# | `SplitKCI` | `splitkci` | Full CI (kernel) | Faster than KCI |
+# | `DFCIT` | `dfcit` | Full CI (distribution-free) | Assumes continuous data |
+# | `RCoT` | `rcot` | Full CI (random Fourier features) | Also detects variance-only dependence |
+# | `LinSig` | `linsig` | Linear signature kernel on increments | Designed for stochastic processes / SDEs |
+# | `KCI` | `kci` | Full CI (kernel) | Slow at large T |
 #
 # > **Mixed data:** none of the tests above is discrete-aware. The discrete-aware tests are
-# > `CMIknnMixedGPU` and `StratifiedCIT`; CDNOTS wraps other tests in `StratifiedCIT`
+# > `CMIknnMixed` and `StratifiedCIT`; CDNOTS wraps other tests in `StratifiedCIT`
 # > automatically when it detects discrete columns. See `mixed_data.ipynb` for a worked example.
 
 # %%
 from causalts.ci_tests import (
-    DFCITGPU, GCM, GCMIGPU, KCIGPU, PCM, RAFTCI, RCOTGPU,
-    LinSigCIGPU, ParCorrGPU, PartialCorr, SplitKCIGPU,
+    DFCIT, GCM, GCMI, KCI, PCM, RAFTCI, RCoT,
+    LinSig, ParCorr, SplitKCI,
 )
 
 # (test_name, constructor, kwargs, skip_at_T)
 CI_TESTS = [
-    ("PartialCorr",  PartialCorr,  {}, None),
-    ("ParCorrGPU",   ParCorrGPU,   {}, None),
-    ("GCMIGPU",      GCMIGPU,      {}, None),
+    ("ParCorr",   ParCorr,   {}, None),
+    ("GCMI",      GCMI,      {}, None),
     ("RAFTCI",       RAFTCI,       {}, None),
     ("GCM",          GCM,          {}, None),
     ("PCM",          PCM,          {}, None),
-    ("SplitKCIGPU",  SplitKCIGPU, {}, None),
-    ("DFCITGPU",     DFCITGPU,    {}, None),
-    ("RCOTGPU",      RCOTGPU,     {"num_f": 100, "num_f2": 10}, None),
-    ("LinSigCIGPU",  LinSigCIGPU, {}, None),
-    ("KCIGPU",       KCIGPU,      {"approx": "hbe"}, None),
+    ("SplitKCI",  SplitKCI, {}, None),
+    ("DFCIT",     DFCIT,    {}, None),
+    ("RCoT",      RCoT,     {"num_f": 100, "num_f2": 10}, None),
+    ("LinSig",  LinSig, {}, None),
+    ("KCI",       KCI,      {"approx": "hbe"}, None),
 ]
+
+# CI_TESTS = [
+#     ("ParCorr",   ParCorr,   {"cache_dir": "/tmp/parcorr_gpu"}, None),
+#     ("GCMI",      GCMI,      {"cache_dir": "/tmp/gcmi_gpu"}, None),
+#     ("SplitKCI",  SplitKCI, {"cache_dir": "/tmp/splitkci_gpu"}, None),
+#     ("DFCIT",     DFCIT,    {"cache_dir": "/tmp/dfcit_gpu"}, None),
+#     ("RCoT",      RCoT,     {"num_f": 100, "num_f2": 10,"cache_dir": "/tmp/rcot_gpu","seed": 42}, None),
+#     ("LinSig",  LinSig, {"cache_dir": "/tmp/linsig_gpu"}, None),
+#     ("KCI",       KCI,      {"approx": "hbe", "cache_dir": "/tmp/kci_gpu"}, None),
+#     ("CMIknn",    CMIknn,   {"k": 0.2, "early_stop": True, "cache_dir": "/tmp/cmiknn_gpu"}, 1000), # skip at T>=1000
+# ]
 
 # %% [markdown]
 # ## Benchmark
@@ -277,29 +298,34 @@ plt.show()
 # ## Key Takeaways
 #
 # These are single-seed results on four small benchmarks, so read them as examples of
-# behaviour rather than a general ranking.
+# behaviour rather than a general ranking. The numbers come from a CPU reference run of
+# this grid; re-execute the notebook to reproduce them.
 #
 # - **On the linear datasets, partial correlation is competitive.** On `ex3` with CDNOTS,
-#   `PartialCorr`/`ParCorrGPU` have the best F1 at both sample sizes (0.840 and 0.964); on
-#   `ex2` they are within 0.12 of the best test in every column. They run in well under a
+#   `ParCorr` has the best F1 at both sample sizes (0.840 and 0.964); on
+#   `ex2` it is within 0.12 of the best test in every column. It runs in well under a
 #   second.
 #
 # - **On the nonlinear dataset (`ex1`), the linear tests fall behind.** With CDNOTS, partial
-#   correlation reaches F1 0.35–0.38, while `DFCITGPU` (0.71/0.70) and `RAFTCI` (0.67/0.78)
+#   correlation reaches F1 0.35–0.38, while `DFCIT` (0.71/0.70) and `RAFTCI` (0.67/0.78)
 #   do much better. With CDNOTS+, `PCM` (0.75/0.94) and `RAFTCI` (0.71/0.89) lead at
 #   T=200/500. `RAFTCI` gets there at close to partial-correlation cost.
 #
 # - **CDNOTS+'s effect depends on the test.** Its MCI phase conditions each edge on the
 #   whole phase-1 parent set rather than PC's small, adaptively chosen sets. Several tests
-#   gain from it (e.g. `PCM` and `RAFTCI` on `ex1`, `RCOTGPU` on `ex3` at T=500: 0.902 →
-#   0.963), while `DFCITGPU` loses accuracy under CDNOTS+ on every dataset (e.g. `ex2` at
+#   gain from it (e.g. `PCM` and `RAFTCI` on `ex1`, `RCoT` on `ex3` at T=500: 0.902 →
+#   0.963), while `DFCIT` loses accuracy under CDNOTS+ on every dataset (e.g. `ex2` at
 #   T=500: 0.737 → 0.200). Algorithm choice and CI-test choice are not independent.
 #
 # - **The kernel and signature tests are the slowest here without a consistent accuracy
-#   gain.** `KCIGPU`, `SplitKCIGPU` and `LinSigCIGPU` take about 95–145 s on `ex3` at T=500
+#   gain.** `KCI`, `SplitKCI` and `LinSig` take about 95–145 s on `ex3` at T=500
 #   with CDNOTS, against 0.2–38 s for the other tests, and none of them is the best on
-#   that dataset. `LinSigCIGPU` is designed for path-valued SDE data, not these
+#   that dataset. `LinSig` is designed for path-valued SDE data, not these
 #   lag-embedded benchmarks.
-
-# %% [markdown]
 #
+# - **`LinSig` (signature test):** designed for *path-valued* data (SDE
+#   trajectories), not standard tabular time series; on the `ex*` benchmarks above a
+#   linear or kernel test is the right tool.
+#
+# - **Mixed discrete-continuous data:** none of the tests in this grid is discrete-aware;
+#   use `CMIknnMixed` or `StratifiedCIT` (see `mixed_data.ipynb`).

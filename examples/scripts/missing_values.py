@@ -13,9 +13,12 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/missing_values.ipynb)
+
+# %% [markdown]
 # # Missing data in causal discovery
 #
-# ### Overview
+# ## Overview
 #
 # Missing values are not just a preprocessing detail. In a lagged conditional-independence (CI) query, one missing observation can remove several embedded rows. A deterministic fill avoids that deletion, but then treats a model prediction as if it were observed—creating false precision and, in some settings, false edges.
 #
@@ -37,9 +40,9 @@
 # **Scope.** Every example is synthetic and uses fixed seeds. Their numbers are auditable illustrations, not a ranking; the broader evidence is the release-benchmark summary in Section 3.
 
 # %% [markdown]
-# ### Example: a point fill and multiple imputation
+# ## Example: a point fill and multiple imputation
 #
-# ![Synthetic illiquid-bond series: observed trades, a forward fill, and the pointwise 90% range of the imputed copies](attachment:missing-values-hero.png)
+# ![Synthetic illiquid-bond series: observed trades, a forward fill, and the pointwise 90% range of the imputed copies](../docs/_static/img/missing-values-hero.png)
 #
 # *A deterministic fill supplies one path. Multiple imputation supplies a set of draws whose width changes with the information around each gap. Section 5.2 checks how often that pointwise range covers the hidden truth in this synthetic bond example.*
 
@@ -64,7 +67,7 @@
 # # Light, scattered gaps: per-test complete case
 # result = run_cdnots(
 #     df=df_with_gaps,
-#     indep_test=ParCorrGPU(data=np.zeros((2, 2))),
+#     indep_test=ParCorr(data=np.zeros((2, 2))),
 #     num_lags=3,
 #     impute="pairwise_complete",
 # )
@@ -72,7 +75,7 @@
 # # Heavy missingness, long blocks or deep lags: multiple imputation
 # result = run_cdnots(
 #     df=df_with_gaps,
-#     indep_test=ParCorrGPU(data=np.zeros((2, 2))),
+#     indep_test=ParCorr(data=np.zeros((2, 2))),
 #     num_lags=3,
 #     impute="mi",
 #     impute_kwargs={"m": 10, "seed": 0},
@@ -89,6 +92,12 @@
 # The same two synthetic systems are reused throughout: a six-variable linear VAR and a nonlinear Hénon chain. Long helper cells are tagged `hide-input` so documentation builds can collapse simulation plumbing without sacrificing reproducibility.
 #
 
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
+
 # %%
 import warnings
 
@@ -101,7 +110,7 @@ import causalts.plotting as tp
 
 plt.rcParams["figure.dpi"] = 110
 from causalts import run_cdnots, run_cdnots_plus
-from causalts.ci_tests import RAFTCI, ParCorrGPU
+from causalts.ci_tests import RAFTCI, ParCorr
 from causalts.ci_tests.mi_pooled import ExperimentalMIPoolingWarning
 from causalts.synthetic_data.synthetic_datasets import ex2, henon_chain
 from causalts.utils import evaluate_graph
@@ -222,14 +231,14 @@ def plot_scenario(key, scenarios, figsize=(26, 9)):
 #
 # **Question.** Does filling or imputing the data improve discovery when only about 10% of entries are missing completely at random and the CI test matches the data-generating process?
 #
-# **Design.** Six-variable linear VAR, `max_lag=3`, `T ∈ {200, 500}`, CDNOTS and CDNOTS+, `ParCorrGPU`, and `alpha=0.01`. Each entry is removed independently with probability 0.10. `ParCorrGPU` is the matched linear CI test in this example.
+# **Design.** Six-variable linear VAR, `max_lag=3`, `T ∈ {200, 500}`, CDNOTS and CDNOTS+, `ParCorr`, and `alpha=0.01`. Each entry is removed independently with probability 0.10. `ParCorr` is the matched linear CI test in this example.
 #
 # Treatments: the clean series (reference), complete case, Bayesian-VAR multiple imputation (`m=10`), and the two deterministic fills VAR-EM and causal iterative.
 #
 
 # %%
 def make_parcorr():
-    return ParCorrGPU(data=np.zeros((2, 2)))
+    return ParCorr(data=np.zeros((2, 2)))
 
 
 scenarios_ex2 = {}
@@ -292,7 +301,7 @@ plot_scenario("6-Node Linear VAR T=500", scenarios_ex2)
 #
 # **Question.** On nonlinear dynamics, how much does the missing-data strategy matter compared with the choice of CI test?
 #
-# **Design.** Five-variable Hénon chain, `max_lag=2`, `T ∈ {200, 500}`, and about 10% MCAR missingness. We compare linear `ParCorrGPU` with `RAFTCI` (RaFT), a nonlinear random-feature CI test, under the same treatments. MI with RaFT pools p-values by D2 and is experimental.
+# **Design.** Five-variable Hénon chain, `max_lag=2`, `T ∈ {200, 500}`, and about 10% MCAR missingness. We compare linear `ParCorr` with `RAFTCI` (RaFT), a nonlinear random-feature CI test, under the same treatments. MI with RaFT pools p-values by D2 and is experimental.
 #
 # This is a stress test, not an imputer ranking.
 #
@@ -379,7 +388,7 @@ plot_scenario(f"{hc_name} T=500 RaFT", scenarios_hc)
 #
 # **Question.** Does uncertainty-aware MI help once missingness is high enough that complete-case lagged queries lose substantial information?
 #
-# **Design.** The same six-variable linear VAR at `T=500`, now with 10% and 30% MCAR missingness over five independent masks. We compare per-test complete case, Bayesian-VAR MI with `m=10`, and VAR-EM under CDNOTS + `ParCorrGPU`.
+# **Design.** The same six-variable linear VAR at `T=500`, now with 10% and 30% MCAR missingness over five independent masks. We compare per-test complete case, Bayesian-VAR MI with `m=10`, and VAR-EM under CDNOTS + `ParCorr`.
 #
 # `lag-0 FP` counts spurious contemporaneous edges; the true graph has none.
 #
@@ -453,7 +462,7 @@ mi_summary.round(3)
 # %% [markdown]
 # ### Release benchmark (CDNOTS and PCMCI+)
 #
-# The five masks above illustrate the effect on one dataset. Before release, the shipped code path was run on 80 settings: linear, mixed and nonlinear systems with `d ∈ {5, 10}`; 40% and 60% MCAR, 60% MAR and 60% block gaps; CDNOTS and tigramite's PCMCI+ with ParCorr, RaFT or RCoT; 50 seeds each. The numbers below are for those two algorithms only; CDNOTS+ (with its reduced conditioning sets) was validated in a separate gate.
+# The five masks above illustrate the effect on one dataset. Before release, the shipped code path was run on 80 settings: linear, mixed and nonlinear systems with `d ∈ {5, 10}`; 40% and 60% MCAR, 60% MAR and 60% block gaps; CDNOTS and tigramite's PCMCI+ with ParCorr, RaFT or RCoT; 50 seeds each. The numbers below are for those two algorithms only; CDNOTS+ (with its reduced conditioning sets) was validated in a separate pre-registered check.
 #
 # - MI had significantly higher F1 than complete case in **79 of 80** settings and significantly lower F1 in none.
 # - The cleanest comparison is CDNOTS where complete case almost never ran out of rows: there MI gained **+0.02 to +0.12 F1**, larger on linear data than on nonlinear data.
@@ -480,7 +489,7 @@ mi_summary.round(3)
 # %% tags=["long-running"]
 import warnings
 
-from causalts.ci_tests import RCOTGPU
+from causalts.ci_tests import RCoT
 from causalts.ci_tests.mi_pooled import MIPooledCIT
 from causalts.imputation import mi_impute
 
@@ -503,7 +512,7 @@ for r in range(R):
     y = 0.6 * (z**2 - 1) + 0.5 * ar1(rng, T)  # x _||_ y | z holds
     full = np.column_stack([x, y, z])
 
-    reject["no gaps (reference)"] += RCOTGPU(full, device="cpu")(0, 1, [2])[0] < 0.05
+    reject["no gaps (reference)"] += RCoT(full, device="cpu")(0, 1, [2])[0] < 0.05
 
     observed = full.copy()
     sx = (x - x.mean()) / x.std()
@@ -511,7 +520,7 @@ for r in range(R):
     observed[rng.random(T) < p_missing, 2] = np.nan
 
     gap = np.isnan(observed[:, 2])
-    p_complete_case = RCOTGPU(observed[~gap], device="cpu")(0, 1, [2])[0]
+    p_complete_case = RCoT(observed[~gap], device="cpu")(0, 1, [2])[0]
     reject["complete case"] += p_complete_case < 0.05
 
     # Suppress repeated experimental warnings only inside this Monte Carlo loop.
@@ -519,7 +528,7 @@ for r in range(R):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         copies = mi_impute(pd.DataFrame(observed), m=m, seed=r, n_lags=2)
-        test = MIPooledCIT(RCOTGPU(np.zeros((10, 3)), device="cpu"), m=m)
+        test = MIPooledCIT(RCoT(np.zeros((10, 3)), device="cpu"), m=m)
         test.set_mi_data(observed, [copy.to_numpy() for copy in copies])
         reject["MI (VAR imputer, D2)"] += test(0, 1, [2])[0] < 0.05
 
@@ -920,7 +929,7 @@ fig.tight_layout()
 #
 # With `include_C=True`, the C basis enters the imputation model as a predictor. Complete data reproduce the non-imputed result. If any copy cannot evaluate a query, the query is marked untested and its adjacency is retained.
 #
-# For pooling, `ParCorrGPU` uses Rubin/Fisher-z pooling. `GCM` and `PCM` pool residual-product moments and remain experimental. The nonlinear tests `KCIGPU`, `SplitKCIGPU`, `RCOTGPU`, `CMIKNN`, `RAFTCI`, `DFCITGPU`, and `WGCM` use experimental p-value pooling; unsupported tests raise `NotImplementedError`. In CEDAR, only the CI stages use the copies—lag selection still runs on the observed data—so CEDAR + MI is experimental.
+# For pooling, `ParCorr` uses Rubin/Fisher-z pooling. `GCM` and `PCM` pool residual-product moments and remain experimental. The nonlinear tests `KCI`, `SplitKCI`, `RCoT`, `CMIknn`, `RAFTCI`, `DFCIT`, and `WGCM` use experimental p-value pooling; unsupported tests raise `NotImplementedError`. In CEDAR, only the CI stages use the copies—lag selection still runs on the observed data—so CEDAR + MI is experimental.
 #
 # **VAR-EM — `impute="var_em"`.** Fits a VAR by EM and replaces every NaN with one fitted value. The fill carries no draw-to-draw uncertainty and is subsequently treated as observed.
 #

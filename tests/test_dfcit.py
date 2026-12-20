@@ -7,9 +7,13 @@ import warnings
 
 import numpy as np
 import pytest
-import torch
 
-from causalts.ci_tests import DFCITGPU
+try:
+    import torch
+except ImportError:  # optional: the tests that need it are marked torch
+    torch = None
+
+from causalts.ci_tests import DFCIT
 
 DEVICE = "cpu"
 
@@ -19,7 +23,7 @@ def test_unconditional_independent():
     x = rng.standard_normal(100).astype(np.float32)
     y = rng.standard_normal(100).astype(np.float32)
     data = np.column_stack([x, y])
-    ci = DFCITGPU(data, device=DEVICE, n_perm=100)
+    ci = DFCIT(data, device=DEVICE, n_perm=100)
     p, stat = ci(0, 1)
     assert isinstance(p, float)
     assert isinstance(stat, float)
@@ -31,28 +35,28 @@ def test_unconditional_dependent():
     x = rng.standard_normal(100).astype(np.float32)
     y = (0.8 * x + 0.2 * rng.standard_normal(100)).astype(np.float32)
     data = np.column_stack([x, y])
-    ci = DFCITGPU(data, device=DEVICE, n_perm=100)
+    ci = DFCIT(data, device=DEVICE, n_perm=100)
     p, stat = ci(0, 1)
     assert 0 <= p <= 1
 
 
 def test_conditional_independent(independent_data):
     data = independent_data(n=100)
-    ci = DFCITGPU(data, device=DEVICE, n_perm=100)
+    ci = DFCIT(data, device=DEVICE, n_perm=100)
     p, stat = ci(0, 1, [2])
     assert 0 <= p <= 1
 
 
 def test_conditional_dependent(dependent_data):
     data = dependent_data(n=100)
-    ci = DFCITGPU(data, device=DEVICE, n_perm=100)
+    ci = DFCIT(data, device=DEVICE, n_perm=100)
     p, stat = ci(0, 1, [2])
     assert 0 <= p <= 1
 
 
 def test_cache(independent_data):
     data = independent_data(n=80)
-    ci = DFCITGPU(data, device=DEVICE, n_perm=50)
+    ci = DFCIT(data, device=DEVICE, n_perm=50)
     p1, s1 = ci(0, 1, [2])
     n_after = ci.n_actual_tests
     p2, s2 = ci(0, 1, [2])
@@ -68,7 +72,7 @@ def test_multivariate_z():
     x = (z1 + 0.3 * rng.standard_normal(n)).astype(np.float32)
     y = (z2 + 0.3 * rng.standard_normal(n)).astype(np.float32)
     data = np.column_stack([x, y, z1, z2])
-    ci = DFCITGPU(data, device=DEVICE, n_perm=50)
+    ci = DFCIT(data, device=DEVICE, n_perm=50)
     p, stat = ci(0, 1, [2, 3])
     assert 0 <= p <= 1
 
@@ -85,24 +89,24 @@ def _independent_ar1(T=400, phi=0.7, seed=0):
 def test_auto_block_length_follows_data_assigned_later():
     """The CLI assigns .data after building on a placeholder."""
     data = _independent_ar1()
-    late = DFCITGPU(np.zeros((2, 2)), device=DEVICE, n_perm=200)
+    late = DFCIT(np.zeros((2, 2)), device=DEVICE, n_perm=200)
     late.data = data
-    fresh = DFCITGPU(data, device=DEVICE, n_perm=200)
+    fresh = DFCIT(data, device=DEVICE, n_perm=200)
     assert late.sig_blocklength == fresh.sig_blocklength == 20
     assert late.param_hash == fresh.param_hash
     assert late(0, 1) == fresh(0, 1)
 
 
 def test_explicit_block_length_survives_data_assignment():
-    ci = DFCITGPU(np.zeros((2, 2)), device=DEVICE, sig_blocklength=7)
+    ci = DFCIT(np.zeros((2, 2)), device=DEVICE, sig_blocklength=7)
     ci.data = _independent_ar1()
     assert ci.sig_blocklength == 7
     # Auto and an explicit length equal to auto's full-T value must not share a
     # cache key: auto sizes blocks from each test's complete rows.
-    explicit = DFCITGPU(_independent_ar1(), device=DEVICE, sig_blocklength=20)
-    auto = DFCITGPU(_independent_ar1(), device=DEVICE)
+    explicit = DFCIT(_independent_ar1(), device=DEVICE, sig_blocklength=20)
+    auto = DFCIT(_independent_ar1(), device=DEVICE)
     assert auto.sig_blocklength == 20 and auto.param_hash != explicit.param_hash
-    ci = DFCITGPU(np.zeros((2, 2)), device=DEVICE, sig_blocklength=None)
+    ci = DFCIT(np.zeros((2, 2)), device=DEVICE, sig_blocklength=None)
     ci.data = _independent_ar1()
     assert ci.sig_blocklength is None
 
@@ -114,10 +118,10 @@ def test_auto_block_length_uses_complete_rows():
     data[40:, 1] = np.nan  # 40 complete rows; sqrt(T) = 100 > 40
     for late in (False, True):
         if late:
-            ci = DFCITGPU(np.zeros((2, 2)), device=DEVICE, n_perm=50)
+            ci = DFCIT(np.zeros((2, 2)), device=DEVICE, n_perm=50)
             ci.data = data
         else:
-            ci = DFCITGPU(data, device=DEVICE, n_perm=50)
+            ci = DFCIT(data, device=DEVICE, n_perm=50)
         p, _ = ci(0, 1)
         assert 0 <= p <= 1
 
@@ -126,7 +130,7 @@ def test_explicit_block_length_longer_than_complete_rows_falls_back():
     rng = np.random.default_rng(0)
     data = rng.standard_normal((400, 2)).astype(np.float32)
     data[40:, 1] = np.nan  # 40 complete rows
-    ci = DFCITGPU(data, device=DEVICE, n_perm=50, sig_blocklength=50)
+    ci = DFCIT(data, device=DEVICE, n_perm=50, sig_blocklength=50)
     with pytest.warns(UserWarning, match="fewer than 5 blocks"):
         p, _ = ci(0, 1)
     assert 0 <= p <= 1
@@ -138,15 +142,15 @@ def test_explicit_block_length_longer_than_complete_rows_falls_back():
     # length 30: 3 blocks -> 18); five blocks (length 18) are left alone.
     rows = rng.standard_normal((90, 2)).astype(np.float32)
     with pytest.warns(UserWarning, match="fewer than 5 blocks"):
-        DFCITGPU(rows, device=DEVICE, n_perm=50, sig_blocklength=30)(0, 1)
+        DFCIT(rows, device=DEVICE, n_perm=50, sig_blocklength=30)(0, 1)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        DFCITGPU(rows, device=DEVICE, n_perm=50, sig_blocklength=18)(0, 1)
+        DFCIT(rows, device=DEVICE, n_perm=50, sig_blocklength=18)(0, 1)
     # Lengths <= 1 cannot fall back, so their cache key is unchanged.
-    assert "-blNone-" in DFCITGPU(data, device=DEVICE, sig_blocklength=None).param_hash
+    assert "-blNone-" in DFCIT(data, device=DEVICE, sig_blocklength=None).param_hash
     # Lengths <= 1 mean a plain permutation, as before; 0 must not divide.
     for bl in (0, 1):
-        p, _ = DFCITGPU(data, device=DEVICE, n_perm=50, sig_blocklength=bl)(0, 1)
+        p, _ = DFCIT(data, device=DEVICE, n_perm=50, sig_blocklength=bl)(0, 1)
         assert 0 <= p <= 1
 
 
@@ -154,7 +158,7 @@ def test_auto_block_length_is_sqrt_of_tested_rows(monkeypatch):
     """Auto is sqrt(n) of the rows a test uses, with row shuffling when that
     leaves fewer than 5 blocks (it is shortened to keep 5). A 10-block cap was dropped: it over-rejected
     on short AR series."""
-    import causalts.ci_tests.dfcit_gpu as mod
+    import causalts.ci_tests.dfcit as mod
 
     seen = []
     real = mod.citest_uind
@@ -166,7 +170,7 @@ def test_auto_block_length_is_sqrt_of_tested_rows(monkeypatch):
     rng = np.random.default_rng(0)
     for n, want in [(5, None), (12, 2), (16, 3), (20, 4), (25, 5), (40, 6), (400, 20)]:
         data = rng.standard_normal((n, 2)).astype(np.float32)
-        ci = DFCITGPU(data, device=DEVICE, n_perm=20)
+        ci = DFCIT(data, device=DEVICE, n_perm=20)
         ci(0, 1)
         assert seen[-1] == want
         # With no missing values the attribute is the length actually used.
@@ -178,7 +182,7 @@ def test_block_floor_follows_alpha(monkeypatch):
     (4 blocks give p >= ~1/24, too coarse for alpha 0.01). A test built directly
     for a run_* call never sees discovery's alpha, so the floor is sized for at
     most 0.01."""
-    import causalts.ci_tests.dfcit_gpu as mod
+    import causalts.ci_tests.dfcit as mod
 
     assert [mod._min_blocks(a) for a in (0.05, 0.01, 0.001)] == [4, 5, 7]
     seen = []
@@ -191,13 +195,13 @@ def test_block_floor_follows_alpha(monkeypatch):
     rng = np.random.default_rng(0)
     for n, alpha in [(16, 0.05), (25, 0.05), (49, 0.001)]:
         data = rng.standard_normal((n, 2)).astype(np.float32)
-        DFCITGPU(data, device=DEVICE, n_perm=20, alpha=alpha)(0, 1)
+        DFCIT(data, device=DEVICE, n_perm=20, alpha=alpha)(0, 1)
     # 16 rows: sqrt gives 4 blocks, too few for 0.01, so 5 blocks of 3 even at
     # the default alpha; 25 rows: 5 blocks of 5; 49 rows at 0.001: 7 of 7.
     assert seen == [3, 5, 7]
     # alpha <= 0 (early stopping off) must not hang the floor computation.
     assert mod._min_blocks(0) == mod._min_blocks(None) == 5
-    DFCITGPU(data, device=DEVICE, n_perm=20, alpha=0)(0, 1)
+    DFCIT(data, device=DEVICE, n_perm=20, alpha=0)(0, 1)
 
 
 @pytest.mark.slow
@@ -211,14 +215,14 @@ def test_auto_block_length_calibrated_on_short_ar_series():
         x = np.zeros((36, 2))
         for t in range(1, 36):
             x[t] = 0.9 * x[t - 1] + e[t]
-        ci = DFCITGPU(x.astype(np.float32), device=DEVICE, n_perm=200, seed=r)
+        ci = DFCIT(x.astype(np.float32), device=DEVICE, n_perm=200, seed=r)
         rejections += ci(0, 1)[0] < 0.05
     assert rejections / reps <= 0.16
 
 
 def test_multivariate_bandwidth_rule():
     """The automatic bandwidth must grow with the dimension of Z."""
-    from causalts.ci_tests.dfcit_gpu import _multivariate_silverman_bandwidth as bw
+    from causalts.ci_tests.dfcit import _multivariate_silverman_bandwidth as bw
 
     # d = 1 is the familiar 1-D rule, 1.06 n^(-1/5).
     assert bw(200, 1) == pytest.approx(1.06 * 200**-0.2, rel=0.01)
@@ -226,8 +230,9 @@ def test_multivariate_bandwidth_rule():
     assert hs == sorted(hs) and hs[-1] > 1.3 * hs[0]  # 0.37 -> 0.52
 
 
+@pytest.mark.torch
 def test_leave_one_out_cdf_handles_an_isolated_point():
-    from causalts.ci_tests.dfcit_gpu import _estimate_conditional_cdfs
+    from causalts.ci_tests.dfcit import _estimate_conditional_cdfs
 
     rng = np.random.default_rng(0)
     z = torch.tensor(rng.standard_normal((50, 2)), dtype=torch.float32)
@@ -245,7 +250,7 @@ def test_conditional_calibration_with_three_conditioning_variables():
     reps, rejections = 60, 0
     for r in range(reps):
         data = rng.standard_normal((200, 5)).astype(np.float32)
-        ci = DFCITGPU(data, device=DEVICE, n_perm=200, seed=r)
+        ci = DFCIT(data, device=DEVICE, n_perm=200, seed=r)
         rejections += ci(0, 1, [2, 3, 4])[0] < 0.05
     assert rejections / reps <= 0.2
 
@@ -259,7 +264,7 @@ def test_numeric_bandwidth_also_leaves_one_out():
     for r in range(reps):
         data = rng.standard_normal((200, 5)).astype(np.float32)
         for loo in rejections:
-            ci = DFCITGPU(
+            ci = DFCIT(
                 data,
                 device=DEVICE,
                 n_perm=200,
@@ -271,14 +276,15 @@ def test_numeric_bandwidth_also_leaves_one_out():
     assert rejections[True] / reps <= 0.2 < rejections[False] / reps
 
 
+@pytest.mark.torch
 def test_warns_once_when_rows_have_no_kernel_neighbour():
     """A bandwidth far below Z's scale leaves rows with no neighbour weight;
     they fall back to the marginal CDF and ignore Z, so the test must say so."""
-    from causalts.ci_tests.dfcit_gpu import citest_cind
+    from causalts.ci_tests.dfcit import citest_cind
 
     rng = np.random.default_rng(0)
     data = rng.standard_normal((200, 6)).astype(np.float32)
-    ci = DFCITGPU(data, device=DEVICE, n_perm=50, bandwidth=0.05)
+    ci = DFCIT(data, device=DEVICE, n_perm=50, bandwidth=0.05)
     with pytest.warns(UserWarning, match="ignore Z") as record:
         ci(0, 1, [2, 3, 4])
         ci(0, 1, [3, 4, 5])  # a second sparse test: no second warning
@@ -298,12 +304,12 @@ def test_self_included_estimator_also_warns_for_isolated_rows():
     pins U_i to 1 whatever Z is; the warning must fire on that path too."""
     rng = np.random.default_rng(0)
     data = rng.standard_normal((200, 6)).astype(np.float32)
-    ci = DFCITGPU(data, device=DEVICE, n_perm=50, bandwidth=0.05, leave_one_out=False)
+    ci = DFCIT(data, device=DEVICE, n_perm=50, bandwidth=0.05, leave_one_out=False)
     with pytest.warns(UserWarning, match="ignore Z"):
         ci(0, 1, [2, 3, 4])
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        DFCITGPU(data, device=DEVICE, n_perm=50, leave_one_out=False)(0, 1, [2, 3])
+        DFCIT(data, device=DEVICE, n_perm=50, leave_one_out=False)(0, 1, [2, 3])
 
 
 def test_sparse_results_stay_off_the_disk_cache(tmp_path):
@@ -311,14 +317,14 @@ def test_sparse_results_stay_off_the_disk_cache(tmp_path):
     rng = np.random.default_rng(0)
     data = rng.standard_normal((200, 6)).astype(np.float32)
     for _ in range(2):
-        ci = DFCITGPU(
+        ci = DFCIT(
             data, device=DEVICE, n_perm=50, bandwidth=0.05, cache_dir=str(tmp_path)
         )
         with pytest.warns(UserWarning, match="ignore Z"):
             ci(0, 1, [2, 3, 4])
         ci.flush_cache()
     # A well-conditioned test on the same cache does reach the disk.
-    ci = DFCITGPU(data, device=DEVICE, n_perm=50, cache_dir=str(tmp_path))
+    ci = DFCIT(data, device=DEVICE, n_perm=50, cache_dir=str(tmp_path))
     ci(0, 1, [2, 3, 4])
     ci.flush_cache()
     assert ci.cache_file and open(ci.cache_file).read().count("\n") == 2
@@ -329,14 +335,14 @@ def test_automatic_bandwidth_does_not_warn():
     data = rng.standard_normal((200, 7)).astype(np.float32)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        DFCITGPU(data, device=DEVICE, n_perm=50)(0, 1, [2, 3, 4, 5, 6])
+        DFCIT(data, device=DEVICE, n_perm=50)(0, 1, [2, 3, 4, 5, 6])
 
 
 def test_cache_key_tags_the_estimator():
     data = np.zeros((10, 3), dtype=np.float32)
 
     def key(**kw):
-        return DFCITGPU(data, device=DEVICE, **kw).param_hash
+        return DFCIT(data, device=DEVICE, **kw).param_hash
 
     assert "-bw_silverman-mv2-loo2-" in key()
     assert "-bw_silverman-mv2-whiten" in key(leave_one_out=False)
@@ -354,13 +360,13 @@ def test_cli_and_discover_df_pass_alpha_to_dfcit(monkeypatch):
     assert _make_ci_test("dfcit", data, "cpu", alpha=0.001).alpha == 0.001
     assert _make_ci_test("parcorr", data, "cpu", alpha=0.001) is not None  # ignored
     seen = []
-    real = DFCITGPU.__init__
+    real = DFCIT.__init__
 
     def spy(self, *a, **kw):
         seen.append(kw.get("alpha"))
         real(self, *a, **kw)
 
-    monkeypatch.setattr(DFCITGPU, "__init__", spy)
+    monkeypatch.setattr(DFCIT, "__init__", spy)
     import pandas as pd
 
     df = pd.DataFrame(data, columns=["a", "b", "c"])

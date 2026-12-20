@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from causalts.utils.helpers import evaluate_graph, shd_2d, shd_3d
+from causalts.utils.helpers import evaluate_graph, pair_auroc, shd_2d, shd_3d
 from causalts.utils.io import read_dataframe
 from causalts.utils.linearity import check_linearity
 
@@ -156,13 +156,52 @@ def test_evaluate_graph_rejects_string_arrays():
         evaluate_graph(marks, gt)
 
 
+def test_pair_auroc_perfect_ranking():
+    gt = np.zeros((3, 3, 2), dtype=np.int8)
+    gt[0, 1, 1] = 1
+    score = np.zeros((3, 3, 2))
+    score[0, 1, :] = 0.9  # true edge: high score
+    score[0, 2, :] = 0.1  # non-edge: low score
+    score[1, 2, :] = 0.2
+    auc = pair_auroc(score, gt)
+    assert auc == 1.0
+
+
+def test_pair_auroc_inverted_ranking():
+    gt = np.zeros((3, 3, 2), dtype=np.int8)
+    gt[0, 1, 1] = 1
+    score = np.full((3, 3, 2), 0.9)
+    score[0, 1, :] = 0.1  # true edge: lowest score of all pairs (inverted)
+    auc = pair_auroc(score, gt)
+    assert auc == 0.0
+
+
+def test_pair_auroc_none_when_single_class():
+    gt = np.zeros((3, 3, 2), dtype=np.int8)  # no true edges among off-diagonal pairs
+    score = np.random.default_rng(0).random((3, 3, 2))
+    assert pair_auroc(score, gt) is None
+
+
+def test_pair_auroc_self_loops_included_and_nan_scores_zeroed():
+    gt = np.zeros((2, 2, 2), dtype=np.int8)
+    gt[0, 0, 1] = 1  # self-loop is the only true edge
+    score = np.zeros((2, 2, 2))
+    score[0, 0, 1] = 0.9
+    score[1, 1, :] = np.nan  # treated as 0
+    score[0, 1, 0] = 0.5
+    # Excluding self-loops leaves no positive pair.
+    assert pair_auroc(score, gt) is None
+    # Including them: positive (0.9) outranks all three negatives (0.5, 0, 0).
+    assert pair_auroc(score, gt, exclude_self_loops=False) == 1.0
+
+
 @pytest.mark.parametrize(
     "value, dtype",
     [(0.7, np.float64), (256, np.int64), (-1, np.int64)],
     ids=["score in (0, 1)", "int8 wraparound", "negative mark"],
 )
 def test_evaluate_graph_rejects_non_binary_graphs(value, dtype):
-    # Casting these to int8 used to score 0.7 and 256 as "no edge" (#165).
+    # Casting these to int8 would score 0.7 and 256 as "no edge".
     gt = np.zeros((2, 2, 2), dtype=int)
     gt[0, 1, 1] = 1
     est = np.zeros((2, 2, 2), dtype=dtype)
@@ -211,7 +250,7 @@ def test_check_linearity_on_nonlinear_data():
 
 
 def test_shd_3d_single_counting_keeps_lagged_links_apart():
-    """Lagged slices were symmetrised and halved like lag 0."""
+    """lagged slices were symmetrised and halved like lag 0."""
     true = np.zeros((2, 2, 2), dtype=int)
     true[0, 1, 1] = true[1, 0, 1] = true[0, 0, 1] = 1  # two cross links, a self-loop
     est = np.zeros_like(true)
@@ -221,13 +260,13 @@ def test_shd_3d_single_counting_keeps_lagged_links_apart():
     # A mismatch counts once whatever the dtype (uint8 1 - 0 vs 0 - 1 wraps to 255).
     assert shd_3d(true.astype(np.uint8), est.astype(np.uint8)) == 3
     assert shd_3d(est.astype(np.uint8), true.astype(np.uint8)) == 3
-    # Boolean graphs: numpy has no boolean subtract, which used to raise.
+    # Boolean graphs: numpy has no boolean subtract, so plain subtraction raises.
     for double in (True, False):
         assert shd_3d(true.astype(bool), est.astype(bool), double) == 3
     # One 2-D slice: X0<->X1 is one pair in single mode, two links in double mode.
     t2, e2 = true[:, :, 1].astype(bool), est[:, :, 1].astype(bool)
     assert shd_2d(t2, e2, True) == 3 and shd_2d(t2, e2, False) == 2
-    # Shapes that cannot broadcast raise, as the old subtraction did.
+    # Shapes that cannot broadcast raise.
     with pytest.raises(ValueError):
         shd_3d(true, np.zeros((2, 2, 3), dtype=int))
     with pytest.raises(ValueError):
@@ -316,7 +355,7 @@ def test_read_dataframe_index_col_on_parquet(tmp_path):
     ],
 )
 def test_read_dataframe_compressed_csv_and_tsv(tmp_path, suffix, kwargs):
-    # Compressed CSVs and TSVs read like plain CSVs (#128).
+    # Compressed CSVs and TSVs read like plain CSVs.
     df = pd.DataFrame(np.arange(6).reshape(3, 2), columns=["x", "y"])
     path = tmp_path / f"d{suffix}"
     df.to_csv(path, index=False, **kwargs)
@@ -324,9 +363,20 @@ def test_read_dataframe_compressed_csv_and_tsv(tmp_path, suffix, kwargs):
 
 
 def test_read_dataframe_rejects_parquet_gz(tmp_path):
-    # A compression suffix does not make .parquet.gz supported (#128).
+    # A compression suffix does not make .parquet.gz supported.
     df = pd.DataFrame(np.arange(6).reshape(3, 2), columns=["x", "y"])
     path = tmp_path / "d.parquet.gz"
     df.to_csv(path, index=False)
     with pytest.raises(ValueError, match="Unsupported file format"):
         read_dataframe(str(path))
+
+
+def test_pair_auroc_shape_mismatch_gets_a_clear_error():
+    gt = np.zeros((3, 3, 2), dtype=int)
+    gt[0, 1, 1] = 1
+    with pytest.raises(ValueError, match="same variables"):
+        pair_auroc(np.zeros((4, 4, 2)), gt)
+    with pytest.raises(ValueError, match="same variables"):
+        pair_auroc(np.zeros((3, 3)), gt)
+    # Different lag counts over the same variables still work, as before.
+    assert pair_auroc(np.random.default_rng(0).random((3, 3, 4)), gt) is not None

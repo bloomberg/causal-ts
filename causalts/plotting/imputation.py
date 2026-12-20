@@ -14,6 +14,10 @@ from ._theme import theme_color, tweak
 # neg_number (Okabe-Ito blue / vermilion in the light theme, as in pairs_panel).
 
 
+def _is_frame(obj):
+    return hasattr(obj, "index") and hasattr(obj, "columns")
+
+
 def plot_imputation(df, copies, true_values=None, cols=None, q=(0.05, 0.95), ax=None):
     """Plot imputed copies against the observed series, one panel per column.
 
@@ -44,7 +48,45 @@ def plot_imputation(df, copies, true_values=None, cols=None, q=(0.05, 0.95), ax=
     Returns
     -------
     (matplotlib.figure.Figure, numpy.ndarray of Axes)
+
+    Raises
+    ------
+    TypeError
+        If ``df``, an element of ``copies`` or ``true_values`` is not a
+        DataFrame, or ``copies`` is a single DataFrame rather than a list.
+    ValueError
+        If ``q`` is not two numbers, ``cols`` names unknown columns, the
+        frames do not share an index and columns, or ``mi_bands`` rejects the
+        copies (fewer than two, or ``q`` outside ``0 <= q[0] < q[1] <= 1``).
     """
+    # Malformed inputs used to fail deep inside pandas or mi_bands with an
+    # AttributeError or "truth value of a DataFrame is ambiguous"; name them.
+    if not _is_frame(df):
+        raise TypeError(
+            f"plot_imputation: df must be a pandas DataFrame, got {type(df).__name__}"
+        )
+    if _is_frame(copies) or not hasattr(copies, "__getitem__"):
+        raise TypeError(
+            "plot_imputation: copies must be a list of DataFrames (e.g. from "
+            f"mi_impute), got {type(copies).__name__}"
+        )
+    bad = [type(c).__name__ for c in copies if not _is_frame(c)]
+    if bad:
+        raise TypeError(
+            "plot_imputation: copies must be a list of DataFrames, got element(s) "
+            f"of type {sorted(set(bad))}"
+        )
+    if true_values is not None and not _is_frame(true_values):
+        raise TypeError(
+            "plot_imputation: true_values must be a DataFrame with df's index and "
+            f"columns, got {type(true_values).__name__}"
+        )
+    try:
+        _q0, _q1 = (float(v) for v in q)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"plot_imputation: q must be two quantiles (lower, upper), got {q!r}"
+        ) from None
     if cols is None:
         cols = [c for c in df.columns if df[c].isna().any()] or list(df.columns)
     cols = list(cols)

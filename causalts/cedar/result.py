@@ -5,9 +5,39 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
+from .._warnings import external_stacklevel
 from ..result import CausalResult
+
+
+def _warn_clipped_lag_importance(scores, minimum, maximum):
+    """Warn when lag-importance bars fall visibly outside the fixed y-range.
+
+    Unbiased dcor scores sit a little below 0 under independence, so a
+    tolerance of 5% of the axis span keeps that noise from warning.
+    ``compute_lag_importance`` pins the lag-0 diagonal at 1.0 as a
+    placeholder, not a score, so it is left out.
+    """
+    values = np.array(scores, dtype=float)
+    if values.ndim == 3:
+        idx = np.arange(min(values.shape[:2]))
+        values[idx, idx, 0] = np.nan
+    values = values[np.isfinite(values)]
+    if values.size == 0:
+        return
+    lo, hi = float(values.min()), float(values.max())
+    tol = 0.05 * abs(maximum - minimum)
+    if hi > maximum + 1e-9 or lo < minimum - tol:
+        warnings.warn(
+            f"Lag-importance scores span [{lo:.3g}, {hi:.3g}], outside the "
+            f"y-range [{minimum:g}, {maximum:g}]; the bars beyond it are "
+            f"drawn outside the axes. Pass minimum= / maximum= to show them whole.",
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
 
 
 class CedarResult(CausalResult):
@@ -21,16 +51,51 @@ class CedarResult(CausalResult):
         Binary adjacency. ``cg_tig[cause, effect, lag] == 1`` means
         variable *cause* at lag *tau* causes variable *effect*.
     val_matrix : np.ndarray, shape (d, d, max_lag+1)
-        CI test statistic (strength) per edge.
+        Edge strength: the statistic the CI test returned for the Cond1
+        (dependence) test of each accepted edge (and of a
+        ``quantifier="any"`` lag kept without being accepted). MCI pruning
+        does not overwrite it; a pruned edge is reset to 0. Edges added
+        without a Cond1 test (autoregressive self-loops, required edges)
+        hold 0, as do all other cells.
     pvalue_matrix : np.ndarray, shape (d, d, max_lag+1)
-        P-value from Cond1 test for each candidate edge. NaN for an edge added
-        without passing that test (autoregressive self-loops, required edges).
+        Cond1 p-value of each accepted edge (and of a ``quantifier="any"``
+        lag kept without being accepted); it stays set for an edge MCI
+        pruning later removed. NaN for an edge in the graph added without
+        that test (autoregressive self-loops, required edges); 1.0 for
+        every other cell, including candidates Cond1 or Cond2 rejected.
     lag_importance : np.ndarray, shape (d, d, max_lag+1)
-        Distance correlation scores used for lag selection.
+        Phase-0 lag scores of ``lag_method``, ``[cause, effect, lag]``:
+        for ``"partial_dcor"`` (Cedar's default) the unbiased squared
+        distance correlation of cause(t-lag) with the OLS residual of
+        effect(t) on effect(t-1); for ``"dcor"`` the unbiased squared
+        distance correlation (both can be negative); for ``"dcor_biased"``
+        the biased distance correlation; for ``"pearson"`` the absolute
+        Pearson correlation; for ``"lasso"`` the absolute LassoCV
+        coefficient; for a callable its value. The lag-0 slot is 0 unless
+        lag 0 was scored (``include_lag0`` or ``include_C``), with 1.0 on
+        its diagonal. With ``target_var`` only the pairs involving the
+        target are scored (the rest hold 0), and ``lag_filter="ar_relative"``
+        sets the pairs it filters out to 0.
     lag_pvalues : np.ndarray, shape (d, d, max_lag+1)
-        Permutation-based p-values for lag significance.
+        Raw (not FDR-adjusted) p-values of the ``lag_importance`` scores
+        (``lag_pvalue_method``); lag selection compares their
+        Benjamini-Hochberg adjusted values with ``lag_alpha``. Cells not
+        tested (self-pairs, scores <= 0, pairs not involving ``target_var``)
+        hold 1.0. With ``include_C`` and a resampling method, the cells
+        outside the lag-selection family (C rows and columns, and X-X lag 0
+        unless ``include_lag0``) are not tested and hold NaN.
     selected_lags : np.ndarray, shape (d, d)
-        Selected minimum lag per (cause, effect) pair. NaN if none.
+        Lag chosen per (cause, effect) pair by lag selection: among the lags
+        significant after BH-FDR correction, the one with the largest
+        ``lag_importance`` (not the smallest lag). NaN if no lag is
+        significant, and on the diagonal. Then overridden: C rows are set
+        to 0 (``include_C``); with ``sweep_all_lags`` every non-NaN entry is
+        set to ``max_lag``; a ``require_edge(..., quantifier="any")`` pair
+        gets its most important lag in the required range. A non-NaN entry
+        makes the cause a candidate for the effect and sets where it enters
+        the other candidates' conditioning sets. With ``multi_lag`` the
+        edges may be found at other significant lags; the discovered lags
+        are in ``cg_tig``.
     var_names : list[str]
         Variable names.
     max_lag : int
@@ -51,9 +116,42 @@ class CedarResult(CausalResult):
     knowledge_plan : ConstraintPlan or None
         The compiled ``knowledge=`` constraints the run enforced
         (:meth:`CausalKnowledge.compile`); None without ``knowledge=``.
+    lag_tests : dict or None
+        ``(cause, effect, lag) -> (p_cond1, p_cond2)`` for every cell that
+        reached the Cond1 / Cond2 tests (``None`` value: untestable;
+        ``p_cond2`` is 1.0 when Cond1 failed and Cond2 was not run). Read by
+        :meth:`explain_edge`. None for results built before the field.
+    mci_removed : dict or None
+        ``(cause, effect, lag) -> p`` of the edges MCI pruning removed.
+    alpha_mci : float or None
+        The MCI pruning threshold.
+    multi_lag : bool or None
+        Whether every significant lag of a pair was a candidate.
+    multi_lag_keep : str or None
+        ``"first"`` (stop at the first accepted lag) or ``"all"``.
+    excluded_pairs : dict or None
+        ``(cause, effect) -> reason`` for candidates dropped before any CI
+        test: ``"children"`` (the children filter) or ``"samples"`` (too few
+        samples for the target after lagging).
+    sweep_all_lags : bool
+        Whether every lag of a kept pair was tested (its ``selected_lags``
+        entry is then ``max_lag``).
+    lag_method, lag_pvalue_method : str or callable
+        The lag-selection settings of the run (:class:`Cedar` passes its
+        own, ``"partial_dcor"`` and ``"t_test"`` by default). The
+        ``lag_method="dcor"`` default of ``__init__`` only applies to a
+        result built directly without it.
     """
 
     knowledge_plan = None  # also for results pickled before the field
+    lag_tests = None  # likewise; (cause, effect, lag) -> (p_cond1, p_cond2) or None
+    mci_removed = None  # likewise; (cause, effect, lag) -> MCI p-value
+    alpha_mci = None  # likewise
+    multi_lag = None  # likewise
+    sweep_all_lags = False  # likewise
+    excluded_pairs = None  # likewise
+    multi_lag_keep = None  # likewise
+    algorithm = "cedar"
 
     @property
     def internal_var_names(self) -> tuple:
@@ -111,6 +209,45 @@ class CedarResult(CausalResult):
         self.knowledge_unsupported = list(knowledge_unsupported or [])
         self._df = df
         self._scm_cache = {}
+
+    def explain_edge(self, source, target, lag=None):
+        """Why ``source(t-lag) -> target(t)`` is in or out of the graph.
+
+        Reads what discovery recorded; nothing is re-tested.
+
+        Parameters
+        ----------
+        source, target : str or int
+            Names or indices into :attr:`var_names` (C nodes included).
+        lag : int, optional
+            The lag to explain. ``None`` explains every lag of the pair. At lag
+            0 the cell is the unordered pair; the mark is read from
+            ``source``'s end.
+
+        Returns
+        -------
+        EdgeExplanation or EdgeExplanations
+            ``str()`` gives a readable account; the fields hold the raw
+            records: ``present``, ``mark``, ``removal`` (the stage and, when
+            recorded, the CI test that removed it: conditioning set, p-value,
+            alpha, CI test), ``evidence`` (what kept it) and ``orientation``
+            (the step that set the direction; Cedar's lag-0 edges are directed by its per-target search).
+            A list of them (one per lag) when ``lag`` is None.
+        Notes
+        -----
+        Reads :attr:`lag_tests` and :attr:`mci_removed`: an absent edge is
+        explained by the Cond1, Cond2 or MCI test that rejected it, or as never
+        tested at that lag (not a lag-selection candidate, or an earlier lag of
+        the pair was accepted first). Results built before these fields only
+        say that the rejecting stage is unknown.
+
+        Examples
+        --------
+        >>> print(result.explain_edge("X", "Y", lag=1))  # doctest: +SKIP
+        """
+        from ..explain import explain_cedar
+
+        return explain_cedar(self, source, target, lag)
 
     def _bridge(self):
         """DoWhy bridge with implicit AR(1) self-lags restored.
@@ -176,7 +313,7 @@ class CedarResult(CausalResult):
         add_lagfunc_args=None,
         wrap_labels=None,
     ):
-        """Plot lag importance (dcor / pearson scores) as a matrix of bar charts.
+        """Plot lag importance (``lag_method`` scores) as a matrix of bar charts.
 
         Each cell (i, j) shows the importance of variable i at each lag for
         predicting variable j. Wraps :func:`causalts.plotting.plot_lagfuncs`.
@@ -187,7 +324,14 @@ class CedarResult(CausalResult):
         maximum : float, default 1.0
             Y-axis upper bound.
         minimum : float, default 0.0
-            Y-axis lower bound.
+            Y-axis lower bound. The y-range is fixed: bars beyond it are
+            drawn outside the axes, which happens for ``lag_method="lasso"``
+            scores above 1 or strongly negative ``"pearson"`` / unbiased ``"dcor"`` scores.
+            The axis ends are ``minimum`` / ``maximum`` rounded out to
+            ``y_base``. A warning names the score range when a bar is visibly
+            out of that range (the fixed lag-0 self-link placeholder is
+            ignored; no warning with ``y_base=None``, which leaves the range
+            to matplotlib); widen ``minimum`` / ``maximum`` to show it whole.
         show_gridlines : bool, default True
         x_base : int, default 1
             X-tick spacing (in lags).
@@ -207,6 +351,16 @@ class CedarResult(CausalResult):
         """
         from ..plotting._core import lag_grid_layout, plot_lagfuncs
 
+        if y_base is not None:
+            # setup_matrix sets the y-limits only with a y_base, rounded out to
+            # it; without one matplotlib autoscales and nothing is cut off.
+            from ..plotting._core import _myround
+
+            _warn_clipped_lag_importance(
+                self.lag_importance,
+                _myround(minimum, y_base, "down"),
+                _myround(maximum, y_base, "up"),
+            )
         matrix = plot_lagfuncs(
             val_matrix=self.lag_importance,
             name=fig_name,

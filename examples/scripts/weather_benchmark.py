@@ -7,10 +7,13 @@
 #       format_version: '1.3'
 #       jupytext_version: 1.19.6
 #   kernelspec:
-#     display_name: .venv-nbrun
+#     display_name: py311
 #     language: python
 #     name: python3
 # ---
+
+# %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/weather_benchmark.ipynb)
 
 # %% [markdown]
 # # ERCOT Synthetic Weather Benchmark
@@ -29,6 +32,12 @@
 # - Cloud self-AR at lag 1
 # - 6 spatial wind→wind edges at lag 1 (south-to-north: KCRP→KIAH→KDFW→KSPS, KAMA→KSPS, KELP→KMAF, KMAF→KABI)
 # - Same-station wind→cloud at lag 0 (contemporaneous)
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import sys
@@ -164,49 +173,37 @@ plt.show()
 # ## 5. Cross-Station Correlation vs Ground Truth
 
 # %%
-from causalts.plotting import corrplot
-
 wind_cols = [f'{s}_wind' for s in STATIONS]
 corr = df[wind_cols].corr()
 
 # Ground truth spatial wind edges (lag 1)
 gt_wind = ground_truth[::2, ::2, 1]  # wind-only, lag-1 slice
 
-labels = [s.upper() for s in STATIONS]
+fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
-fig, axes = plt.subplots(1, 2, figsize=(15, 6))
+im0 = axes[0].imshow(corr.values, vmin=-0.1, vmax=1, cmap='RdYlGn')
+axes[0].set_title('Synthetic cross-station wind correlation')
+axes[0].set_xticks(range(8))
+axes[0].set_yticks(range(8))
+axes[0].set_xticklabels([s.upper() for s in STATIONS], rotation=45, ha='right')
+axes[0].set_yticklabels([s.upper() for s in STATIONS])
+plt.colorbar(im0, ax=axes[0])
+for i in range(8):
+    for j in range(8):
+        axes[0].text(j, i, f'{corr.values[i,j]:.2f}', ha='center', va='center', fontsize=6)
 
-# Left: cross-station wind correlation. Circle area encodes |r| on top of the
-# same RdYlGn scale the raw heatmap used.
-corrplot(
-    corr.rename(index=dict(zip(wind_cols, labels)),
-                columns=dict(zip(wind_cols, labels))),
-    method='circle',
-    is_corr=False, cmap='RdYlGn', vmin=-0.1, vmax=1.0,
-    diag='glyph',
-    add_coef=True, number_fmt='.2f', number_cex=0.55,
-    tl_cex=0.8, cl_cex=0.7,
-    title='Synthetic cross-station wind correlation',
-    fig_ax=(fig, axes[0]),
-)
-
-# Right: ground-truth adjacency. Directed (cause -> effect) and therefore
-# asymmetric, so it is passed as a *labelled DataFrame* — corrplot only
-# auto-detects a bare ndarray as precomputed when it is symmetric, and an
-# asymmetric one would be mistaken for raw observations. 'color' is used
-# instead of 'circle' because glyph area would encode nothing at 0/1, and
-# diag='glyph' keeps the self-AR diagonal on the same colour scale.
-corrplot(
-    pd.DataFrame(gt_wind, index=labels, columns=labels),
-    method='color',
-    is_corr=False, cmap='Blues', vmin=0.0, vmax=1.0,
-    diag='glyph',
-    tl_cex=0.8, cl_cex=0.7,
-    title='Ground truth spatial edges (lag 1) — cause→effect',
-    fig_ax=(fig, axes[1]),
-)
+im1 = axes[1].imshow(gt_wind, vmin=0, vmax=1, cmap='Blues')
+axes[1].set_title('Ground truth spatial edges (lag 1) — cause→effect')
+axes[1].set_xticks(range(8))
+axes[1].set_yticks(range(8))
+axes[1].set_xticklabels([s.upper() for s in STATIONS], rotation=45, ha='right')
+axes[1].set_yticklabels([s.upper() for s in STATIONS])
 axes[1].set_xlabel('Effect')
 axes[1].set_ylabel('Cause')
+for i in range(8):
+    for j in range(8):
+        if gt_wind[i, j]:
+            axes[1].text(j, i, '✓', ha='center', va='center', fontsize=10, color='white')
 
 plt.tight_layout()
 plt.show()
@@ -313,7 +310,7 @@ plt.show()
 # %%
 import time
 from causalts import run_cdnots_plus, run_cdnots
-from causalts.ci_tests import PartialCorr
+from causalts.ci_tests import ParCorr
 from causalts.cdnots import make_background_knowledge
 from causalts.utils import evaluate_graph
 from causalts.plotting.compare import compare_graphs
@@ -323,7 +320,7 @@ df_wind      = df[wind_cols].copy()
 gt_wind_only = ground_truth[::2, ::2, :]  # (8, 8, 3) — wind variables only
 wind_labels  = [s.upper() for s in STATIONS]
 
-ci = PartialCorr(data=np.zeros((2, 2)))
+ci = ParCorr(data=np.zeros((2, 2)))
 
 # --- CDNOTS+ (unconstrained) ---
 t0 = time.time()
@@ -385,10 +382,10 @@ axes[1].set_title(f"CDNOTS+: F1={m_base['F1']:.3f}", fontsize=9);
 
 # %%
 from causalts.cedar import run_cedar
-from causalts.ci_tests import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
-ci_cedar_pdcor = ParCorrGPU(np.zeros((2, 2)), device='cpu')
-ci_cedar_dcor  = ParCorrGPU(np.zeros((2, 2)), device='cpu')
+ci_cedar_pdcor = ParCorr(np.zeros((2, 2)), device='cpu')
+ci_cedar_dcor  = ParCorr(np.zeros((2, 2)), device='cpu')
 
 t0 = time.time()
 res_cedar_pdcor = run_cedar(df_wind, ci_cedar_pdcor, max_lag=2, alpha_cond1=0.01, alpha_cond2=0.01)
@@ -454,7 +451,7 @@ fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
 _, _, pos = compare_graphs(
     gt_wind_only, disc_cdnots,
     var_names=wind_labels, #node_pos=node_pos,
-    node_layout="fdp", return_pos=True,
+    node_layout="auto", return_pos=True,
     fig_ax=(fig, ax1), node_size=0.15, arrow_linewidth=5,
     node_label_size=9, link_label_fontsize=8,
     fn_linewidth=3,fn_style="-",legend_loc=None,
@@ -492,6 +489,7 @@ plt.show()
 
 # %%
 from causalts import temporal_bootstrap
+from causalts.plotting import corrplot
 
 # Each method keeps the alpha it was given in §8 / §8b, so the persistence
 # panels are the resampled counterparts of the single fits shown there.
@@ -504,7 +502,7 @@ def _run_cdnots_plus(sub_df):
     return _res.cg_tig
 
 def _run_cedar(sub_df):
-    _ci = ParCorrGPU(np.zeros((2, 2)), device="cpu")
+    _ci = ParCorr(np.zeros((2, 2)), device="cpu")
     _res = run_cedar(
         sub_df, _ci, max_lag=2, alpha_cond1=0.01, alpha_cond2=0.01,
         lag_method="dcor",
@@ -652,7 +650,7 @@ print(f"  Spatial wind propagation         : {n_spatial}")
 print()
 
 # Baseline: no constraints
-ci_full = PartialCorr(data=np.zeros((2, 2)))
+ci_full = ParCorr(data=np.zeros((2, 2)))
 t0 = time.time()
 res_full_nc = run_cdnots_plus(df, ci_full, num_lags=2, include_C=False, alpha=0.01)
 t_nc = time.time() - t0
@@ -666,7 +664,7 @@ forbidden_phys = (
 bk_full = make_background_knowledge(
     var_names=var_names_full, num_lags=2, include_C=False, forbidden=forbidden_phys
 )
-ci_bk_full = PartialCorr(data=np.zeros((2, 2)))
+ci_bk_full = ParCorr(data=np.zeros((2, 2)))
 t0 = time.time()
 res_full_bk = run_cdnots_plus(df, ci_bk_full, num_lags=2, include_C=False, alpha=0.01,
                           background_knowledge=bk_full)
@@ -674,7 +672,7 @@ t_bk = time.time() - t0
 m_bk_full = evaluate_graph(res_full_bk.cg_tig[:d_full, :d_full, :], gt_full)
 
 # Opt-in LiNGAM orientation of contemporaneous edges
-ci_lg_full = PartialCorr(data=np.zeros((2, 2)))
+ci_lg_full = ParCorr(data=np.zeros((2, 2)))
 t0 = time.time()
 res_full_lg = run_cdnots_plus(df, ci_lg_full, num_lags=2, include_C=False, alpha=0.01,
                               lag0_orient="lingam")
@@ -721,15 +719,14 @@ print("\nLag-0 edges, no BK      :", lag0_edges(est_nc))
 print("Lag-0 edges, lag0 LiNGAM:", lag0_edges(est_lg))
 
 # %% [markdown]
-# Only the run with physics background knowledge recovers a wind→cloud edge, and
-# only one of the eight. In the other two runs the same-station wind–cloud adjacency
-# is not found at lag 0 in either direction, so no orientation step can help. The
-# weak coupling is mostly not detectable with partial correlation at `alpha=0.01`
-# on this sample.
+# Only the run with physics background knowledge recovers a wind→cloud edge (1 of
+# 8). In the other two runs the same-station wind–cloud adjacency is not found at
+# lag 0 in either direction, so no orientation step can help. The weak coupling is
+# mostly not detectable with partial correlation at `alpha=0.01` on this sample.
 #
 # The physics background knowledge improves precision (0.833 → 0.897), recall
-# (0.658 → 0.684) and SHD (18 → 15), by removing edges that point in a forbidden
-# direction. `lag0_orient="lingam"` orients four more contemporaneous edges
+# (0.658 → 0.684) and SHD (18 → 15): it removes edges that point in a forbidden
+# direction, and with those gone one wind→cloud adjacency is kept. `lag0_orient="lingam"` orients four more contemporaneous edges
 # (two cloud→cloud and two wind→wind links), none of them in the ground truth, so
 # precision drops to 0.735. LiNGAM orientation relies on non-Gaussian noise and is
 # worth trying when contemporaneous adjacencies are known to be real; here the

@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/feature_selection.ipynb)
+
+# %% [markdown]
 # # Causal Feature Selection — a mini-tutorial
 #
 # Suppose you want to **predict one variable** in a multivariate time series — a
@@ -65,6 +68,12 @@
 # The single most important convention is a fixed **role → colour** map — every
 # feature the tool returns has a *role* (parent, child, spouse, self, …) and that
 # role keeps the same colour in every graph and bar chart below.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import time
@@ -337,7 +346,7 @@ plt.show()
 
 # %%
 from causalts.cdnots.phase3_utils import run_cdnots
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests import ParCorr
 
 ds = [10, 20, 40, 80]
 t_full, t_single = [], []
@@ -346,7 +355,7 @@ for N in ds:
     ldf, lL = ldata["df"], ldata["max_lag"]
 
     t0 = time.time()
-    run_cdnots(ldf, ParCorrGPU(np.zeros((2, 2))), num_lags=lL, verbose=False)
+    run_cdnots(ldf, ParCorr(np.zeros((2, 2))), num_lags=lL, verbose=False)
     t_full.append(time.time() - t0)
 
     t0 = time.time()
@@ -824,8 +833,8 @@ features_df(r_noisy)
 #   confounders. For latent-confounder detection and adjustment, see LUCID in
 #   [`latent_confounder_detection.ipynb`](latent_confounder_detection.ipynb).
 # - **Test choice = assumptions.** With the default linear `ParCorr`, a purely
-#   nonlinear cause can be missed. Pass a nonlinear `ci_test` (e.g. `KCIGPU`,
-#   `CMIknnGPU`) for nonlinear dependence — scores then use that test's conditional
+#   nonlinear cause can be missed. Pass a nonlinear `ci_test` (e.g. `KCI`,
+#   `CMIknn`) for nonlinear dependence — scores then use that test's conditional
 #   statistic too.
 # - **`markov_blanket=True` costs O(d²)** for `cedar`/`fastpc` (per-variable
 #   re-runs). For the blanket at scale, prefer `algo="cdnots"`, which reads it off

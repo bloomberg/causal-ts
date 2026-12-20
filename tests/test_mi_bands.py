@@ -196,3 +196,46 @@ def test_plot_imputation_accepts_nullable_observations():
     df.iloc[[5, 6, 50], 0] = pd.NA
     fig, axes = plot_imputation(df, mi_impute(df, m=2, n_sweeps=2))
     plt.close(fig)
+
+
+def _small_frames():
+    df = pd.DataFrame({"a": [1.0, np.nan, 3.0, 4.0], "b": [1.0, 2.0, 3.0, 4.0]})
+    return df, [df.fillna(2.0), df.fillna(2.5)]
+
+
+@pytest.mark.parametrize(
+    "kwargs, err, match",
+    [
+        ({"copies": "frame"}, TypeError, "copies must be a list of DataFrames"),
+        ({"copies": "numpy"}, TypeError, r"element\(s\) of type \['ndarray'\]"),
+        ({"true_values": "numpy"}, TypeError, "true_values must be a DataFrame"),
+        ({"df": "numpy"}, TypeError, "df must be a pandas DataFrame"),
+        ({"q": 0.5}, ValueError, "q must be two quantiles"),
+        ({"q": (0.1,)}, ValueError, "q must be two quantiles"),
+    ],
+)
+def test_plot_imputation_malformed_inputs_are_named(kwargs, err, match):
+    """These failed with AttributeError or 'truth value ... ambiguous'."""
+    df, copies = _small_frames()
+    args = {"df": df, "copies": copies, "q": (0.05, 0.95)}
+    for key, value in kwargs.items():
+        if value == "frame":
+            args[key] = copies[0]
+        elif value == "numpy":
+            args[key] = (
+                [c.to_numpy() for c in copies]
+                if key == "copies"
+                else (df if key == "df" else copies[0]).to_numpy()
+            )
+        else:
+            args[key] = value
+    with pytest.raises(err, match=match):
+        plot_imputation(**args)
+    plt.close("all")
+
+
+def test_plot_imputation_accepts_a_tuple_of_copies():
+    df, copies = _small_frames()
+    with pytest.warns(UserWarning, match="not attainable"):
+        plot_imputation(df, tuple(copies))
+    plt.close("all")

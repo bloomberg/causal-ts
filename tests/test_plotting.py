@@ -44,26 +44,112 @@ def test_graphviz_layout_uses_pydot_without_unsupported_args(monkeypatch):
     assert all(np.array_equal(positions[node], expected[node]) for node in graph)
 
 
-def test_graphviz_layout_warns_before_circular_fallback(monkeypatch):
+def test_graphviz_layout_warns_before_auto_fallback(monkeypatch):
     # Regression test for https://github.com/bloomberg/causal-ts/issues/53.
     import networkx as nx
     import networkx.drawing.nx_agraph as nx_agraph
     import networkx.drawing.nx_pydot as nx_pydot
 
+    from causalts.plotting import _layout_search
     from causalts.plotting._core import compute_node_positions
 
-    graph = nx.path_graph(3)
+    graph = nx.path_graph(5)
 
     def unavailable(*args, **kwargs):
         raise ImportError("Graphviz backend is unavailable")
 
     monkeypatch.setattr(nx_agraph, "graphviz_layout", unavailable)
     monkeypatch.setattr(nx_pydot, "graphviz_layout", unavailable)
+    monkeypatch.setattr(_layout_search, "_graphviz_available", lambda: False)
 
-    with pytest.warns(UserWarning, match="falling back to circular layout"):
+    with pytest.warns(
+        UserWarning, match="'neato' unavailable; falling back to the 'auto'"
+    ):
         positions = compute_node_positions(graph, layout="neato", normalize=False)
 
     assert set(positions) == set(graph)
+    expected = _layout_search.auto_layout(graph, seed=0)
+    for node in graph:
+        assert np.allclose(positions[node], expected[node])
+    # Not the old circular fallback.
+    circle = nx.circular_layout(graph)
+    assert not all(np.allclose(positions[v], circle[v]) for v in graph)
+
+
+def test_graphviz_fallback_stays_circular_on_large_graphs(monkeypatch):
+    # The 'auto' search is too slow for very large graphs; keep the circle.
+    import networkx as nx
+    import networkx.drawing.nx_agraph as nx_agraph
+    import networkx.drawing.nx_pydot as nx_pydot
+
+    from causalts.plotting import _core, _layout_search
+
+    def unavailable(*args, **kwargs):
+        raise ImportError("Graphviz backend is unavailable")
+
+    monkeypatch.setattr(nx_agraph, "graphviz_layout", unavailable)
+    monkeypatch.setattr(nx_pydot, "graphviz_layout", unavailable)
+    monkeypatch.setattr(_layout_search, "_graphviz_available", lambda: False)
+    monkeypatch.setattr(_core, "_AUTO_FALLBACK_MAX_NODES", 4)
+
+    graph = nx.path_graph(5)
+    with pytest.warns(UserWarning, match=r"circular layout \(more than 4 nodes\)"):
+        positions = _core.compute_node_positions(graph, layout="neato", normalize=False)
+    circle = nx.circular_layout(graph)
+    for node in graph:
+        assert np.allclose(positions[node], circle[node])
+
+
+@pytest.mark.parametrize("fn", ["plot_graph", "compare_graphs"])
+def test_graphviz_fallback_matches_explicit_auto(monkeypatch, fn):
+    # Without Graphviz the default 'neato' must place nodes exactly as an
+    # explicit 'auto' does, which scores the strokes as drawn.
+    import matplotlib.pyplot as plt
+    import networkx.drawing.nx_agraph as nx_agraph
+    import networkx.drawing.nx_pydot as nx_pydot
+
+    from causalts import plotting
+    from causalts.plotting import _layout_search
+
+    def unavailable(*args, **kwargs):
+        raise ImportError("Graphviz backend is unavailable")
+
+    monkeypatch.setattr(nx_agraph, "graphviz_layout", unavailable)
+    monkeypatch.setattr(nx_pydot, "graphviz_layout", unavailable)
+    monkeypatch.setattr(_layout_search, "_graphviz_available", lambda: False)
+
+    g = np.zeros((6, 6, 3), dtype=int)
+    for i, j, lag in [
+        (0, 1, 0),
+        (1, 2, 1),
+        (2, 3, 0),
+        (3, 4, 2),
+        (4, 5, 1),
+        (5, 0, 1),
+        (0, 3, 2),
+        (1, 4, 0),
+        (2, 5, 1),
+        (1, 2, 2),
+    ]:
+        g[i, j, lag] = 1
+    names = [f"X{i}" for i in range(6)]
+
+    def positions(layout):
+        if fn == "plot_graph":
+            out = plotting.plot_graph(
+                g, var_names=names, node_layout=layout, return_pos=True
+            )
+        else:
+            out = plotting.compare_graphs(
+                g, g, var_names=names, node_layout=layout, return_pos=True
+            )
+        plt.close(out[0])
+        return np.column_stack([out[2]["x"], out[2]["y"]])
+
+    with pytest.warns(UserWarning, match="falling back to the 'auto' layout"):
+        fallback = positions("neato")
+    explicit = positions("auto")
+    assert np.allclose(fallback, explicit)
 
 
 def _make_graph():
@@ -3078,6 +3164,7 @@ def test_tigramite_result_plot_marks_accepts_array_like_var_names(names_kind):
         ("empty_ndarray", ["X0", "X1"]),
     ],
 )
+@pytest.mark.grace
 def test_stability_selector_plot_stability_path_var_names(names_kind, expected_x):
     import matplotlib.pyplot as plt
     import pandas as pd
@@ -3330,4 +3417,127 @@ def test_plot_lag_metrics_scaled_numbers_are_plain_black(style, kwargs):
         assert mcolors.to_hex(t.get_color()) == expected
     assert all(t.get_fontweight() == "normal" for t in texts)
     assert not any(t.get_path_effects() for t in texts)
+    plt.close("all")
+
+
+def _c_node_fills(**plot_kwargs):
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import same_color
+    from matplotlib.patches import Ellipse
+
+    from causalts import discover_df
+    from causalts.plotting._theme import theme_color
+    from causalts.synthetic_data.synthetic_datasets import load_dataset
+
+    df = load_dataset("tutorial", seed=7)["df"]
+    res = discover_df(
+        df,
+        algorithm="cdnots",
+        ci_test="parcorr",
+        max_lag=2,
+        include_C=True,
+        c_preset="linear",
+    )
+    fig, ax = res.plot(**plot_kwargs)
+    fill = theme_color(None, "c_node")
+    nodes = [p for p in ax.patches if isinstance(p, Ellipse)]
+    n_c = sum(same_color(p.get_facecolor(), fill) for p in nodes)
+    plt.close("all")
+    return n_c, len(nodes)
+
+
+def test_result_plot_fills_c_nodes():
+    n_c, n_nodes = _c_node_fills()
+    assert n_c == 1 and n_nodes == 7
+    assert _c_node_fills(exclude_C=True)[0] == 0
+    # A caller's special_nodes replaces the default.
+    assert _c_node_fills(special_nodes={("X0", 0): "red"})[0] == 0
+
+
+def test_result_plot_keys_c_fill_by_name_with_integer_columns(monkeypatch):
+    # plot_graph resolves special_nodes keys as names first; with integer
+    # column labels an index key could colour a variable instead of C.
+    import causalts.plotting._core as core
+    from causalts import discover_df
+    from causalts.synthetic_data.synthetic_datasets import load_dataset
+
+    df = load_dataset("tutorial", seed=7)["df"]
+    df.columns = range(1, df.shape[1] + 1)
+    res = discover_df(
+        df,
+        algorithm="cdnots",
+        ci_test="parcorr",
+        max_lag=2,
+        include_C=True,
+        c_preset="linear",
+    )
+    seen = {}
+    monkeypatch.setattr(core, "plot_graph", lambda **kw: seen.update(kw))
+    res.plot()
+    assert set(seen["special_nodes"]) == {(name, 0) for name in res.c_node_names}
+
+
+def test_plot_pvalue_distribution_log_scale_warns_on_zero_pvalue():
+    import warnings
+
+    from causalts.plotting import plot_pvalue_distribution
+
+    gt = np.zeros((3, 3, 2), dtype=bool)
+    gt[0, 1, 1] = True
+    pvals = np.full((3, 3, 2), 0.3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        plot_pvalue_distribution(pvals, gt, log_scale=True)
+    pvals[0, 1, 1] = 0.0
+    with pytest.warns(UserWarning, match="1 p-value.*exactly 0"):
+        _, ax = plot_pvalue_distribution(pvals, gt, log_scale=True)
+    # The figure is as before: zeros still drawn at 1e-300.
+    assert ax.patches[0].get_x() == pytest.approx(1e-300)
+    import matplotlib.pyplot as plt
+
+    plt.close("all")
+
+
+def test_malformed_plot_inputs_get_clear_errors():
+    # Each call below already failed with an IndexError / KeyError /
+    # AttributeError / unpacking error; only the message is new.
+    from causalts.plotting import (
+        compare_graphs,
+        corr_table,
+        plot_graph,
+        plot_lagfuncs,
+        plot_pvalue_distribution,
+    )
+
+    g = np.zeros((3, 3, 2), dtype=int)
+    g[0, 1, 1] = 1
+    shape_msg = r"graph must have shape \(N, N\) or \(N, N, tau_max \+ 1\)"
+    for bad in ("abc", np.zeros(3), np.zeros((3, 2, 2)), np.ones((2, 3))):
+        with pytest.raises(ValueError, match=shape_msg):
+            plot_graph(bad)
+    with pytest.raises(ValueError, match="node_pos must be"):
+        plot_graph(g, node_pos={"x": [0, 1, 2]})
+    with pytest.raises(ValueError, match="node_pos must be"):
+        plot_graph(g, node_pos={"x": [0, 1], "y": [0, 1]})
+    with pytest.raises(ValueError, match=r"val_matrix must have shape"):
+        plot_lagfuncs(np.zeros((3, 3)))
+    with pytest.raises(ValueError, match="var_names has 1 entries"):
+        compare_graphs(g, g, var_names=["a"])
+    # Fewer or more variables, or another lag depth: all failed with a NumPy
+    # broadcast/indexing error before.
+    for bad in ((2, 2, 2), (4, 4, 2), (3, 3, 3), (3, 3, 1)):
+        with pytest.raises(ValueError, match="pvalue_matrix has shape"):
+            plot_pvalue_distribution(np.zeros(bad), g)
+        with pytest.raises(ValueError, match="pvalue_matrix has shape"):
+            plot_pvalue_distribution(np.zeros(bad), g, graph_discovered=g)
+    X = np.random.default_rng(0).normal(size=(30, 3))
+    with pytest.raises(TypeError, match=r"pass pd.DataFrame\(data\)"):
+        corr_table(X)
+    # Calls that work today keep working.
+    compare_graphs(g, g, var_names=list("abcd"))
+    plot_pvalue_distribution(np.zeros((3, 3, 2)), g[:, :, :1])
+    corr_table(X, metric="dcor")
+    corr_table(X, pvalues=np.zeros((3, 3)))
+    import matplotlib.pyplot as plt
+
     plt.close("all")

@@ -41,6 +41,11 @@ def _pelt_l2(signal: np.ndarray, min_size: int, pen: float, jump: int = 5) -> li
         Sorted breakpoint indices (last element is always len(signal)).
     """
     n = len(signal)
+    if n < min_size:
+        raise ValueError(
+            f"PELT needs at least min_size={min_size} samples, but the signal has "
+            f"{n}; pass a smaller min_size or a longer series"
+        )
     # Precompute cumulative sums for O(1) segment cost
     # Cost(start, end) = sum((x - mean)^2) = sum(x^2) - sum(x)^2 / length
     cumsum = np.zeros(n + 1)
@@ -94,6 +99,12 @@ def _pelt_l2(signal: np.ndarray, min_size: int, pen: float, jump: int = 5) -> li
         ]
 
     # Extract breakpoints from best partition
+    if n not in partitions:
+        raise ValueError(
+            f"PELT found no admissible segmentation of {n} samples with "
+            f"min_size={min_size} and jump={jump}; pass a smaller min_size or a "
+            "longer series"
+        )
     best = partitions[n]
     del best[(0, 0)]
     breakpoints = sorted(set(end for _, end in best.keys()))

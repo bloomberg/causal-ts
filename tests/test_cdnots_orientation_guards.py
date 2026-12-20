@@ -280,7 +280,9 @@ def test_forbidden_ancestor_keeps_a_required_direct_edge():
 
 def _phase_three(monkeypatch, cg, **kw):
     monkeypatch.setattr(
-        P, "infer_nonsta_dir", lambda cau, eff, c, w: 0.0 if eff.name == 0 else 1.0
+        P,
+        "infer_nonsta_dir",
+        lambda cau, eff, c, w, **kw: 0.0 if eff.name == 0 else 1.0,
     )
     data = np.random.default_rng(0).standard_normal((50, 5))
     return P.phase_three(cg, data, num_lags=0, include_C=True, num_c_cols=1, **kw)
@@ -304,7 +306,9 @@ def test_phase_three_does_not_close_a_directed_cycle(monkeypatch):
 def test_phase_three_abstains_on_non_finite_scores(monkeypatch):
     """A NaN score (e.g. from missing values) must not be taken as the sink."""
     monkeypatch.setattr(
-        P, "infer_nonsta_dir", lambda cau, eff, c, w: np.nan if eff.name == 3 else 1.0
+        P,
+        "infer_nonsta_dir",
+        lambda cau, eff, c, w, **kw: np.nan if eff.name == 3 else 1.0,
     )
     cg = _graph(5, undirected=[(0, 3)], directed=[(4, 0), (4, 3)])
     data = np.random.default_rng(0).standard_normal((50, 5))
@@ -327,7 +331,9 @@ def test_phase_three_respects_forbidden_ancestors(monkeypatch):
 
 def _phase_three_by_index(monkeypatch, cg, n_cols, num_lags=0):
     # Sink = the candidate with the lowest index.
-    monkeypatch.setattr(P, "infer_nonsta_dir", lambda cau, eff, c, w: float(eff.name))
+    monkeypatch.setattr(
+        P, "infer_nonsta_dir", lambda cau, eff, c, w, **kw: float(eff.name)
+    )
     data = np.random.default_rng(0).standard_normal((50, n_cols))
     return P.phase_three(cg, data, num_lags=num_lags, include_C=True, num_c_cols=1)
 

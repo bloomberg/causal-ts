@@ -14,17 +14,17 @@ from causalts.cdnots.lag_refine import refine_lagged
 from causalts.cdnots.phase3_utils import run_cdnots_plus
 from causalts.cdnots.skeleton_discovery import initialize_graph
 from causalts.ci_tests.abstain import CIOutcome
-from causalts.ci_tests.gcmi_gpu import GCMIGPU
-from causalts.ci_tests.kci_gpu import KCIGPU
+from causalts.ci_tests.gcmi import GCMI
+from causalts.ci_tests.kci import KCI
 from causalts.ci_tests.mi_pooled import MIPooledCIT
-from causalts.ci_tests.parcorr_gpu import ParCorrGPU
+from causalts.ci_tests.parcorr import ParCorr
 from causalts.ci_tests.raft import RAFTCI
 
 MI = {"m": 3, "seed": 1, "n_sweeps": 5}
 
 
 def _parcorr():
-    return ParCorrGPU(np.zeros((4, 3)), device="cpu")
+    return ParCorr(np.zeros((4, 3)), device="cpu")
 
 
 def _chain(seed, T=300, b=0.4, rate=0.0):
@@ -59,6 +59,7 @@ def _same(r0, r1):
     [
         {},
         {"addback_alpha": 1e-4, "veto_alpha": 1e-3},
+        {"c_condition": "always"},
         {"num_lags": 2, "lag_verify": True},
     ],
 )
@@ -102,7 +103,7 @@ def test_mi_parcorr_runs_on_gaps_and_records_impute_info():
     assert r1.cg_tig[0, 1, 1] and r1.cg_tig[1, 2, 1]
 
 
-def test_mi_with_refinement_runs():
+def test_mi_with_refinement_and_c_condition_runs():
     df = _chain(4, T=250, rate=0.3)
     res = _quiet(
         run_cdnots_plus,
@@ -113,8 +114,10 @@ def test_mi_with_refinement_runs():
         impute_kwargs=MI,
         addback_alpha=1e-4,
         veto_alpha=1e-3,
+        c_condition="always",
     )
     assert res.impute_info["impute"] == "mi"
+    assert res.c_condition_active
 
 
 def test_mi_raft_runs_with_d2_pooling():
@@ -270,7 +273,7 @@ def test_addback_skips_untestable_queries_end_to_end(monkeypatch):
     # read as a link to add.
     from causalts.ci_tests.cit_test import CIUntestableError
 
-    real = ParCorrGPU.__call__
+    real = ParCorr.__call__
 
     def deep_untestable(self, X, Y, condition_set=None):
         if self.data.shape[1] > 6:  # window: 3 variables x lags 0-1
@@ -281,7 +284,7 @@ def test_addback_skips_untestable_queries_end_to_end(monkeypatch):
     df.iloc[5, 0] = np.nan  # gaps switch abstention on
     test = _parcorr()
     test.enable_batching = False
-    monkeypatch.setattr(ParCorrGPU, "__call__", deep_untestable)
+    monkeypatch.setattr(ParCorr, "__call__", deep_untestable)
     res = run_cdnots_plus(
         df,
         test,
@@ -309,12 +312,14 @@ def test_mi_rejects_what_cdnots_rejects():
         )
     with pytest.raises(NotImplementedError, match="discrete"):
         run_cdnots_plus(df, _parcorr(), impute="mi", discrete_cols=["a"])
+    with pytest.raises(ValueError, match="block_id"):
+        run_cdnots_plus(df, _parcorr(), impute="mi", block_id=np.repeat([0, 1], 60))
     with pytest.raises(NotImplementedError, match="not supported"):
-        run_cdnots_plus(df, GCMIGPU(np.zeros((10, 3)), device="cpu"), impute="mi")
+        run_cdnots_plus(df, GCMI(np.zeros((10, 3)), device="cpu"), impute="mi")
     with pytest.raises(ValueError, match="no Rubin pooling rule"):
         run_cdnots_plus(
             df,
-            KCIGPU(np.zeros((10, 3)), device="cpu"),
+            KCI(np.zeros((10, 3)), device="cpu"),
             impute="mi",
             impute_kwargs={"pooling": "rubin"},
         )

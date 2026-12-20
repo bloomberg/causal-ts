@@ -145,7 +145,7 @@ def test_pearson_evidence_ignores_the_level_of_the_cause():
     y[2:] += 0.6 * x[:-2]
     _, ev0 = lag_evidence(x, y, 4, 100, evidence="pearson", penalized=True)
     _, ev1 = lag_evidence(x + 1e5, y, 4, 100, evidence="pearson", penalized=True)
-    # the level used to make every window look constant and zero its evidence; what
+    # the level must not make every window look constant and zero its evidence; what
     # remains is round-off of the one-pass centring
     np.testing.assert_allclose(ev1[200:800], ev0[200:800], rtol=1e-3, atol=1e-2)
 

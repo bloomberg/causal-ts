@@ -31,39 +31,39 @@ def _extract_json(output):
     return json.loads(output[start:])
 
 
-def test_discover_json_has_edges():
+def test_discover_json_has_edges(tmp_path, monkeypatch):
     runner = CliRunner()
-    with runner.isolated_filesystem():
-        _write_csv("data.csv")
-        result = runner.invoke(
-            main,
-            [
-                "--quiet",
-                "-o",
-                "out",
-                "discover",
-                "data.csv",
-                "--json",
-                "--algorithm",
-                "cdnots",
-                "--ci-test",
-                "parcorr-gpu",
-                "--max-lag",
-                "2",
-                "--no-plot",
-            ],
-        )
-        assert result.exit_code == 0, result.output
-        summary = _extract_json(result.output)
-        assert summary["algorithm"] == "cdnots"
-        assert "edges" in summary and isinstance(summary["edges"], list)
-        for e in summary["edges"]:
-            assert set(("source", "target", "lag", "pvalue")) <= set(e)
-        # artifacts written to -o dir
-        assert any(
-            os.path.exists(os.path.join(root, "estimated_graph.npy"))
-            for root, _, _ in os.walk("out")
-        )
+    monkeypatch.chdir(tmp_path)
+    _write_csv("data.csv")
+    result = runner.invoke(
+        main,
+        [
+            "--quiet",
+            "-o",
+            "out",
+            "discover",
+            "data.csv",
+            "--json",
+            "--algorithm",
+            "cdnots",
+            "--ci-test",
+            "parcorr-gpu",
+            "--max-lag",
+            "2",
+            "--no-plot",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    summary = _extract_json(result.output)
+    assert summary["algorithm"] == "cdnots"
+    assert "edges" in summary and isinstance(summary["edges"], list)
+    for e in summary["edges"]:
+        assert set(("source", "target", "lag", "pvalue")) <= set(e)
+    # artifacts written to -o dir
+    assert any(
+        os.path.exists(os.path.join(root, "estimated_graph.npy"))
+        for root, _, _ in os.walk("out")
+    )
 
 
 if __name__ == "__main__":

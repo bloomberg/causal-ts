@@ -15,7 +15,7 @@ inflates false positives. The rule is ``impute_kwargs["pooling"]``
 ``"rubin"`` (the ``"auto"`` choice): Rubin's rules combine a point estimate
 and its sampling variance, so only tests that expose both qualify:
 
-- ``ParCorrGPU``: the Fisher z of the partial correlation, within variance
+- ``ParCorr``: the Fisher z of the partial correlation, within variance
   ``1/(n-k-3)``, Barnard-Rubin degrees of freedom from the residual df
   ``n-k-2`` of the partial-correlation t-test.
 - ``GCM`` and ``PCM``: the mean residual product and its squared (HAC or
@@ -202,16 +202,16 @@ def mi_pooling_family(test):
     (see :func:`resolve_mi_pool` for the p-value rules).
     """
     from .gcm import GCM
-    from .parcorr_gpu import ParCorrGPU
+    from .parcorr import ParCorr
     from .pcm import PCM
 
-    if isinstance(test, ParCorrGPU):
+    if isinstance(test, ParCorr):
         return "fisher_z"
     if isinstance(test, (GCM, PCM)):
         return "moment"
     raise NotImplementedError(
         f"Rubin pooling is not available for {type(test).__name__}: it needs a "
-        "point estimate and its sampling variance, which only ParCorrGPU "
+        "point estimate and its sampling variance, which only ParCorr "
         "(Fisher z), GCM and PCM (mean residual product) expose."
     )
 
@@ -220,16 +220,18 @@ def mi_pooling_family(test):
 POOLING_RULES = ("auto", "rubin", "d2", "licht_rubin")
 
 #: Test classes whose p-values may be pooled (``"d2"`` / ``"licht_rubin"``):
-#: the ones the MINL calibration study ran. Exact class names only, so a
-#: subclass that computes its p-values differently (e.g. the discrete-aware
-#: ``CMIknnMixedGPU``) is not accepted unchecked.
+#: the ones the MINL calibration study ran, and ``CMIknn`` (registry name
+#: ``"cmiknn"``), whose shuffle test is tigramite CMIknn's, the same p-value per
+#: seed on CPU. Exact class names only, so a subclass that computes its p-values
+#: differently (e.g. the discrete-aware ``CMIknnMixed``) is not accepted
+#: unchecked.
 P_POOLED_TESTS = (
-    "KCIGPU",
-    "SplitKCIGPU",
-    "RCOTGPU",
-    "CMIKNN",
+    "KCI",
+    "SplitKCI",
+    "RCoT",
+    "CMIknn",
     "RAFTCI",
-    "DFCITGPU",
+    "DFCIT",
     "WGCM",
 )
 
@@ -237,10 +239,10 @@ P_POOLED_TESTS = (
 def resolve_mi_pool(test, pooling="auto"):
     """The pooling rule :class:`MIPooledCIT` applies to ``test``.
 
-    ``"auto"`` gives ``"rubin"`` for ``ParCorrGPU``, ``GCM`` and ``PCM``, and
-    the experimental ``"d2"`` for ``KCIGPU``, ``SplitKCIGPU``, ``RCOTGPU``,
-    ``CMIKNN``, ``RAFTCI``, ``DFCITGPU`` and ``WGCM`` (which can also take the
-    experimental ``"licht_rubin"``); :class:`MIPooledCIT` warns with
+    ``"auto"`` gives ``"rubin"`` for ``ParCorr``, ``GCM`` and ``PCM``, and
+    the experimental ``"d2"`` for ``KCI``, ``SplitKCI``, ``RCoT``,
+    ``CMIknn``, ``RAFTCI``, ``DFCIT`` and ``WGCM`` (which
+    can also take the experimental ``"licht_rubin"``); :class:`MIPooledCIT` warns with
     :class:`ExperimentalMIPoolingWarning` whenever a p-value rule is used. A
     pooled p-value is only as calibrated as the imputation model, see
     :func:`causalts.imputation.mi_impute`. Rubin-capable tests keep Rubin's
@@ -265,10 +267,12 @@ def resolve_mi_pool(test, pooling="auto"):
                 f"or 'rubin'), not {pooling!r}"
             )
         return "rubin"
-    if name not in P_POOLED_TESTS:
+    # causal-ts classes only: tigramite has a CMIknn too, with another null
+    module = type(test).__module__ or ""
+    if name not in P_POOLED_TESTS or not module.startswith("causalts."):
         raise NotImplementedError(
             f"impute='mi' is not supported with {name}: its pooled size has not "
-            "been checked. Supported: ParCorrGPU, GCM, PCM (Rubin's rules), and "
+            "been checked. Supported: ParCorr, GCM, PCM (Rubin's rules), and "
             f"{', '.join(P_POOLED_TESTS)} (pooling='d2' or 'licht_rubin', "
             "experimental). Use one of those, or per-test complete case "
             "(impute=None, or impute='pairwise_complete' for PCMCI/PCMCI+)."
@@ -302,6 +306,8 @@ def pool_pvalues(pvalues, rule):
         statistics; D2 assumes a chi-square statistic with known df); both are
         experimental and were checked only by simulation.
 
+    Notes
+    -----
     Every rule returns ``p`` itself when all ``p_k`` equal ``p``. An exact 0
     alongside positive p-values is treated as "below resolution" and floored at
     ``min(smallest positive p_k, 1e-3)`` before pooling; an exact 1 alongside
@@ -318,7 +324,7 @@ def pool_pvalues(pvalues, rule):
         )
     floored = raw.copy()
     if (floored == 0).any() and (floored > 0).any():
-        # An exact 0 (a finite permutation null, e.g. CMIKNN's shuffle test, or
+        # An exact 0 (a finite permutation null, e.g. CMIknn's shuffle test, or
         # an underflowed tail) means "below the test's resolution". Mapped to the
         # smallest float it would be an outlier that inflates the between-copy
         # spread, so copies that all reject could pool to a non-rejection.
@@ -386,7 +392,7 @@ class MIPooledCIT(CIT_Base):
         Imputation seed; recorded in the cache key and ``param_hash``.
     pooling : str
         One of :data:`POOLING_RULES`, resolved by :func:`resolve_mi_pool`:
-        ``"auto"`` / ``"rubin"`` for ``ParCorrGPU``, ``GCM``, ``PCM``;
+        ``"auto"`` / ``"rubin"`` for ``ParCorr``, ``GCM``, ``PCM``;
         ``"auto"`` (D2) / ``"d2"`` / ``"licht_rubin"`` (experimental, with an
         :class:`ExperimentalMIPoolingWarning`) for the nonlinear tests in
         :data:`P_POOLED_TESTS`. The resolved rule is :attr:`pooling`; its
@@ -394,6 +400,8 @@ class MIPooledCIT(CIT_Base):
         ``"licht_rubin"``) is :attr:`pooling_name`. For RCoT and CMIknn
         ``M=20`` gave more power than 10.
 
+    Notes
+    -----
     Data are assigned with :meth:`set_mi_data`, never ``.data = ...``: the
     algorithm must build each copy with its own embedding, and a bare
     assignment would leave the copies out of step with the observed array.
@@ -407,7 +415,7 @@ class MIPooledCIT(CIT_Base):
     the wrapper reproduces the base test exactly. For ``GCM`` / ``PCM`` the
     answers must agree in the estimate and its variance as well as in
     ``(p, stat)``: equal statistics do not imply equal moments. Otherwise
-    with Rubin's rules ``ParCorrGPU`` is pooled on Fisher z (within variance
+    with Rubin's rules ``ParCorr`` is pooled on Fisher z (within variance
     ``1/(n-k-3)``, Barnard-Rubin degrees
     of freedom from the residual df ``n-k-2``), and ``GCM`` / ``PCM`` on their
     mean residual product with its per-copy squared standard error (normal
@@ -597,7 +605,7 @@ class MIPooledCIT(CIT_Base):
         self._has_nan = bool(np.isnan(observed).any())
         for base, c in zip(self._bases, copies):
             base.data = c
-            # A ParCorrGPU built on the data with gaps turned batching off;
+            # A ParCorr built on the data with gaps turned batching off;
             # the completed copies have none, so honour the original request.
             if getattr(base, "batching_requested", False):
                 base.enable_batching = True

@@ -12,11 +12,13 @@ from __future__ import print_function
 import copy
 import itertools
 import math
+import warnings
 from collections import defaultdict
 
 import numpy as np
 import scipy.sparse
 import scipy.sparse.linalg
+from scipy.special import logsumexp
 
 
 def _generate_noise(covar_matrix, time=1000, use_inverse=False):
@@ -33,7 +35,7 @@ def _generate_noise(covar_matrix, time=1000, use_inverse=False):
         Negate the off-diagonal elements and invert the covariance matrix
         before use
 
-    return_eigenvectors
+    Returns
     -------
     noise : array
         Random noise generated according to covar_matrix
@@ -103,14 +105,16 @@ def _check_stability(graph):
 
 def _check_initial_values(initial_values, shape):
     """
-    Raises a AssertionError if the input initial values:
+    Raises an AssertionError if the input initial values:
         * Are not a numpy array OR
         * Do not have the shape (n_nodes, max_delay+1)
 
     Parameters
     ----------
-    graph : array
-        Lagged connectivity matrices. Shape is (n_nodes, n_nodes, max_delay+1)
+    initial_values : numpy.ndarray
+        Initial values for each node.
+    shape : tuple
+        Required shape, (n_nodes, max_delay+1).
     """
     # Ensure it is a numpy array
     assert isinstance(
@@ -500,6 +504,12 @@ def var_process(
     true_parent_neighbor : dict
         Dictionary of lists of tuples.  The dictionary is keyed by node ID, the
         list stores the tuple values (parent_node_id, time_lag)
+
+    Raises
+    ------
+    AssertionError
+        If the lagged coefficients give a non-stationary process. The check is
+        an ``assert`` statement, so ``python -O`` skips it.
     """
     # Check the input parents_neighbors_coeffs dictionary for sanity
     _check_parent_neighbor(parents_neighbors_coeffs)
@@ -646,10 +656,10 @@ def structural_causal_process(
               c^i_{\\tau} f^i_{\\tau}(X^i_{t-\\tau})
 
     Links have the format ``{0:[((i, -tau), coeff, func),...], 1:[...],
-    ...}`` where ``func`` can be an arbitrary (nonlinear) function provided
-    as a python callable with one argument and coeff is the multiplication
-    factor. The noise distributions of :math:`\\eta^j` can be specified in
-    ``noises``.
+    ...}`` where ``func`` is a key into ``func_map``, whose value is the
+    (possibly nonlinear) Python callable of one argument, and ``coeff`` is the
+    multiplication factor. The noise distributions of :math:`\\eta^j` can be
+    specified in ``noises``.
 
     Through the parameters ``intervention`` and ``intervention_type`` the model
     can also be generated with intervened variables.
@@ -658,35 +668,49 @@ def structural_causal_process(
     ----------
     links : dict
         Dictionary of format: {0:[((i, -tau), coeff, func),...], 1:[...],
-        ...} for all variables where i must be in [0..N-1] and tau >= 0 with
-        number of variables N. coeff must be a float and func a python
-        callable of one argument.
+        ...} with one key per variable ``0..N-1``, where ``i`` must be in
+        [0..N-1] and ``-tau`` is a non-positive Python ``int`` (``tau >= 0``).
+        ``coeff`` must be a float (a Python or NumPy float; an ``int`` such as
+        ``1`` is rejected) and ``func`` a key of ``func_map``, not the
+        callable itself.
     T : int
         Sample size.
-    noises : list of callables or array, optional (default: 'np.random.randn')
-        Random distribution function that is called with noises[j](T). If an array,
-        it must be of shape ((transient_fraction + 1)*T, N).
-    intervention : dict
+    noises : list of callables or array, optional
+        One callable per variable, called as ``noises[j](n)`` with
+        ``n = T + floor(transient_fraction * T)`` and returning ``n`` draws.
+        If an array, it must have shape ``(T + floor(transient_fraction * T),
+        N)``. Default: standard normal draws from a
+        ``np.random.RandomState(seed)``.
+    func_map : dict
+        Required (``None`` raises ``ValueError``). Maps each ``func`` key used
+        in ``links`` to a callable of one argument, e.g.
+        ``{"linear": lambda x: x}``.
+    intervention : dict, optional
         Dictionary of format: {1:np.array, ...} containing only keys of intervened
         variables with the value being the array of length T with interventional values.
         Set values to np.nan to leave specific time points of a variable un-intervened.
+        The first ``max_lag`` rows of the full series (transient included) are
+        initial conditions, left as pure noise, so an intervention value that
+        falls on them is not applied (with a ``UserWarning``); this concerns
+        the first ``max_lag - floor(transient_fraction * T)`` returned rows,
+        if any.
     intervention_type : str or dict
         Dictionary of format: {1:'hard',  3:'soft', ...} to specify whether intervention is
         hard (set value) or soft (add value) for variable j. If str, all interventions have
         the same type.
     transient_fraction : float
-        Added percentage of T used as a transient. In total a realization of length
-        (transient_fraction + 1)*T will be generated, but then transient_fraction*T will be
-        cut off.
+        Added fraction of T used as a transient. In total a realization of length
+        ``T + floor(transient_fraction * T)`` is generated, and the first
+        ``floor(transient_fraction * T)`` rows are cut off.
     seed : int, optional (default: None)
         Random seed.
 
     Returns
     -------
-    data : array-like
-        Data generated from this process, shape (T, N).
+    data : numpy.ndarray
+        Data generated from this process, ``float32``, shape (T, N).
     nonvalid : bool
-        Indicates whether data has NaNs or infinities.
+        True if data has NaNs or infinities.
 
     """
     random_state = np.random.RandomState(seed)
@@ -752,6 +776,26 @@ def structural_causal_process(
 
     transient = int(math.floor(transient_fraction * T))
 
+    if intervention is not None and max_lag > transient:
+        # Rows before max_lag are initial conditions and never visited by the
+        # loop below, so intervention values there are not applied.
+        n_skip = min(max_lag - transient, T)
+        skipped = sorted(
+            j
+            for j in intervention
+            if not np.all(np.isnan(np.asarray(intervention[j][:n_skip], dtype=float)))
+        )
+        if skipped:
+            warnings.warn(
+                f"Intervention values in the first {n_skip} returned row(s) are "
+                f"not applied (variables {skipped}): rows before max_lag="
+                f"{max_lag} of the full series are initial conditions, and the "
+                f"transient ({transient} rows) does not cover them. Raise "
+                "transient_fraction, or set those entries to np.nan.",
+                UserWarning,
+                stacklevel=2,
+            )
+
     data = np.zeros((T + transient, N), dtype="float32")
     for j in range(N):
         if isinstance(noises, np.ndarray):
@@ -786,6 +830,459 @@ def structural_causal_process(
     nonvalid = np.any(np.isnan(data)) or np.any(np.isinf(data))
 
     return data, nonvalid
+
+
+# ---------------------------------------------------------------------------
+# Noise / mechanism regimes for robustness evaluation.
+#
+# Each regime draws mean-zero noise with unit variance by default, so a
+# comparison across regimes isolates the *shape* of the noise rather than its
+# scale. The two exceptions are deliberate: ``heteroscedastic`` and
+# ``history_dependent`` modulate their own variance, which is the property
+# being tested. ``simulate_scp_with_noise`` uses this package's link format,
+# ``{j: [((i, -lag), coeff, func_name_or_callable), ...]}``.
+# ---------------------------------------------------------------------------
+
+NOISE_REGIMES = (
+    "gaussian",  # control
+    "laplace",  # non-Gaussian, heavy tails (FANTOM regime)
+    "student_t",  # non-Gaussian, very heavy tails (df=3)
+    "uniform",  # non-Gaussian, light/bounded tails
+    "exponential",  # non-Gaussian, skewed
+    "heteroscedastic",  # noise scale grows with the conditional mean (FANTOM)
+    "history_dependent",  # ARCH(1)-like: noise variance depends on the past (Rhino)
+    "pnl",  # Post-Nonlinear: x = g(f(pa)+noise), g monotone (FANTOM/PNL)
+)
+_REGIME_IDX = {r: i for i, r in enumerate(NOISE_REGIMES)}
+
+
+def _draw_noise(regime, det, prev, rng):
+    """One mean-0 noise sample for a given regime (unit-variance base except the
+    state/history-dependent regimes, whose variance is intentionally modulated)."""
+    if regime == "gaussian":
+        return rng.standard_normal()
+    if regime == "laplace":
+        return rng.laplace(0.0, 1.0 / np.sqrt(2.0))  # var 1
+    if regime == "student_t":
+        df = 3.0
+        return rng.standard_t(df) * np.sqrt((df - 2.0) / df)  # var 1, heavy tails
+    if regime == "uniform":
+        return rng.uniform(-np.sqrt(3.0), np.sqrt(3.0))  # var 1
+    if regime == "exponential":
+        return rng.exponential(1.0) - 1.0  # var 1, skewed
+    if regime == "heteroscedastic":
+        # FANTOM's location-scale SEM (Rahmani & Frossard, arXiv:2506.17065):
+        # x = f(pa) + g(pa)*eps, g>0. Here g(pa) = 0.3 + 0.7*|f(pa)|.
+        scale = 0.3 + 0.7 * min(abs(det), 5.0)
+        return rng.standard_normal() * scale
+    if regime == "history_dependent":
+        sigma = np.sqrt(0.3 + 0.5 * min(prev * prev, 25.0))  # ARCH(1), b<1 stationary
+        return rng.standard_normal() * sigma
+    if regime == "pnl":
+        return rng.standard_normal()  # g applied outside
+    raise ValueError(f"unknown noise regime: {regime!r}")
+
+
+def _g_pnl(u):
+    """Post-nonlinear distortion for the PNL model x=g(f(pa)+n) (Zhang & Hyvarinen,
+    UAI 2009). g'(u)=1+1.2*sech^2(1.5u) in (1,2.2] -> strictly monotone, invertible,
+    and visibly nonlinear across the range."""
+    return u + 0.8 * np.tanh(1.5 * u)
+
+
+def contemporaneous_order(links, N):
+    """Topological order over the lag-0 subgraph, or raise if it is cyclic.
+
+    Contemporaneous parents have to be evaluated before their children within a
+    single timestep. Returning an order (rather than skipping lag-0 links, as
+    this module used to) is what makes ``contemp_fraction`` mean anything: a
+    skipped link stays in the ground truth while contributing nothing to the
+    data, so every method is scored against an edge that cannot be found.
+    """
+    parents = {j: set() for j in range(N)}
+    for j in range(N):
+        for it, coeff, _f in links.get(j, []):
+            i, lagneg = it
+            if int(lagneg) == 0 and int(i) != j and float(coeff) != 0.0:
+                parents[j].add(int(i))
+
+    order, seen = [], set()
+    while len(order) < N:
+        ready = [j for j in range(N) if j not in seen and parents[j] <= seen]
+        if not ready:
+            raise ValueError(
+                "contemporaneous links contain a cycle; a lag-0 subgraph must "
+                "be a DAG to be simulable"
+            )
+        for j in sorted(ready):
+            order.append(j)
+            seen.add(j)
+    return order
+
+
+def simulate_scp_with_noise(
+    links, N, max_lag, T, regime, rng, func_map, noise_sd=1.0, burn_in=300
+):
+    """Step-wise SCP simulation with a configurable noise regime, reproducing
+    ``x_j(t) = sum_pa coeff*func(x_pa(t-lag)) + noise`` (or PNL: g(...+noise)).
+
+    Uses this package's link format ``{j: [((i, -lag), coeff, func), ...]}`` where
+    ``func`` is a name into ``func_map`` or a callable.
+
+    Contemporaneous (lag-0) parents ARE evaluated, in topological order within
+    each timestep. Skipping them puts lag-0 edges in the ground truth and not in
+    the sample -- an edge no method can find, scored against every method. A
+    cyclic lag-0 subgraph raises.
+
+    ``max_lag`` must be at least the largest link lag: the first
+    ``max(max_lag, 1)`` rows are initial conditions, and a longer link lag
+    reads rows before the start, which wrap around to the end of the buffer
+    (still zeros) instead of the intended past values. Such links warn.
+    """
+    resolved = {}
+    for j in range(N):
+        rp = []
+        for it, coeff, f in links.get(j, []):
+            i, lagneg = it
+            lag = -int(lagneg)
+            fn = f if callable(f) else func_map[str(f)]
+            rp.append((int(i), lag, float(coeff), fn))
+        resolved[j] = rp
+
+    longest = max((lag for rp in resolved.values() for _, lag, _, _ in rp), default=0)
+    if longest > max(max_lag, 1):
+        warnings.warn(
+            f"a link has lag {longest} > max_lag={max_lag}: the first rows of the "
+            "simulation read values before the start of the series (wrapped "
+            "around to the end of the buffer) instead of their true past. "
+            f"Pass max_lag={longest} or more.",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    order = contemporaneous_order(links, N)
+
+    Tb = T + burn_in
+    X = np.zeros((Tb, N))
+    X[: max(max_lag, 1)] = rng.standard_normal((max(max_lag, 1), N))
+    for t in range(max(max_lag, 1), Tb):
+        for j in order:
+            det = 0.0
+            for i, lag, coeff, fn in resolved[j]:
+                det += coeff * fn(X[t - lag, i])
+            n = _draw_noise(regime, det, X[t - 1, j], rng)
+            u = det + noise_sd * n
+            X[t, j] = _g_pnl(u) if regime == "pnl" else u
+    return X[burn_in:]
+
+
+def _validate_offsets(log_offset, N):
+    """One finite log-scale offset per variable, or raise."""
+    supplied = {int(j): float(v) for j, v in dict(log_offset).items()}
+    if set(supplied) != set(range(N)) or not all(
+        np.isfinite(v) for v in supplied.values()
+    ):
+        raise ValueError(
+            "log_offset must hold one finite value for each of the "
+            f"{N} variables; got {len(supplied)} entries"
+        )
+    return supplied
+
+
+def simulate_scp_with_scale_edges(
+    links,
+    scale_links,
+    N,
+    max_lag,
+    T,
+    regime,
+    rng,
+    func_map,
+    noise_sd=1.0,
+    burn_in=300,
+    interaction_links=None,
+    calibration_T=6000,
+    calibration_iters=24,
+    calibration_tol=1e-4,
+    calibration_check_tol=0.15,
+    return_offsets=False,
+    log_offset=None,
+):
+    """Simulate an SCP in which some parents act on the noise *scale* only.
+
+    Same recursion as :func:`simulate_scp_with_noise`, with one addition: each
+    effect ``j`` may have a set of *scale parents* in ``scale_links``, which
+    enter the conditional variance and not the conditional mean::
+
+        x_j(t) = f(mean parents) + sigma_j(t) * eps,
+        log sigma_j(t) = o_j + sum_s coeff_s * tanh(x_s(t - lag_s))
+
+    where ``o_j`` is not analytic: it is solved for numerically so that
+    ``E[sigma_j^2] = 1`` (see the calibration block below).
+
+    This exists because the plain ``heteroscedastic`` regime sets
+    ``g = 0.3 + 0.7*|f(pa)|`` -- the scale is a deterministic function of the
+    mean, so every edge carrying variance signal also carries mean signal and a
+    mean-based test loses nothing. A scale parent has **no** mean effect, so the
+    edge is visible only to a test sensitive to conditional variance. Such edges
+    belong in the ground truth: they are real causal edges.
+
+    **Additive in the log scale, on purpose.** The first version of this used
+    ``g = 0.3 + 0.7*min(|sum_s coeff_s * x_s|, 5)``, and every pathology it
+    produced traces to that one line:
+
+    * the aggregate was CLIPPED, so once ``|sum|`` left ``[-5, 5]`` the scale
+      was pinned at 3.8 and every scale edge into that target was exactly dead
+      -- present in the ground truth, absent from the conditional distribution.
+      Measured on an accepted seed: ``std(g) = 0`` with 100% cap occupancy.
+    * scale parents entered ONE absolute value, so they could cancel each other
+      and adding a parent could weaken or silence the ones already there. Edge
+      sets nested under ``scale_frac``; realised signal did not.
+    * ``|.|`` is even, so a parent's effect on the scale reversed sign at 0.
+
+    Each parent now contributes its own bounded additive term, so no parent can
+    silence another, nothing saturates, and raising ``scale_frac`` genuinely
+    adds signal rather than rearranging it. ``tanh`` keeps ``log sigma``
+    bounded by ``sum_s |coeff_s|``, which bounds ``sigma`` itself -- necessary
+    because an unbounded log scale is an explosive multiplicative recursion.
+    The per-target offset ``o_j`` holds ``E[sigma^2]`` at 1 so a target's
+    variance does not grow with its number of scale parents; without it,
+    scale-parent COUNT would itself be a signal.
+
+    A target with no scale parents is HOMOSCEDASTIC here, rather than falling
+    back to the mean-coupled regime. The fallback meant that raising
+    ``scale_frac`` switched each newly touched target's noise model instead of
+    only adding an edge to it, so the sweep confounded "more variance-only
+    edges" with "a different noise process".
+
+    ``scale_links`` uses the same shape as ``links``,
+    ``{j: [((i, -lag), coeff, ignored), ...]}``; the function slot is unused
+    because scale parents enter linearly in magnitude.
+
+    ``interaction_links`` optionally adds cross-parent product terms,
+    ``{j: [(((a, -la), (b, -lb)), coeff), ...]}``, contributing
+    ``coeff * tanh(x_a(t-la)) * tanh(x_b(t-lb))`` to the mean; the factors are
+    squashed because a raw product diverges. A record may carry a third
+    element, a callable ``g(u, v)``, which replaces the product (the
+    interaction add-on of :func:`generate_scp`). Every other mechanism family
+    here is additive in the parents -- ``f`` is applied to one parent at a time
+    and summed -- so no amount of choosing ``f`` produces effect modification,
+    where the influence of one driver depends on the level of another. The
+    interacting parents are already parents, so the ground-truth edge set does
+    not change: this varies the functional form, not the graph.
+    """
+    resolved = {}
+    for j in range(N):
+        rp = []
+        for it, coeff, f in links.get(j, []):
+            i, lagneg = it
+            fn = f if callable(f) else func_map[str(f)]
+            rp.append((int(i), -int(lagneg), float(coeff), fn))
+        resolved[j] = rp
+
+    resolved_inter = {}
+    for j in range(N):
+        rp = []
+        for rec in (interaction_links or {}).get(j, []):
+            (ita, itb), coeff = rec[0], rec[1]
+            g = rec[2] if len(rec) > 2 else None
+            if g is not None and not callable(g):
+                raise TypeError(f"interaction term form must be callable, got {g!r}")
+            rp.append(
+                (
+                    int(ita[0]),
+                    -int(ita[1]),
+                    int(itb[0]),
+                    -int(itb[1]),
+                    float(coeff),
+                    g,
+                )
+            )
+        resolved_inter[j] = rp
+
+    resolved_scale = {}
+    for j in range(N):
+        rp = []
+        for it, coeff, _f in scale_links.get(j, []):
+            i, lagneg = it
+            rp.append((int(i), -int(lagneg), float(coeff)))
+        resolved_scale[j] = rp
+
+    # No energy/filler machinery, and no variance/autocorrelation/count
+    # matching: all of it serves to hide a VARYING scale in-degree, which
+    # _draw_scale_edges removes by construction. It also does not work. The
+    # number of scale parents is otherwise readable off one univariate
+    # statistic -- log sigma is a sum of k terms, so the residual is a scale
+    # mixture whose excess kurtosis grows with k (d=8, T=1000, 60 seeds, 480
+    # targets: -0.02 / 1.88 / 4.81 / 8.11 for k = 0 / 1 / 2 / 3, AUC 0.999 from
+    # kurtosis alone, surviving OLS residuals and standardisation). Matching
+    # each moment in turn still leaves AUC 0.78 from E[|r/sd(r)|], a latent
+    # tanh(AR(1)) driver not sharing the law of a transformed real parent.
+    any_scale = any(resolved_scale[j] for j in range(N))
+
+    def _simulate(sim_rng, log_offset, n_steps=None):
+        steps = Tb if n_steps is None else n_steps
+        X = np.zeros((steps, N))
+        X[: max(max_lag, 1)] = sim_rng.standard_normal((max(max_lag, 1), N))
+        for t in range(max(max_lag, 1), steps):
+            for j in order:
+                det = 0.0
+                for i, lag, coeff, fn in resolved[j]:
+                    det += coeff * fn(X[t - lag, i])
+                for a, la, b, lb, coeff, g in resolved_inter[j]:
+                    if g is not None:
+                        # A bounded form from the interaction add-on.
+                        det += coeff * float(g(X[t - la, a], X[t - lb, b]))
+                        continue
+                    # Squash each factor before multiplying. A raw product of
+                    # two unbounded parents grows quadratically and diverges --
+                    # the blow-up is multiplicative, so coefficient damping
+                    # cannot rescue it. tanh bounds the term by |coeff| while
+                    # keeping the cross derivative non-zero, which is the whole
+                    # point: the effect of one parent depends on the other's
+                    # level.
+                    det += coeff * np.tanh(X[t - la, a]) * np.tanh(X[t - lb, b])
+                if resolved_scale[j]:
+                    # Additive in the log scale, one bounded term per parent,
+                    # so parents cannot cancel and nothing saturates.
+                    log_sigma = log_offset[j]
+                    for i, lag, coeff in resolved_scale[j]:
+                        log_sigma += coeff * np.tanh(X[t - lag, i])
+                    n = np.exp(log_sigma) * sim_rng.standard_normal()
+                else:
+                    n = _draw_noise(regime, det, X[t - 1, j], sim_rng)
+                u = det + noise_sd * n
+                X[t, j] = _g_pnl(u) if regime == "pnl" else u
+        return X
+
+    order = contemporaneous_order(links, N)
+    Tb = T + burn_in
+    zero = {j: 0.0 for j in range(N)}
+    if not any_scale:
+        # Validated here too, so an invalid log_offset on an interaction-only
+        # call is rejected rather than ignored.
+        if log_offset is not None:
+            _validate_offsets(log_offset, N)
+        out = _simulate(rng, zero)[burn_in:]
+        return (out, dict(zero)) if return_offsets else out
+
+    def _log_m2(C, log_offset, n_steps):
+        """log E[sigma_j^2] per target, read off the KNOWN log scale.
+
+        Not from squared realised shocks: sigma is a deterministic function of
+        the trajectory, so squaring the observed innovation only adds the
+        eps^2 Monte Carlo noise back into a quantity we can evaluate exactly.
+        Reduced with logsumexp because exp(2 * log_sigma) overflows well
+        before log_sigma does.
+        """
+        out = {}
+        for j in range(N):
+            if not resolved_scale[j]:
+                out[j] = 0.0
+                continue
+            # Drop the whole burn-in, not just max_lag. The transient is where
+            # the scale recursion is furthest from stationarity, and at the
+            # defaults it was ~300 of 2300 calibration points.
+            ls = np.full(n_steps - burn_in, log_offset[j])
+            for i, lag, coeff in resolved_scale[j]:
+                ls = ls + coeff * np.tanh(C[burn_in - lag : n_steps - lag, i])
+            out[j] = float(logsumexp(2.0 * ls) - np.log(ls.size))
+        return out
+
+    # Calibration solves a FIXED POINT, not a one-shot correction. The offsets
+    # that hold E[sigma_j^2] at 1 satisfy
+    #
+    #     o_j = -0.5 * log E_{pi(o)}[exp(2 S_j)],
+    #
+    # where the expectation is over the stationary law UNDER THOSE OFFSETS. The
+    # previous version evaluated it under the zero-offset law and took a single
+    # step. In a recursive SCP that is not a small error: changing a target's
+    # noise scale changes its trajectory, which changes the scale parents of
+    # every downstream and feedback-connected target. Measured on the one-pass
+    # version (d=8, max_lag=3, T=5000, oracle residuals), mean innovation second
+    # moment by scale in-degree 1/2/3/5 was 0.958 / 0.806 / 0.628 / 0.149
+    # against a target of 1. Since the innovation scale IS the signal-to-noise
+    # ratio, a sweep over scale_frac was mostly a sweep over SNR.
+    #
+    # Iterating the same update to convergence fixes it because each pass
+    # re-measures under the current offsets.
+    Tc = calibration_T + burn_in
+    # Dedicated streams, spawned rather than read out of the bit generator's
+    # state dict -- the old `rng.bit_generator.state["state"]["state"]` layout
+    # is PCG64-specific and raises KeyError under Philox or MT19937.
+    pilot_rng, check_rng = rng.spawn(2)
+    pilot_state = pilot_rng.bit_generator.state
+
+    # Supplied offsets skip calibration entirely. Without this the offsets
+    # stored on a bundle are archival only: replaying a bundle re-runs the
+    # numerical search, so any change to calibration_T or to the search itself
+    # silently returns different data under the same seed (measured at
+    # calibration_T 6000 -> 1000: max trajectory difference 0.502, max offset
+    # difference 0.0636). With it, a stored bundle is exactly replayable.
+    if log_offset is not None:
+        supplied = _validate_offsets(log_offset, N)
+        out = _simulate(rng, supplied)[burn_in:]
+        return (out, supplied) if return_offsets else out
+
+    log_offset = dict(zero)
+    for _ in range(calibration_iters):
+        # Same pilot stream every pass, so successive iterates differ only by
+        # the offsets and the sequence cannot wander on shock noise.
+        pilot_rng.bit_generator.state = pilot_state
+        C = _simulate(pilot_rng, log_offset, n_steps=Tc)
+        # BREAK rather than continue: a non-finite pilot otherwise reaches
+        # production with whatever offsets it holds, returning an uncalibrated
+        # sample (coefficients of 1000 give inf trajectories and offsets of
+        # exactly 0.0). The raise is deferred to the independent check below so
+        # there is a single rejection path.
+        if not np.all(np.isfinite(C)):
+            break
+        lm2 = _log_m2(C, log_offset, Tc)
+        step = {j: -0.5 * lm2[j] for j in range(N)}
+        if not all(np.isfinite(s) for s in step.values()):
+            break
+        log_offset = {j: log_offset[j] + step[j] for j in range(N)}
+        if max(abs(s) for s in step.values()) < calibration_tol:
+            break
+
+    # Confirm on an INDEPENDENT stream. The offsets were fitted on the pilot
+    # trajectory, so re-reading them there is circular; a target that is off by
+    # more than the tolerance on fresh shocks has not converged, it has fitted.
+    #
+    # calibration_check_tol is a DIVERGENCE GUARD, not a bias bound. At the true
+    # offsets, log E[sigma^2] on a finite pilot still carries Monte Carlo error,
+    # and the scale process is strongly autocorrelated, so the effective sample
+    # is far below calibration_T: the residual sits near 0.04-0.06 at in-degree
+    # 1-3 and iterating cannot drive it to zero. The tolerance catches the
+    # regime where no fixed point is reached at all -- at in-degree 5 the
+    # multiplicative recursion is near-explosive, the residual runs to 2.1 and
+    # realised E[sigma^2] reaches 9.9. What makes the benchmark valid is that
+    # the error does not grow SYSTEMATICALLY with in-degree: mean m2 is ~1.02
+    # to 1.07 across the degrees that survive, against 0.958/0.806/0.628/0.149
+    # for degree 1/2/3/5 under a single calibration pass.
+    Cv = _simulate(check_rng, log_offset, n_steps=Tc)
+    if not np.all(np.isfinite(Cv)):
+        from .synthetic_datasets import ScaleCalibrationSCPError
+
+        raise ScaleCalibrationSCPError(
+            "scale calibration produced a non-finite validation trajectory; "
+            "the scale coefficients give an explosive multiplicative recursion"
+        )
+    else:
+        lm2v = _log_m2(Cv, log_offset, Tc)
+        worst = max(abs(v) for v in lm2v.values())
+        if not np.isfinite(worst) or worst > calibration_check_tol:
+            # Deferred: synthetic_datasets imports this module at load time.
+            from .synthetic_datasets import ScaleCalibrationSCPError
+
+            raise ScaleCalibrationSCPError(
+                "scale calibration did not converge: worst |log E[sigma^2]| = "
+                f"{worst:.4f} on an independent pilot (tolerance "
+                f"{calibration_check_tol})"
+            )
+
+    out = _simulate(rng, log_offset)[burn_in:]
+    return (out, dict(log_offset)) if return_offsets else out
 
 
 def _get_minmax_lag(links):
@@ -852,7 +1349,7 @@ def links_to_graph(links, tau_max=None):
     """Helper function to convert dictionary of links to graph array format.
 
     Parameters
-    ---------
+    ----------
     links : dict
         Dictionary of form {0:[((0, -1), coeff, func), ...], 1:[...], ...}.
         Also format {0:[(0, -1), ...], 1:[...], ...} is allowed.
@@ -903,7 +1400,7 @@ def dag_to_links(dag):
     """Helper function to convert DAG graph to dictionary of parents.
 
     Parameters
-    ---------
+    ----------
     dag : array of shape (N, N, tau_max+1)
         Matrix format of graph in string format. Must be DAG.
 
@@ -925,6 +1422,31 @@ def dag_to_links(dag):
     return parents
 
 
+def check_link_budget(N, L, max_lag, n_name="N", l_name="L", default_note=""):
+    """Raise ``ValueError`` unless ``N`` variables can hold ``L`` cross links.
+
+    The limit of :func:`generate_structural_causal_process`: ``N(N-1)`` links
+    (one per ordered pair), or ``N(N-1)/2`` acyclic lag-0 links when
+    ``max_lag=0``, whatever ``contemp_fraction`` is. ``n_name`` and ``l_name``
+    name the two counts in the message, so a wrapper can report its own
+    parameter names; ``default_note`` is appended to the too-many-links message
+    only (for example, to say the count came from a default).
+    """
+    if L < 0:
+        raise ValueError(f"{l_name} must be >= 0, got {L}.")
+    if max_lag == 0:
+        max_links = N * (N - 1) // 2
+        detail = f"at most {max_links} acyclic lag-0 links with max_lag=0"
+    else:
+        max_links = N * (N - 1)
+        detail = f"at most {max_links} cross links"
+    if L > max_links:
+        raise ValueError(
+            f"{l_name}={L} cross links requested, but {n_name}={N} variables "
+            f"allow {detail}.{default_note}"
+        )
+
+
 def generate_structural_causal_process(
     N=2,
     L=1,
@@ -939,7 +1461,7 @@ def generate_structural_causal_process(
     noise_seed=None,
     seed=None,
 ):
-    """ "Randomly generates a structural causal process based on input characteristics.
+    """Randomly generates a structural causal process based on input characteristics.
 
     The process has the form
 
@@ -947,7 +1469,7 @@ def generate_structural_causal_process(
               c^i_{\\tau} f^i_{\\tau}(X^i_{t-\\tau})
 
     where ``j = 1, ..., N``. Here the properties of :math:`\\eta^j_t` are
-    randomly frawn from the noise parameters (see below), :math:`pa
+    randomly drawn from the noise parameters (see below), :math:`pa
     (X^j_t)` are the causal parents drawn randomly such that in total ``L``
     links occur out of which ``contemp_fraction`` are contemporaneous and
     their time lags are drawn from ``[0 or 1..max_lag]``, the
@@ -968,20 +1490,28 @@ def generate_structural_causal_process(
     and test for np.inf.
 
     Parameters
-    ---------
+    ----------
     N : int
         Number of variables.
     L : int
-        Number of cross-links between two different variables.
+        Number of cross-links between two different variables, whatever
+        ``contemp_fraction`` is. Raises ``ValueError`` if ``N`` variables
+        cannot hold ``L`` distinct links (``N(N-1)`` ordered pairs, or
+        ``N(N-1)/2`` acyclic lag-0 links when ``max_lag=0``). Links whose
+        drawn coefficient is zero are dropped.
     dependency_funcs : list
-        List of callables or strings 'linear' or 'nonlinear' for a linear and a specific nonlinear function
-        that is asymptotically linear.
+        Mechanisms a cross-link draws from, uniformly (repeat an entry to
+        weight it). Each entry is stored as given in the link's ``func`` slot,
+        so use mechanism names that ``structural_causal_process``'s
+        ``func_map`` defines (e.g. ``"lin"``).
     dependency_coeffs : list
         List of floats from which the coupling coefficients are randomly drawn.
     auto_coeffs : list
         List of floats from which the lag-1 autodependencies are randomly drawn.
     contemp_fraction : float [0., 1]
-        Fraction of the L links that are contemporaneous (lag zero).
+        Fraction of the L links that are contemporaneous (lag zero),
+        rounded down and capped at ``N(N-1)/2``; the remaining links are
+        lagged. Set to 1 when ``max_lag=0``.
     max_lag : int
         Maximum lag from which the time lags of links are drawn.
     noise_dists : list
@@ -1013,17 +1543,22 @@ def generate_structural_causal_process(
     # def linear_func(x): return x
     # def nonlinear(x): return (x + 5. * x**2 * np.exp(-x**2 / 20.))
 
+    # Outside [0, 1] the lag-0 or lagged share goes negative and slices from
+    # the end, selecting nearly every pair (N=4, L=3, 1.5 gave 11 links).
+    if not 0.0 <= contemp_fraction <= 1.0:
+        raise ValueError(f"contemp_fraction must be in [0, 1], got {contemp_fraction}.")
     if max_lag == 0:
         contemp_fraction = 1.0
 
-    if contemp_fraction > 0.0:
-        ordered_pairs = list(itertools.combinations(range(N), 2))
-        max_poss_links = min(L, len(ordered_pairs))
-        L_contemp = int(contemp_fraction * max_poss_links)
-        L_lagged = max_poss_links - L_contemp
-    else:
-        L_lagged = L
-        L_contemp = 0
+    # The total cross-link budget is L whatever contemp_fraction is. Only the
+    # contemporaneous share is capped, at one acyclic lag-0 edge per unordered
+    # pair; the rest are lagged links over the ordered pairs not already used
+    # contemporaneously. A negative L would slice from the end and select
+    # nearly every pair.
+    check_link_budget(N, L, max_lag)
+    n_unordered = N * (N - 1) // 2
+    L_contemp = min(int(contemp_fraction * L), n_unordered)
+    L_lagged = L - L_contemp
 
     # Random order
     causal_order = list(random_state.permutation(N))
@@ -1127,16 +1662,18 @@ def generate_structural_causal_process(
 
 
 def check_stationarity(links):
-    """Returns stationarity according to a unit root test.
+    """Returns whether the linear part of the process is stationary.
 
-    Assumes an at least asymptotically linear vector autoregressive process
-    without contemporaneous links.
+    True if every eigenvalue of the VAR companion matrix built from the
+    lagged coefficients has modulus below 1. Assumes an at least
+    asymptotically linear vector autoregressive process without
+    contemporaneous links (lag-0 links are ignored).
 
     Parameters
-    ---------
+    ----------
     links : dict
         Dictionary of form {0:[((0, -1), coeff, func), ...], 1:[...], ...}.
-        Also format {0:[(0, -1), ...], 1:[...], ...} is allowed.
+        The ``coeff`` and ``func`` entries are required.
 
     Returns
     -------

@@ -6,8 +6,8 @@
 The plugin path exists so someone can add an algorithm without editing the
 package. Two halves have to work: registering it (in-process decorator, or an
 entry point for the installed ``causal-ts`` command), and actually *running* it
-from ``discover`` -- which previously fell through the built-in ``if/elif``
-chain and silently wrote no graph.
+from ``discover`` rather than falling through the built-in ``if/elif`` chain
+and silently writing no graph.
 """
 
 import warnings
@@ -216,8 +216,8 @@ def test_cli_offers_installed_plugin(cli_with_plugin):
 
 
 def test_cli_runs_plugin_and_writes_a_graph(cli_with_plugin, csv, tmp_path):
-    """Regression: discover used to fall through the built-in chain, report
-    success, and write summary.json with no graph at all."""
+    """discover must not fall through the built-in chain, report success, and
+    write summary.json with no graph at all."""
     cli_main, name = cli_with_plugin
     out = tmp_path / "out"
     result = CliRunner().invoke(
@@ -274,10 +274,9 @@ def test_cli_still_rejects_unknown_algorithm(csv, tmp_path):
 def test_cli_validate_rejects_plugin(cli_with_plugin, csv, tmp_path):
     """--validate must not silently annotate a plugin with CEDAR's persistence.
 
-    Regression for a review finding: the bootstrap re-discovery closure only
-    special-cases cdnots/cdnots+ and otherwise falls through to CEDAR -- fine
-    for built-ins (nothing else used to reach it), but wrong for a plugin now
-    that the else-branch makes it reachable there too.
+    The bootstrap re-discovery closure only special-cases cdnots/cdnots+ and
+    otherwise falls through to CEDAR -- correct for built-ins, but wrong for a
+    plugin, which the else-branch also routes there.
     """
     cli_main, name = cli_with_plugin
     result = CliRunner().invoke(
@@ -303,7 +302,7 @@ def test_cli_validate_rejects_plugin(cli_with_plugin, csv, tmp_path):
 
 @pytest.mark.parametrize("algorithm", ["cdnots", "cedar"])
 def test_cli_builtins_unaffected(algorithm, csv, tmp_path):
-    """The new else-branch must not capture any built-in."""
+    """The plugin else-branch must not capture any built-in."""
     out = tmp_path / algorithm.replace("+", "p")
     result = CliRunner().invoke(
         main,
@@ -325,7 +324,7 @@ def test_cli_builtins_unaffected(algorithm, csv, tmp_path):
 
 # ── discover_df dispatch (Python twin of the CLI) ────────────────────────────
 def test_discover_df_runs_registered_plugin(data):
-    """discover_df used to reject plugins its own CLI already ran."""
+    """discover_df runs the plugins that its own CLI runs."""
     from causalts.inspection import discover_df
 
     received = {}
@@ -372,3 +371,147 @@ if __name__ == "__main__":
     import sys
 
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+def _stub_with_c_row(df, ci_test=None, max_lag=2, **kwargs):
+    """A plugin whose graph has one C row past the data columns (unnamed)."""
+    d = df.shape[1]
+    graph = np.zeros((d + 1, d + 1, max_lag + 1), dtype=np.int8)
+    graph[d, 0, 0] = 1
+    return _StubResult(graph, df, list(df.columns))
+
+
+def test_cli_report_for_plugin_with_unnamed_c_rows(entry_points, csv, tmp_path):
+    import importlib
+
+    import causalts.cli as cli_module
+
+    entry_points([_FakeEntryPoint("ep_c_algo", lambda: _stub_with_c_row)])
+    cli = importlib.reload(cli_module)
+    try:
+        report = tmp_path / "r.html"
+        result = CliRunner().invoke(
+            cli.main,
+            [
+                "-o",
+                str(tmp_path / "o"),
+                "-q",
+                "discover",
+                csv,
+                "--algorithm",
+                "ep_c_algo",
+                "--max-lag",
+                "2",
+                "--report",
+                str(report),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert report.exists(), result.output
+        import json
+
+        summary = json.loads(next((tmp_path / "o").glob("*/summary.json")).read_text())
+        labels = set(summary["c_node_labels"])
+        c_edges = [e for e in summary["edges"] if e.get("c_node")]
+        assert c_edges and all(e["source"] in labels for e in c_edges)
+    finally:
+        algorithms._entry_points_loaded = False
+        algorithms._ALGO_REGISTRY.pop("ep_c_algo", None)
+        algorithms._ENTRY_POINT_REGISTRY.clear()
+        importlib.reload(cli_module)
+
+
+def _stub_weighted(df, ci_test=None, max_lag=2, dtype=float, **kwargs):
+    """A plugin whose cg_tig holds weights and NaN rather than 0/1."""
+    d = df.shape[1]
+    graph = np.zeros((d, d, max_lag + 1), dtype=dtype)
+    graph[0, 1, 1] = 0.7
+    graph[2, 3, 1] = np.nan
+    return _StubResult(graph, df, list(df.columns))
+
+
+@pytest.mark.parametrize("dtype", [float, object, complex])
+def test_cli_report_for_plugin_with_weighted_graph(entry_points, csv, tmp_path, dtype):
+    import functools
+    import importlib
+
+    import causalts.cli as cli_module
+
+    algo = functools.partial(_stub_weighted, dtype=dtype)
+    entry_points([_FakeEntryPoint("ep_w_algo", lambda: algo)])
+    cli = importlib.reload(cli_module)
+    try:
+        report = tmp_path / "r.html"
+        result = CliRunner().invoke(
+            cli.main,
+            [
+                "-o",
+                str(tmp_path / "o"),
+                "-q",
+                "discover",
+                csv,
+                "--algorithm",
+                "ep_w_algo",
+                "--max-lag",
+                "2",
+                "--report",
+                str(report),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert report.exists(), result.output
+        import json
+
+        summary = json.loads(next((tmp_path / "o").glob("*/summary.json")).read_text())
+        cells = {(e["source"], e["target"], e["lag"]) for e in summary["edges"]}
+        assert cells == {("X0", "X1", 1)}  # the 0.7 weight; the NaN cell is no edge
+        assert summary["n_edges"] == summary["diagnostics"]["n_edges"] == 1
+        saved = next((tmp_path / "o").glob("*/estimated_graph.npy"))
+        assert np.load(saved, allow_pickle=False).dtype.kind in "fc"
+        html = report.read_text(encoding="utf-8")
+        assert "X2" not in html.split("Edge table")[-1].split("</table>")[0]
+    finally:
+        algorithms._entry_points_loaded = False
+        algorithms._ALGO_REGISTRY.pop("ep_w_algo", None)
+        algorithms._ENTRY_POINT_REGISTRY.clear()
+        importlib.reload(cli_module)
+
+
+@pytest.mark.parametrize("dtype", [float, object, complex])
+def test_to_marks_reads_nan_and_weights_like_the_cli(data, dtype):
+    res = _stub_weighted(data, dtype=dtype)
+    marks = res.to_marks()
+    assert marks[0, 1, 1] == "-->" and marks[2, 3, 1] == ""
+
+
+@pytest.mark.parametrize("dtype", [float, object, complex])
+def test_plot_draws_the_same_edges_as_to_marks(data, dtype):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from causalts.plotting import _core
+
+    seen = {}
+    real = _core.plot_graph
+
+    def spy(graph, *a, **k):
+        seen["graph"] = graph
+        return real(graph, *a, **k)
+
+    res = _stub_weighted(data, dtype=dtype)
+    _core.plot_graph = spy
+    try:
+        res.plot()
+    finally:
+        _core.plot_graph = real
+    g = np.asarray(seen["graph"])
+    assert g[0, 1, 1] and not g[2, 3, 1]
+
+
+@pytest.mark.parametrize("dtype", [float, object, complex])
+@pytest.mark.parametrize("undirected", ["drop", "bidirected"])
+def test_to_binary_drops_nan_cells(data, undirected, dtype):
+    res = _stub_weighted(data, dtype=dtype)
+    g = res.to_binary(undirected=undirected)
+    assert g[0, 1, 1] and not g[2, 3, 1]
+    assert set(np.unique(g).tolist()) <= {0, 1}

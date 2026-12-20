@@ -194,3 +194,6 @@ cython_debug/
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 .venv-docsfix/
+
+# Output of causalts/synthetic_data/synthetic_data.ipynb (graphs + parquet) -- never committed.
+**/data/simulated_autoregressive/

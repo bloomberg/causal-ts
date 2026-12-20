@@ -22,7 +22,7 @@ def _lagged_chain(T=500, seed=0):
 
 
 def test_pc_stable_returns_the_discovered_parents():
-    """run_pc_stable returns a parents dict, which was read as no edges."""
+    """``run_pc_stable`` returns a parents dict, which was read as no edges."""
     G, info = run_tigramite(
         _lagged_chain(), method="pc_stable", tau_max=2, ci_test="parcorr"
     )

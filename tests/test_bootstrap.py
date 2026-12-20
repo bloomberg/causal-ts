@@ -3,6 +3,8 @@
 
 """Tests for ``temporal_bootstrap``."""
 
+import types
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -102,9 +104,11 @@ def test_partly_failing_discovery_fn_records_errors():
             raise RuntimeError("boom")
         return np.zeros((2, 2, 2))
 
-    r = temporal_bootstrap(
-        _df(), flaky, n_bootstrap=9, window_frac=0.5, seed=3, show_progress=False
-    )
+    # Failed windows now warn; the result is unchanged.
+    with pytest.warns(UserWarning, match="3 of 9 runs failed.*RuntimeError: boom"):
+        r = temporal_bootstrap(
+            _df(), flaky, n_bootstrap=9, window_frac=0.5, seed=3, show_progress=False
+        )
 
     assert r["n_success"] == 6
     assert r["n_errors"] == 3
@@ -177,10 +181,12 @@ def _window_fn_failing_on_run(fail_on):
 
 def test_retain_graphs_false_matches_default_persistence():
     kwargs = dict(n_bootstrap=7, window_frac=0.5, seed=5, show_progress=False)
-    full = temporal_bootstrap(_df(), _window_fn_failing_on_run(3), **kwargs)
-    lean = temporal_bootstrap(
-        _df(), _window_fn_failing_on_run(3), retain_graphs=False, **kwargs
-    )
+    with pytest.warns(UserWarning, match="1 of 7 runs failed"):
+        full = temporal_bootstrap(_df(), _window_fn_failing_on_run(3), **kwargs)
+    with pytest.warns(UserWarning, match="1 of 7 runs failed"):
+        lean = temporal_bootstrap(
+            _df(), _window_fn_failing_on_run(3), retain_graphs=False, **kwargs
+        )
 
     assert lean["graphs"] is None
     assert len(full["graphs"]) == 6
@@ -244,3 +250,104 @@ def test_retain_graphs_false_mismatched_output_shapes_raise_clear_error():
             show_progress=False,
             retain_graphs=False,
         )
+
+
+def test_no_failure_warning_when_every_run_succeeds():
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        temporal_bootstrap(_df(), _const_fn(), n_bootstrap=3, show_progress=False)
+
+
+@pytest.mark.parametrize(
+    "output, name",
+    [
+        (types.SimpleNamespace(cg_tig=np.zeros((2, 2, 2))), "SimpleNamespace"),
+        (None, "NoneType"),
+    ],
+)
+def test_non_array_output_raises_clear_type_error(output, name):
+    """Returning the result object failed with "unsupported operand"."""
+    with pytest.raises(TypeError, match=f"it returned {name}.*result.cg_tig"):
+        temporal_bootstrap(_df(), lambda w: output, n_bootstrap=2, show_progress=False)
+
+
+def test_object_array_of_numbers_still_averages():
+    """Unchanged: an object-dtype array of numbers averages as before."""
+    r = temporal_bootstrap(
+        _df(),
+        lambda w: np.array([[1, 0], [0, 1]], dtype=object),
+        n_bootstrap=2,
+        show_progress=False,
+    )
+    assert np.allclose(np.asarray(r["persistence"], dtype=float), np.eye(2))
+
+
+def test_all_failed_message_has_no_output_hint_for_other_errors():
+    def always_fail(window):
+        raise RuntimeError("nope")
+
+    with pytest.raises(RuntimeError) as info:
+        temporal_bootstrap(
+            _df(), always_fail, n_bootstrap=2, window_frac=0.5, show_progress=False
+        )
+    assert "result.cg_tig" not in str(info.value)
+    assert "nope" in str(info.value)
+
+
+def test_all_failed_message_hints_at_array_output():
+    with pytest.raises(RuntimeError, match=r"result.cg_tig rather than"):
+        temporal_bootstrap(
+            _df(),
+            lambda w: types.SimpleNamespace(),
+            n_bootstrap=2,
+            show_progress=False,
+            retain_graphs=False,
+        )
+
+
+def test_none_output_without_retained_graphs_warns_and_keeps_nan():
+    """retain_graphs=False reads None as NaN; that call succeeds, so it only warns."""
+    with pytest.warns(UserWarning, match="None is read as NaN"):
+        r = temporal_bootstrap(
+            _df(),
+            lambda w: None,
+            n_bootstrap=2,
+            show_progress=False,
+            retain_graphs=False,
+        )
+    assert np.isnan(r["persistence"])
+    assert r["n_success"] == 2
+
+
+def test_result_object_without_retained_graphs_raises_runtime_error_with_hint():
+    with pytest.raises(RuntimeError, match="result.cg_tig"):
+        temporal_bootstrap(
+            _df(),
+            lambda w: types.SimpleNamespace(cg_tig=np.zeros((2, 2, 2))),
+            n_bootstrap=2,
+            show_progress=False,
+            retain_graphs=False,
+        )
+
+
+def test_array_output_does_not_warn_about_scalars():
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for retain in (True, False):
+            temporal_bootstrap(
+                _df(),
+                _const_fn(),
+                n_bootstrap=2,
+                show_progress=False,
+                retain_graphs=retain,
+            )
+
+
+def test_numeric_scalar_output_warns_and_still_averages():
+    with pytest.warns(UserWarning, match=r"returned a scalar \(float\)"):
+        r = temporal_bootstrap(_df(), lambda w: 1.0, n_bootstrap=2, show_progress=False)
+    assert r["persistence"] == 1.0

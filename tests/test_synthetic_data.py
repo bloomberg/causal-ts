@@ -82,7 +82,7 @@ def test_scp_generator_dense():
 
 
 def _henon_reference(seed, T=200, Q=0.5, M=5):
-    """henon_chain as released (standard-normal start), pinned."""
+    """henon_chain as originally released (standard-normal start), pinned."""
     rng = np.random.default_rng(seed)
     x = rng.standard_normal((T + 2, M))
     with np.errstate(over="ignore", invalid="ignore"):
@@ -135,7 +135,7 @@ def _cross_coeffs(monkeypatch):
     return auto, cross
 
 
-# Values from the released generator: erdos_renyi / scale_free with
+# Values from the generator before its topology rewrite: erdos_renyi / scale_free with
 # seed=1, n_vars=6, T=60; rows 0, 30 and 59 of the data, and the GT edge list.
 _TOPOLOGY_REFERENCE = {
     "erdos_renyi": (
@@ -167,7 +167,7 @@ _TOPOLOGY_REFERENCE = {
 
 
 def test_topology_scp_default_is_unchanged():
-    """coef_pools='legacy' (default) reproduces the released data."""
+    """``coef_pools='legacy'`` (the default) reproduces the released data."""
     from causalts.synthetic_data import synthetic_datasets as sd
 
     for name, (rows, edges) in _TOPOLOGY_REFERENCE.items():
@@ -229,6 +229,16 @@ def test_topology_scp_rejects_unknown_coef_pools():
         topology_scp("erdos_renyi", seed=0, n_vars=5, T=50, coef_pools="new")
 
 
+def test_volatility_processes_mark_the_lag2_driver_edge():
+    """The variance uses |D[t-1] - D[t-2]|, so D drives at lags 1 and 2."""
+    from causalts.synthetic_data.process_datasets import proc_mixed, proc_volatility
+
+    g = proc_volatility(seed=0, T=50)["ground_truth"]  # D, X0, X1, X2
+    assert g[0, 1, 1] and g[0, 1, 2] and g[0, 2, 1] and g[0, 2, 2]
+    g = proc_mixed(seed=0, T=50)["ground_truth"]
+    assert g[0, 1, 1] and g[0, 1, 2] and g[0, 2, 1] and g[0, 2, 2]
+
+
 _EXPECTED_REGISTERED_DATASETS = [
     "confounded_trends",
     "ercot_weather",
@@ -247,6 +257,7 @@ _EXPECTED_REGISTERED_DATASETS = [
     "scale_free_dense",
     "small_world",
     "small_world_dense",
+    "tutorial",
 ]
 
 

@@ -13,6 +13,9 @@
 # ---
 
 # %% [markdown]
+# [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bloomberg/causal-ts/blob/main/examples/subsampling.ipynb)
+
+# %% [markdown]
 # # Detecting Temporal Subsampling / Aggregation
 #
 # Many real time series are observed **more slowly than the process actually evolves** — daily snapshots of a system with intraday dynamics, monthly macro data, etc. When a fast VAR(1) process with *contemporaneously independent* innovations is subsampled, the innovations of the slow series become an **aggregate over skipped steps**, which makes the VAR residuals **contemporaneously correlated** across variables (Gong et al., ICML 2015).
@@ -28,6 +31,12 @@
 # ## Setup — a fast VAR(1) we can subsample
 #
 # We simulate a stable VAR(1) with i.i.d. (contemporaneously independent) Student-t innovations, then observe it at different sampling rates `k`.
+
+# %% active="ipynb"
+# # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
+# import sys
+# if "google.colab" in sys.modules:
+#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings
@@ -73,7 +82,6 @@ def subsample(X, k):
 
 fast = generate_fast(d=5, T=12000, seed=0)
 print("fast series shape:", fast.shape)
-
 
 # %% [markdown]
 # ## 1. A genuinely fast-sampled series is NOT flagged

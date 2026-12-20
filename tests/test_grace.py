@@ -6,7 +6,9 @@
 import numpy as np
 import pandas as pd
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("pytorch_lightning")
 
 from causalts.grace.gated_discovery import (
     GatedCausalDiscovery,
@@ -18,6 +20,16 @@ from causalts.grace.gated_discovery import (
 )
 
 DEVICE = "cpu"
+
+
+def test_static_model_params_match_the_model_signature():
+    """REAP checks model_kwargs against _MODEL_PARAMS when torch is missing."""
+    import inspect
+
+    from causalts.grace.gated_discovery import _MODEL_PARAMS
+
+    sig = set(inspect.signature(GatedCausalDiscovery.__init__).parameters)
+    assert _MODEL_PARAMS == sig - {"self", "kwargs"}
 
 
 def test_prepare_data(small_df):
@@ -574,3 +586,63 @@ def test_rank_transform_warns_on_detected_discrete(small_df, monkeypatch):
     )
     with pytest.warns(UserWarning, match="Detected discrete columns"):
         run_cdnots_gated(df=df, max_lag=1, max_epochs=1, device="cpu", verbose=False)
+
+
+def test_neural_names_stay_importable_from_gated_discovery():
+    """Pickles made before the split refer to these names in gated_discovery."""
+    import causalts.grace._neural as nn_mod
+    import causalts.grace.gated_discovery as gd
+
+    for name in gd._NEURAL_NAMES:
+        assert getattr(gd, name) is getattr(nn_mod, name), name
+
+
+class _Reached(Exception):
+    """Raised by a patched collaborator to prove the training loop used it."""
+
+
+def _raiser(*args, **kwargs):
+    raise _Reached
+
+
+@pytest.mark.parametrize(
+    "name", ["GatedCausalDiscovery", "Trainer", "DataLoader", "_detect_accelerator"]
+)
+def test_patching_gated_discovery_reaches_compute_lambda_cv(small_df, name):
+    """These names used to be defined in gated_discovery, so patching them there
+    must keep reaching the training loop that moved to _neural."""
+    from unittest.mock import patch
+
+    import causalts.grace.gated_discovery as gd
+
+    ds = prepare_data(small_df, max_lag=1)
+    d = small_df.shape[1]
+    with patch.object(gd, name, _raiser):
+        with pytest.raises(_Reached):
+            gd.compute_lambda_cv(
+                ds,
+                num_vars=d,
+                max_lag=1,
+                skeleton=np.ones((d, d, 2)),
+                n_lambdas=1,
+                max_epochs=1,
+                warm_start_epochs=0,
+                verbose=False,
+            )
+
+
+@pytest.mark.parametrize(
+    "name", ["GatedCausalDiscovery", "Trainer", "DataLoader", "_detect_accelerator"]
+)
+def test_patching_gated_discovery_reaches_stability_selector(small_df, name):
+    from unittest.mock import patch
+
+    import causalts.grace.gated_discovery as gd
+
+    ds = prepare_data(small_df, max_lag=1)
+    sel = gd.StabilitySelector(
+        num_vars=small_df.shape[1], max_lag=1, lambda_grid=np.array([0.1])
+    )
+    with patch.object(gd, name, _raiser):
+        with pytest.raises(_Reached):
+            sel.run(ds, max_epochs=1, verbose=False)
