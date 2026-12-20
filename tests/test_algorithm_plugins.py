@@ -266,52 +266,77 @@ def _raise_marks(self):
     raise NotImplementedError("no marks here")
 
 
+def _bad_grammar_marks(self):
+    marks = CausalResult.to_marks(self)
+    marks[marks == "-->"] = "->"
+    return marks
+
+
 @pytest.mark.parametrize(
     "to_marks, warning",
     [
         (_raise_marks, "could not compute edge marks: no marks here"),
-        (lambda self: None, "edge marks have dtype object"),
-        (lambda self: np.full((2, 2, 1), "-->"), "edge marks have dtype <U3 and shape"),
+        (lambda self: None, "edge marks not saved: dtype object"),
+        (lambda self: np.full((2, 2, 1), "-->"), "edge marks not saved: shape"),
+        (_bad_grammar_marks, "edge marks not saved: unknown edge mark"),
     ],
-    ids=["raises", "none", "wrong-shape"],
+    ids=["raises", "none", "wrong-shape", "bad-grammar"],
 )
 def test_cli_plugin_without_usable_marks_still_runs(
     entry_points, csv, tmp_path, to_marks, warning
 ):
     """A plugin result with no usable to_marks() gets a warning, not a crash
     or an edge_marks.npy that downstream commands cannot read."""
-    import importlib
-    import json
-
-    import causalts.cli as cli_module
-
-    result_cls = type("_BadMarksResult", (_StubResult,), {"to_marks": to_marks})
-
-    def _algo(df, ci_test=None, max_lag=2, **kwargs):
-        res = _stub_algorithm(df, ci_test, max_lag)
-        return result_cls(res.cg_tig, df, res.var_names)
-
-    entry_points([_FakeEntryPoint("nomarks_algo", lambda: _algo)])
-    cli_main = importlib.reload(cli_module).main
-    try:
-        out = tmp_path / "o"
-        result = CliRunner().invoke(
-            cli_main,
-            ["-o", str(out), "discover", csv, "-a", "nomarks_algo", "--json"],
-        )
-    finally:
-        algorithms._entry_points_loaded = False
-        algorithms._ALGO_REGISTRY.pop("nomarks_algo", None)
-        algorithms._ENTRY_POINT_REGISTRY.clear()
-        importlib.reload(cli_module)
-    assert result.exit_code == 0, result.output
+    out = tmp_path / "o"
+    result, payload = _run_marks_plugin(entry_points, csv, out, to_marks)
     assert warning in result.output
-    payload = json.loads(result.output[result.output.index('{\n  "algorithm"') :])
     assert "edge_marks" not in payload["output_files"]
     assert not list(out.glob("*/edge_marks.npy"))
     assert payload["edges"] == [
         {"source": "X0", "target": "X1", "lag": 1, "pvalue": None}
     ]
+
+
+def test_cli_plugin_bytes_marks_are_decoded(entry_points, csv, tmp_path):
+    out = tmp_path / "o"
+    _, payload = _run_marks_plugin(
+        entry_points, csv, out, lambda self: CausalResult.to_marks(self).astype("S3")
+    )
+    (path,) = out.glob("*/edge_marks.npy")
+    assert np.load(path).dtype.kind == "U"
+    assert payload["edges"][0]["mark"] == "-->"
+    assert "unresolved_links" not in payload
+    assert payload["diagnostics"]["empty"] is False
+
+
+def _run_marks_plugin(entry_points, csv, out, to_marks):
+    """Run discover --json on the stub plugin with the given to_marks()."""
+    import importlib
+    import json
+
+    import causalts.cli as cli_module
+
+    result_cls = type("_MarksResult", (_StubResult,), {"to_marks": to_marks})
+
+    def _algo(df, ci_test=None, max_lag=2, **kwargs):
+        res = _stub_algorithm(df, ci_test, max_lag)
+        return result_cls(res.cg_tig, df, res.var_names)
+
+    entry_points([_FakeEntryPoint("marks_algo", lambda: _algo)])
+    cli_main = importlib.reload(cli_module).main
+    try:
+        result = CliRunner().invoke(
+            cli_main,
+            ["-o", str(out), "discover", csv, "-a", "marks_algo", "--json"],
+        )
+    finally:
+        algorithms._entry_points_loaded = False
+        algorithms._ALGO_REGISTRY.pop("marks_algo", None)
+        algorithms._ENTRY_POINT_REGISTRY.clear()
+        importlib.reload(cli_module)
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output[result.output.index('{\n  "algorithm"') :])
+    return result, payload
 
 
 def test_cli_still_rejects_unknown_algorithm(csv, tmp_path):

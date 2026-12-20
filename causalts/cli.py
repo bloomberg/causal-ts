@@ -2736,15 +2736,21 @@ def discover(
                 raise
             _log(ctx, f"Warning: could not compute edge marks: {e}")
         if _marks is not None and algorithm not in _BUILTIN_ALGORITHMS:
-            # A plugin's marks must be strings shaped like its saved graph:
-            # anything else would be pickled, or misread by the report.
+            # A plugin's marks must be valid mark strings shaped like its saved
+            # graph: anything else would be pickled, or misread by the report
+            # and effect-report, which prefer edge_marks.npy to the graph.
+            from .convert import _check_marks
+
             _gshape = np.load(os.path.join(outdir, "estimated_graph.npy")).shape
-            if _marks.dtype.kind not in "US" or _marks.shape != _gshape:
-                _log(
-                    ctx,
-                    f"Warning: edge marks have dtype {_marks.dtype} and shape "
-                    f"{_marks.shape}, not strings shaped {_gshape}; not saved",
-                )
+            try:
+                if _marks.dtype.kind not in "US":
+                    raise ValueError(f"dtype {_marks.dtype}, not strings")
+                _marks = _marks.astype(str)  # bytes decode to text
+                if _marks.shape != _gshape:
+                    raise ValueError(f"shape {_marks.shape}, not the graph's {_gshape}")
+                _check_marks(_marks)
+            except ValueError as e:
+                _log(ctx, f"Warning: edge marks not saved: {e}")
                 _marks = None
         if _marks is not None and "edge_marks" not in summary["output_files"]:
             np.save(os.path.join(outdir, "edge_marks.npy"), _marks)
