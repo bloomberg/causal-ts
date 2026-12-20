@@ -245,3 +245,32 @@ def test_contiguous_lag_list_graph_is_not_refused(tmp_path, lag5):
         + [str(outdir / "estimated_graph.npy"), "--data", str(csv)],
     )
     assert res.exit_code == 0, res.output
+
+
+def test_unresolved_links_report_real_lags(tmp_path, monkeypatch):
+    """A mark the binary graph does not hold is listed with its real lag, and
+    an otherwise empty graph is then not reported as empty (#276)."""
+    from causalts.cdnots.result import CdnotsResult
+
+    to_marks = CdnotsResult.to_marks
+
+    def with_conflict(self):
+        marks = to_marks(self)
+        marks[1, 2, 2] = "x-x"  # slot 2 is lag 5 under --lag-list 1,5
+        return marks
+
+    monkeypatch.setattr(CdnotsResult, "to_marks", with_conflict)
+    rng = np.random.default_rng(1)
+    csv = tmp_path / "noise.csv"
+    pd.DataFrame(rng.standard_normal((300, 3)), columns=["X0", "X1", "X2"]).to_csv(
+        csv, index=False
+    )
+    res = _discover(tmp_path, csv, "-a", "cdnots", "--lag-list", "1,5")
+    assert res.exit_code == 0, res.output
+    summary, _ = _summary(tmp_path)
+    assert summary["edges"] == []
+    assert summary["unresolved_links"] == [
+        {"source": "X1", "target": "X2", "lag": 5, "mark": "x-x"}
+    ]
+    assert summary["diagnostics"]["n_unresolved"] == 1
+    assert summary["diagnostics"]["empty"] is False
