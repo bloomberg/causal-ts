@@ -388,7 +388,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `--json` edge its `mark`, looked up by numeric index so C-node edges and column
   names that collide with C labels stay attached to the right edge. An
   unoriented lag-0 edge stays listed in both directions, now each with
-  `"mark": "o-o"`, so it can be told apart from a two-cycle; `n_edges` still
+  `"mark": "o-o"`, which tells it apart from a two-cycle where the algorithm
+  keeps its own marks (e.g. CDNOTS, tigramite); otherwise the marks are rebuilt
+  from the binary graph and any symmetric lag-0 pair reads `o-o`; `n_edges` still
   counts graph cells. Marks the binary graph does not hold (`x-x`, or an `o-o`
   it dropped) are listed in `unresolved_links`, and `diagnostics.empty` is then
   false, as tigramite runs already did. Every edge in `--json` output and

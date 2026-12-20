@@ -2792,7 +2792,8 @@ def discover(
         # edges_from_graph uses, so C-node rows and labels that collide with
         # data columns stay attached to the right edge. An o-o edge stays
         # listed in both directions (n_edges counts graph cells, as before);
-        # its mark is what tells it apart from a two-cycle.
+        # where the result keeps its own marks (CDNOTS, tigramite), the mark
+        # tells it apart from a two-cycle.
         _marks_ok = _marks is not None and _marks.shape == _g.shape
         if _marks_ok:
             for e, (i, j, k) in zip(summary["edges"], zip(*np.where(_g))):
