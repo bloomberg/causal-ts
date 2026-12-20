@@ -1150,15 +1150,23 @@ def _bootstrap_null(eig_uu, nperms, chunk, rng):
     """Draw ``nperms`` samples of ``sum_i eig_uu[i] * chi2_1``.
 
     The chi-square draws are made ``chunk`` eigenvalues at a time to bound
-    memory. Every eigenvalue enters the sum, including a last, shorter chunk
-    (``eigvalsh`` sorts ascending, so that chunk holds the largest ones).
+    memory. Every eigenvalue enters the sum, including a last, shorter chunk.
     Draws come from the CPU stream ``rng`` (device generators differ by
     backend), then move to the eigenvalues' device, so a seed gives the same
     draws everywhere.
+
+    Draws are paired with the eigenvalues largest first. ``eigvalsh`` sorts
+    ascending, and the number of tiny eigenvalues kept above the threshold
+    varies with the eigensolver (torch or NumPy version, full or partial
+    solve); pairing from the smallest end shifted every draw onto a different
+    eigenvalue when that count changed by one, moving a seeded p-value by
+    several draws. Largest first, such a change only adds or removes draws
+    on terms that contribute almost nothing.
     """
     be = backend_of(eig_uu)
     device = be.device_of(eig_uu)
     null_dstr = be.xp.zeros(nperms, dtype=eig_uu.dtype, device=device)
+    eig_uu = be.xp.flip(eig_uu, axis=0)  # largest first: see the docstring
     for start in range(0, eig_uu.shape[0], chunk):
         sub = eig_uu[start : start + chunk]
         draws = rng.normal((sub.shape[0], nperms), dtype=eig_uu.dtype, device="cpu")
@@ -1436,8 +1444,9 @@ class KCI(CIT_Base):
             # shared across seeds.
             self.param_hash += f"-seed{self._base_seed}"
         if self.approx == "bootstrap":
-            # b1: the null keeps every eigenvalue; older entries differ
-            self.param_hash += "-b1"
+            # b2: draws paired with the eigenvalues largest first; b1: the
+            # null keeps every eigenvalue. Older entries differ.
+            self.param_hash += "-b2"
         self.param_hash += self._be.cache_tag
 
     def get_data(self):

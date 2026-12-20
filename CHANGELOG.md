@@ -383,6 +383,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* KCI `approx="bootstrap"`: the null now pairs its random draws with the
+  eigenvalues largest first. Paired from the smallest end, a change of one in
+  the number of near-zero eigenvalues kept (a new torch or NumPy release, or
+  the partial eigensolve on CUDA) shifted every draw and moved a seeded
+  p-value by several draws. Seeded bootstrap p-values change once; cached
+  bootstrap results from earlier versions are not reused.
 * The on-disk CI test cache (`cache_dir=`) read p-values back up to one ulp off
   under pandas < 3, so a cache hit could differ from the computed value; it now
   reads them exactly.

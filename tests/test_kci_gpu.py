@@ -102,8 +102,8 @@ def test_bootstrap_p_on_true_null_matches_hbe(independent_data, monkeypatch):
 
 def test_bootstrap_cache_tag():
     data = np.random.default_rng(0).standard_normal((30, 3))
-    assert "-b1" in KCI(data, approx="bootstrap", device=DEVICE).param_hash
-    assert "-b1" not in KCI(data, approx="hbe", device=DEVICE).param_hash
+    assert "-b2" in KCI(data, approx="bootstrap", device=DEVICE).param_hash
+    assert "-b2" not in KCI(data, approx="hbe", device=DEVICE).param_hash
 
 
 def _centered_gram(T, width, dtype, seed=0):
