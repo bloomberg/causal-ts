@@ -262,21 +262,34 @@ def test_cli_plugin_json_has_edges_and_diagnostics(cli_with_plugin, csv, tmp_pat
     assert payload["diagnostics"]["n_edges"] == 1
 
 
-class _NoMarksResult(_StubResult):
-    def to_marks(self):
-        raise NotImplementedError("no marks here")
+def _raise_marks(self):
+    raise NotImplementedError("no marks here")
 
 
-def test_cli_plugin_without_marks_still_runs(entry_points, csv, tmp_path):
-    """A plugin result whose to_marks() fails gets a warning, not a crash."""
+@pytest.mark.parametrize(
+    "to_marks, warning",
+    [
+        (_raise_marks, "could not compute edge marks: no marks here"),
+        (lambda self: None, "edge marks have dtype object"),
+        (lambda self: np.full((2, 2, 1), "-->"), "edge marks have dtype <U3 and shape"),
+    ],
+    ids=["raises", "none", "wrong-shape"],
+)
+def test_cli_plugin_without_usable_marks_still_runs(
+    entry_points, csv, tmp_path, to_marks, warning
+):
+    """A plugin result with no usable to_marks() gets a warning, not a crash
+    or an edge_marks.npy that downstream commands cannot read."""
     import importlib
     import json
 
     import causalts.cli as cli_module
 
+    result_cls = type("_BadMarksResult", (_StubResult,), {"to_marks": to_marks})
+
     def _algo(df, ci_test=None, max_lag=2, **kwargs):
         res = _stub_algorithm(df, ci_test, max_lag)
-        return _NoMarksResult(res.cg_tig, df, res.var_names)
+        return result_cls(res.cg_tig, df, res.var_names)
 
     entry_points([_FakeEntryPoint("nomarks_algo", lambda: _algo)])
     cli_main = importlib.reload(cli_module).main
@@ -292,7 +305,7 @@ def test_cli_plugin_without_marks_still_runs(entry_points, csv, tmp_path):
         algorithms._ENTRY_POINT_REGISTRY.clear()
         importlib.reload(cli_module)
     assert result.exit_code == 0, result.output
-    assert "could not compute edge marks: no marks here" in result.output
+    assert warning in result.output
     payload = json.loads(result.output[result.output.index('{\n  "algorithm"') :])
     assert "edge_marks" not in payload["output_files"]
     assert not list(out.glob("*/edge_marks.npy"))
