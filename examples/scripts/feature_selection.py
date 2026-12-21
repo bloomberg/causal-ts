@@ -362,7 +362,7 @@ for N in ds:
     select_features(ldf, ldf.columns[0], max_lag=lL, algo="fastpc")
     t_single.append(time.time() - t0)
     print(f"d={N:3d}  full={t_full[-1]:7.3f}s  fastpc={t_single[-1]:6.3f}s  "
-          f"speedup={t_full[-1]/max(t_single[-1],1e-6):5.1f}x")
+          f"runtime speedup={t_full[-1]/max(t_single[-1],1e-6):5.1f}x")
 
 # %%
 fig, ax = plt.subplots(figsize=(7.2, 4.6))

@@ -68,6 +68,18 @@ def test_plot_theme_restores_on_error():
     assert dict(matplotlib.rcParams) == before
 
 
+@pytest.mark.parametrize("on", [True, False])
+def test_plot_theme_keeps_interactive_mode_set_inside(on):
+    """Jupyter's inline backend turns interactive mode on with the first
+    figure; when that figure is made inside the block, restoring the earlier
+    value left every later cell's figures unshown."""
+    matplotlib.interactive(not on)
+    with plot_theme("dark"):
+        matplotlib.interactive(on)
+    assert matplotlib.is_interactive() is on
+    assert get_theme().name == "light"
+
+
 def test_plot_theme_nests_inside_set_theme():
     set_theme("dark")
     with plot_theme("light"):

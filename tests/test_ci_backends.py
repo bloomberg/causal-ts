@@ -1611,7 +1611,7 @@ def test_runs_without_torch(module):
 
 
 @pytest.mark.parametrize("parallel", [False, True])
-def test_rbf_kernel_zero_bandwidth_keeps_numba_enabled(parallel):
+def test_rbf_kernel_zero_bandwidth_keeps_numba_enabled(parallel, monkeypatch):
     """A zero SplitKCI bandwidth divides by zero: the numba kernel must give
     NumPy's float result (error_model="numpy"), not raise and get disabled for
     the rest of the process (it is shared with KCI). The serial build raised."""
@@ -1620,21 +1620,19 @@ def test_rbf_kernel_zero_bandwidth_keeps_numba_enabled(parallel):
     from causalts.ci_tests import _numba, kci
 
     x = np.array([0.0, 1.0, 3.0])
-    before = _numba.parallel_enabled()
+    # restore the tri-state setting (None follows the environment), not the bool
+    monkeypatch.setattr(_numba, "_parallel_setting", _numba._parallel_setting)
     _numba.set_parallel(parallel)
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)  # NumPy's 0/0 warning
-            warnings.filterwarnings("error", message="numba kernel")  # not disabled
-            got = kci._rbf_1d_numpy(x, 0.0, divide=True)
-            assert got is not None
-            d2 = np.subtract.outer(x, x) ** 2
-            with np.errstate(divide="ignore", invalid="ignore"):
-                want = np.exp(-d2 / 0.0)
-            np.testing.assert_array_equal(got, want)  # nan on the diagonal, else 0
-            assert kci._rbf_1d_numpy(x, 0.5) is not None  # still enabled
-    finally:
-        _numba.set_parallel(before)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # NumPy's 0/0 warning
+        warnings.filterwarnings("error", message="numba kernel")  # not disabled
+        got = kci._rbf_1d_numpy(x, 0.0, divide=True)
+        assert got is not None
+        d2 = np.subtract.outer(x, x) ** 2
+        with np.errstate(divide="ignore", invalid="ignore"):
+            want = np.exp(-d2 / 0.0)
+        np.testing.assert_array_equal(got, want)  # nan on the diagonal, else 0
+        assert kci._rbf_1d_numpy(x, 0.5) is not None  # still enabled
 
 
 def test_fork_child_goes_serial_after_a_foreign_parallel_launch(monkeypatch):

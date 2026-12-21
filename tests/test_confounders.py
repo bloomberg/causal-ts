@@ -221,6 +221,21 @@ def test_lucid_result_factor_loadings_shape_matches_n_factors():
         assert res.factor_loadings is None
 
 
+def test_factor_loadings_have_a_fixed_sign():
+    """Singular-vector signs differ between LAPACK builds: each loading row has
+    its largest-|loading| entry positive, so X and -X give the same rows."""
+    from causalts.confounders.routed_deconf import _factor_diagnostics
+
+    X = np.asarray(_pervasive_data())
+    k, W = _factor_diagnostics(X)
+    assert k and W.shape == (k, D)
+    peak = W[np.arange(k), np.abs(W).argmax(axis=1)]
+    assert (peak > 0).all()
+    k2, W2 = _factor_diagnostics(-X)
+    assert k2 == k
+    np.testing.assert_allclose(W2, W, atol=1e-10)
+
+
 def test_routed_deconfound_defaults_are_lucid():
     """The low-level entry point's defaults must BE the shipped method."""
     df = _pervasive_data()
