@@ -359,6 +359,7 @@ else:
 # `cg.parent_relevance(target)` ranks parents by Shapley-based explanatory power.
 
 # %%
+np.random.seed(0)  # DoWhy samples from NumPy's global state
 print('=== Arrow Strength: \u2192 Mek ===')
 strengths = cg.arrow_strength('Mek')
 print(strengths.to_string(index=False))
@@ -492,6 +493,7 @@ print('  Right: Sample-level — which parents caused THIS specific Mek value to
 # differ only in the injected mechanism change.
 
 # %%
+np.random.seed(0)  # DoWhy samples from NumPy's global state
 n = len(df)
 
 print('=== Scenario 1: Stationary split (expect near-zero) ===')
@@ -501,8 +503,8 @@ dc_stationary = cg.distribution_change(
 print(dc_stationary.to_string(index=False))
 print(f'Max |contribution|: {dc_stationary["contribution"].abs().max():.4f}')
 
-
 # %%
+np.random.seed(0)  # DoWhy samples from NumPy's global state
 # Faithful drift: re-simulate ex3's equations with PKC's *mechanism* changed
 # partway through, so the change propagates to PKA/Raf/Mek the way it would in
 # the real system. Scaling the stored PKC column in place would instead leave
