@@ -465,12 +465,21 @@ def plot_theme(theme, colors=None, rc=None):
     # in rcParams afterwards and is picked up again by the next call)
     previous_user = None if _user_rc is None else dict(_user_rc)
     full = _full_rc(theme)
-    with mpl.rc_context(full):
-        _active, _applied = theme, dict(full)
-        try:
-            yield theme
-        finally:
-            _active, _applied, _user_rc = previous, previous_applied, previous_user
+    # Interactive mode is not part of a theme. The inline Jupyter backend turns
+    # it on with the first figure, which may be made inside this block; putting
+    # back the value from before would leave later cells' figures unshown.
+    interactive = None
+    try:
+        with mpl.rc_context(full):
+            _active, _applied = theme, dict(full)
+            try:
+                yield theme
+            finally:
+                _active, _applied, _user_rc = previous, previous_applied, previous_user
+                interactive = mpl.is_interactive()
+    finally:
+        if interactive is not None:
+            mpl.interactive(interactive)
 
 
 def theme_color(value, key):

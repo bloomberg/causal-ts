@@ -159,7 +159,7 @@ plt.show()
 # %% [markdown]
 # ## Scaling Study: d = 5 to 40 (T=300, 4 seeds)
 
-# %%
+# %% stale_check={"timing_columns": ["Time"]}
 D_VALUES = [5, 10, 15, 20, 25, 30, 35, 40]
 SEEDS    = [42, 56, 45, 123]
 ALGOS    = ['CDNOTS+', 'CEDAR']
