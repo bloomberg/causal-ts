@@ -44,7 +44,7 @@ class LucidResult(CausalResult):
     factor_loadings : np.ndarray or None, shape (n_factors, d)
         Leading right singular vectors of the VAR residuals, one row per detected
         factor, columns aligned with ``var_names``. Each row is signed so that its
-        largest-|loading| entry is positive.
+        entry with the largest absolute value is positive.
 
         .. warning::
            These are **descriptive, not identified**. Factor directions are recovered
