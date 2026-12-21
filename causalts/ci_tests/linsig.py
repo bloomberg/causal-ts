@@ -871,14 +871,13 @@ class LinSig(CIT_Base):
 
     ``approx`` (default ``"hbe"``) picks the null: ``"perm"`` (``nperms``
     permutations), ``"gamma"`` (two-moment gamma) or ``"hbe"``
-    (Hall-Buckley-Eagleson). Conditional tests use it as named, except that any
-    value other than ``"gamma"`` or ``"perm"`` gives HBE, and ``"perm"`` also
+    (Hall-Buckley-Eagleson). Any other value raises ``ValueError`` at
+    construction. Conditional tests use it as named, except that ``"perm"``
     gives HBE on lag-structured paths (after ``set_lag_structure``).
     Unconditional tests have no HBE null: ``"perm"`` permutes (and raises
-    ``ValueError`` on lag-structured paths), every other value uses the gamma.
-    The permutation p-value is the fraction of permuted statistics at least as
-    large as the observed one, so it can be 0. An unknown ``approx`` warns at
-    construction.
+    ``ValueError`` on lag-structured paths), ``"gamma"`` and ``"hbe"`` both use
+    the gamma. The permutation p-value is the fraction of permuted statistics at
+    least as large as the observed one, so it can be 0.
 
     ``path_transform`` is not used: every column is embedded as windows of
     ``time_delay_dim`` consecutive rows. A value other than ``"time_delay"``
@@ -913,6 +912,11 @@ class LinSig(CIT_Base):
         backend="auto",
         **kwargs,
     ):
+        if approx not in self._APPROX:
+            raise ValueError(
+                f"approx must be one of {', '.join(map(repr, self._APPROX))}, "
+                f"got {approx!r}"
+            )
         device = resolve_device(self, device, locals())
         if "thresh_rel" in kwargs:
             raise TypeError(
@@ -933,14 +937,6 @@ class LinSig(CIT_Base):
         self.path_transform = path_transform
         self.time_delay_dim = time_delay_dim
         self.approx = approx
-        if approx not in self._APPROX:
-            warnings.warn(
-                f"LinSig: approx={approx!r} is not one of 'gamma', 'hbe', 'perm'; "
-                "conditional tests use the HBE null and unconditional tests the "
-                "gamma null.",
-                UserWarning,
-                stacklevel=self._caller_stacklevel(),
-            )
         if path_transform != "time_delay":
             warnings.warn(
                 f"LinSig: path_transform={path_transform!r} is ignored; paths are "
