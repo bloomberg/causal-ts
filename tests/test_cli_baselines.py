@@ -101,6 +101,10 @@ def test_cli_json_edges(tmp_path, ex2_csv, algo):
     assert g.shape == (6, 6, 3)
     assert s["edges"] and s["n_edges"] == len(s["edges"]) == int(g.sum())
     names = [f"X{i}" for i in range(6)]
+    # Every run writes edge_marks.npy; each edge carries its mark (#276).
+    em = np.load(outdir / "edge_marks.npy")
+    for e, (i, j, k) in zip(s["edges"], zip(*np.where(g))):
+        assert e.pop("mark") == str(em[i, j, k])
     assert s["edges"] == edges_from_graph(g, names)
     # The CLI graph is the library function's graph (same seed for VARLiNGAM's ICA).
     np.random.seed(0)

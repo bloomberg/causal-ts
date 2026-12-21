@@ -668,8 +668,8 @@ def _read_numeric_data(path, index_col, entity_col=None):
 def _discover_summary(graph_path):
     """The ``summary.json`` ``discover`` wrote next to ``graph_path``.
 
-    ``None`` unless the summary names that file as its graph and lists its
-    variables.
+    ``None`` unless the summary names that file as its graph (or as its
+    edge marks, which share the graph's layout) and lists its variables.
     """
     path = os.path.join(os.path.dirname(os.path.abspath(graph_path)), "summary.json")
     try:
@@ -681,9 +681,12 @@ def _discover_summary(graph_path):
         summary.get("output_files"), dict
     ):
         return None
-    graph_file = summary["output_files"].get("graph")
+    files = summary["output_files"]
     var_names = summary.get("var_names")
-    if graph_file != os.path.basename(graph_path) or not isinstance(var_names, list):
+    if os.path.basename(graph_path) not in (
+        files.get("graph"),
+        files.get("edge_marks"),
+    ) or not isinstance(var_names, list):
         return None
     return summary
 
@@ -1278,8 +1281,8 @@ def inspect(data, var_names, index_col, max_lag):
     is_flag=True,
     default=False,
     help="REAP: also find contemporaneous (lag-0) edges with "
-    "CDNOTS+, lagged edges pinned to REAP's selection. Writes "
-    "edge_marks.npy (keeps unoriented lag-0 edges as 'o-o').",
+    "CDNOTS+, lagged edges pinned to REAP's selection. Unoriented lag-0 "
+    "edges stay 'o-o' in edge_marks.npy (estimated_graph.npy drops them).",
 )
 @click.option(
     "--stability-threshold",
@@ -2103,6 +2106,9 @@ def discover(
         _impute_kwargs = {**_impute_kwargs, "seed": ctx.obj["seed"]}
 
     _audited = None  # the result checked against --knowledge
+    # The result object of whichever branch runs; its to_marks() becomes
+    # edge_marks.npy and the per-edge "mark" in --json (#276).
+    _marks_res = None
     ran_execution = None  # device record of the copy an engine ran, if it kept one
     summary = {
         "algorithm": algorithm,
@@ -2212,6 +2218,7 @@ def discover(
             **extra_kwargs,
         )
         _audited = res
+        _marks_res = res
 
         np.save(os.path.join(outdir, "estimated_graph.npy"), res.cg_tig)
         summary["output_files"]["graph"] = "estimated_graph.npy"
@@ -2297,6 +2304,7 @@ def discover(
             assume_ar1=assume_ar1,
         )
         _audited = cedar_result
+        _marks_res = cedar_result
 
         graph = cedar_result.cg_tig
         np.save(os.path.join(outdir, "estimated_graph.npy"), graph)
@@ -2407,6 +2415,7 @@ def discover(
             **grace_ci_kw,
         )
         _audited = grace_res
+        _marks_res = grace_res
 
         np.save(os.path.join(outdir, "estimated_graph.npy"), grace_res.cg_tig)
         summary["output_files"]["graph"] = "estimated_graph.npy"
@@ -2489,6 +2498,7 @@ def discover(
             impute_kwargs=_impute_kwargs,
             **grace_ci_kw,
         )
+        _marks_res = grace_ss_res
 
         report_ctx["result"] = grace_ss_res
         np.save(os.path.join(outdir, "estimated_graph.npy"), grace_ss_res.cg_tig)
@@ -2540,6 +2550,7 @@ def discover(
         try:
             base_res = run_baseline(algorithm, df, max_lag, **baseline_kw)
             _audited = base_res
+            _marks_res = base_res
         except ValueError as e:
             raise click.ClickException(str(e))
         np.save(os.path.join(outdir, "estimated_graph.npy"), base_res.cg_tig)
@@ -2632,6 +2643,7 @@ def discover(
         try:
             tig_res = run_tigramite_algorithm(algorithm, df, max_lag, **tigramite_kw)
             _audited = tig_res
+            _marks_res = tig_res
             # the wrapper records the copy of the test tigramite ran, and who
             # implemented it ("user" for a class registered over a built-in)
             ran_ci = tig_res.info.get("ci_test") or {}
@@ -2697,6 +2709,7 @@ def discover(
 
         _log(ctx, f"Running {algorithm} (registered plugin)...")
         plugin_res = run_algorithm(algorithm, df=df, ci_test=ci, max_lag=max_lag)
+        _marks_res = plugin_res
         from .result import _numeric_graph
 
         # An object array of numbers is saved as numbers, so it loads without pickle.
@@ -2713,6 +2726,38 @@ def discover(
             f"{algorithm} complete. Graph shape: {plugin_graph.shape}, "
             f"{n_edges} edges, {elapsed:.1f}s",
         )
+
+    # Every run writes its marks, so an unoriented lag-0 edge (o-o) is not
+    # mistaken for a two-cycle. Branches that already saved them keep theirs.
+    _marks = None
+    if _marks_res is not None and hasattr(_marks_res, "to_marks"):
+        try:
+            _marks = np.asarray(_marks_res.to_marks())
+        except Exception as e:
+            # A plugin result may not support marks; a built-in failing is a bug.
+            if algorithm in _BUILTIN_ALGORITHMS:
+                raise
+            _log(ctx, f"Warning: could not compute edge marks: {e}")
+        if _marks is not None and algorithm not in _BUILTIN_ALGORITHMS:
+            # A plugin's marks must be valid mark strings shaped like its saved
+            # graph: anything else would be pickled, or misread by the report
+            # and effect-report, which prefer edge_marks.npy to the graph.
+            from .convert import _check_marks
+
+            _gshape = np.load(os.path.join(outdir, "estimated_graph.npy")).shape
+            try:
+                if _marks.dtype.kind not in "US":
+                    raise ValueError(f"dtype {_marks.dtype}, not strings")
+                _marks = _marks.astype(str)  # bytes decode to text
+                if _marks.shape != _gshape:
+                    raise ValueError(f"shape {_marks.shape}, not the graph's {_gshape}")
+                _check_marks(_marks)
+            except ValueError as e:
+                _log(ctx, f"Warning: edge marks not saved: {e}")
+                _marks = None
+        if _marks is not None and "edge_marks" not in summary["output_files"]:
+            np.save(os.path.join(outdir, "edge_marks.npy"), _marks)
+            summary["output_files"]["edge_marks"] = "edge_marks.npy"
 
     # Named edge list for interpretation (agent-legible). Load the graph back
     # from disk so this works regardless of which algorithm branch ran.
@@ -2743,15 +2788,44 @@ def discover(
             summary["c_node_labels"] = c_node_labels(
                 var_name_list, _g.shape[0] - len(var_name_list), _c_names
             )
+        # Each edge gets its mark by numeric index, in the np.where(_g) order
+        # edges_from_graph uses, so C-node rows and labels that collide with
+        # data columns stay attached to the right edge. An o-o edge stays
+        # listed in both directions (n_edges counts graph cells, as before);
+        # where the result keeps its own marks (CDNOTS, tigramite), the mark
+        # tells it apart from a two-cycle.
+        _marks_ok = _marks is not None and _marks.shape == _g.shape
+        if _marks_ok:
+            for e, (i, j, k) in zip(summary["edges"], zip(*np.where(_g))):
+                e["mark"] = str(_marks[i, j, k])
+        if _marks_ok and not is_tigramite:
+            # Marks the binary graph does not hold (an x-x orientation
+            # conflict, or an o-o that cg_tig dropped) are listed the way
+            # tigramite runs list theirs; nothing is added when there are none.
+            from .result import unresolved_marks
+
+            _names = [str(v) for v in var_name_list]
+            _names += list(summary.get("c_node_labels") or [])
+            _unres = [
+                {
+                    "source": u["a"],
+                    "target": u["b"],
+                    "lag": u["lag"] if graph_lags is None else graph_lags[u["lag"]],
+                    "mark": u["mark"],
+                }
+                for u in unresolved_marks(_marks, _names, present=_g)
+            ]
+            if _unres:
+                summary["unresolved_links"] = _unres
+                summary["diagnostics"]["n_unresolved"] = len(_unres)
+                # As for tigramite: unresolved adjacencies are still findings.
+                summary["diagnostics"]["empty"] = False
         if is_tigramite:
             # cg_tig renders LPCMCI's o-> (a possible cause) as directed, keeps
             # lagged o-o / x-x, and leaves out lag-0 o-o / x-x, <-> and conflict
-            # marks: give each edge tigramite's mark and list the links cg_tig
-            # does not hold.
+            # marks: each edge carries tigramite's mark (above) and the links
+            # cg_tig does not hold are listed.
             _marks = tig_res.to_marks()
-            _idx = {str(v): k for k, v in enumerate(var_name_list)}
-            for e in summary["edges"]:
-                e["mark"] = str(_marks[_idx[e["source"]], _idx[e["target"]], e["lag"]])
             from .result import unresolved_marks
 
             # The shared rule; keys renamed to match

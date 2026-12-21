@@ -245,3 +245,104 @@ def test_scalar_conditioning_column_is_checked_for_inf():
     data[50, 2] = np.inf
     with pytest.raises(ValueError, match="infinite"):
         _make("kci", data)(0, 1, 2)
+
+
+# SplitKCI option validation (#275). backend="numpy", so these run
+# without torch (tests/test_splitkci.py skips entirely when torch is missing).
+@pytest.mark.parametrize(
+    ("kwargs", "option_name"),
+    [
+        ({"pval_method": "gama"}, "pval_method"),
+        ({"pval_method": True}, "pval_method"),
+        ({"pval_method": None}, "pval_method"),
+        ({"bandwidth": "silverman"}, "bandwidth"),
+        ({"bandwidth": "1.0"}, "bandwidth"),
+        ({"bandwidth": 0}, "bandwidth"),
+        ({"bandwidth": -1.5}, "bandwidth"),
+        ({"bandwidth": float("nan")}, "bandwidth"),
+        ({"bandwidth": float("inf")}, "bandwidth"),
+        ({"bandwidth": True}, "bandwidth"),
+        ({"bandwidth": np.array(True)}, "bandwidth"),
+        ({"bandwidth": np.array([0.8])}, "bandwidth"),
+    ],
+)
+def test_splitkci_invalid_options(kwargs, option_name):
+    from causalts.ci_tests import SplitKCI
+
+    data = np.random.default_rng(0).standard_normal((60, 3)).astype(np.float32)
+    with pytest.raises(ValueError, match=option_name):
+        SplitKCI(data, device="cpu", backend="numpy", **kwargs)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"pval_method": "gamma"},
+        {"pval_method": "hbe"},
+        {"pval_method": "bootstrap", "n_bootstrap": 20},
+        {"pval_method": "wild_bootstrap", "n_bootstrap": 20},
+        {"pval_method": "wild", "n_bootstrap": 20},
+        {"bandwidth": "median"},
+        {"bandwidth": 1.5},
+        {"bandwidth": 2},
+        {"bandwidth": np.float32(0.8)},
+        {"bandwidth": np.array(0.8)},
+        {"bandwidth": np.array(2)},
+    ],
+)
+def test_splitkci_valid_options(independent_data, kwargs):
+    from causalts.ci_tests import SplitKCI
+
+    ci = SplitKCI(independent_data(n=80), device="cpu", backend="numpy", **kwargs)
+    p, _ = ci(0, 1, [2])
+    assert 0 <= p <= 1
+
+
+@pytest.mark.parametrize(
+    "name, kwargs, option_name",
+    [
+        ("SplitKCIGPU", {"pval_method": "gama"}, "pval_method"),
+        ("DFCITGPU", {"sig_blocklength": -1}, "sig_blocklength"),
+    ],
+)
+def test_former_names_validate_options(name, kwargs, option_name):
+    import causalts.ci_tests as ci_tests
+
+    data = np.random.default_rng(0).standard_normal((60, 3)).astype(np.float32)
+    with pytest.warns(FutureWarning, match=f"{name} is a former name"):
+        cls = getattr(ci_tests, name)
+    with pytest.raises(ValueError, match=option_name):
+        cls(data, device="cpu", backend="numpy", **kwargs)
+
+
+def test_zero_d_options_match_their_scalars(independent_data):
+    """0-d arrays run as the number they hold, as before the validation."""
+    from causalts.ci_tests import DFCIT, SplitKCI
+
+    data = independent_data(n=80)
+    kw = dict(device="cpu", backend="numpy")
+    for cls, extra in ((SplitKCI, {}), (DFCIT, {"n_perm": 20})):
+        ref = cls(data, bandwidth=0.8, **kw, **extra)(0, 1, [2])
+        got = cls(data, bandwidth=np.array(0.8), **kw, **extra)(0, 1, [2])
+        assert got == pytest.approx(ref, rel=1e-5)  # float64 width: last bits
+    for bl in (0, 4):
+        ref = DFCIT(data, n_perm=20, sig_blocklength=bl, **kw)(0, 1)
+        assert DFCIT(data, n_perm=20, sig_blocklength=np.array(bl), **kw)(0, 1) == ref
+
+
+def test_torch_scalar_options_are_accepted(independent_data):
+    torch = pytest.importorskip("torch")
+    from causalts.ci_tests import DFCIT, SplitKCI
+
+    data = independent_data(n=80)
+    kw = dict(device="cpu", backend="torch")
+    for bw in (torch.tensor(0.8), torch.tensor(2)):
+        for ci in (
+            SplitKCI(data, bandwidth=bw, **kw),
+            DFCIT(data, bandwidth=bw, n_perm=20, **kw),
+        ):
+            p, _ = ci(0, 1, [2])
+            assert 0 <= p <= 1
+    for cls, opt in ((SplitKCI, "bandwidth"), (DFCIT, "sig_blocklength")):
+        with pytest.raises(ValueError, match=opt):
+            cls(data, **{opt: torch.tensor(True)}, **kw)

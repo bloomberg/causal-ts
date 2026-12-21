@@ -208,6 +208,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+* `pathwise_effects` fits each per-lag effect on the ancestors of the outcome
+  only, which gives the same effects (to rounding) and is about 20x faster on
+  the 11-variable graph of the effect-estimation notebook (137 s to 7 s).
+* `LucidResult.factor_loadings` rows have a fixed sign: each row's
+  largest-|loading| entry is positive. A singular vector's sign is arbitrary,
+  and it used to differ between LAPACK builds (macOS and Linux printed
+  opposite signs).
 * `CausalResult.to_marks()`, `plot()` and `to_binary(undirected=...)` read a
   numeric `cg_tig` (e.g. a plugin's weights; float, int, complex, or an object
   array of numbers) as its finite, nonzero cells, so a NaN cell is no longer an
@@ -386,9 +393,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* KCI `approx="bootstrap"`: the null now pairs its random draws with the
+  eigenvalues largest first and requests them in fixed-size blocks. Before, a
+  change of one in the number of near-zero eigenvalues kept (a new torch or
+  NumPy release, or the partial eigensolve on CUDA) redrew the samples of the
+  dominant terms and moved a seeded p-value by several draws. Seeded
+  bootstrap p-values change once; cached bootstrap results from earlier
+  versions are not reused.
 * The on-disk CI test cache (`cache_dir=`) read p-values back up to one ulp off
   under pandas < 3, so a cache hit could differ from the computed value; it now
   reads them exactly.
+* `plot_theme` keeps the interactive mode set inside the block. In Jupyter,
+  when the session's first figure was made inside `with plot_theme(...)`, the
+  block turned interactive mode back off on exit, so figures in later cells
+  were not shown until a cell called `plt.show()`, and then in that cell.
 * Cedar lag selection: one NaN lag p-value made every BH-FDR adjusted p-value
   NaN, so no lag was selected for any pair. Untestable cells now sit outside
   the family and are never selected, with a warning that counts them.
@@ -401,6 +419,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   the CLI and plotting: clearer errors for invalid inputs, knowledge
   constraints enforced at the real lags of a gapped `lag_list`, and CI-test
   edge cases (constant or redundant columns, ties, CUDA numerics).
+* `check_stationarity_observed` and `detect_trend_form` now accept a
+  `pandas.Series` (keeping `Series.name` or falling back to `"X0"`) and 1-D
+  arrays (named `"X0"`), instead of failing with `AttributeError` or
+  `IndexError`, and raise `ValueError` naming the expected `(T, N)` shape on
+  scalar or higher-dimensional inputs (#258).
 * `plot_interactive` now renders in Google Colab. Colab rebuilds each output
   `<script>` without its attributes, so the viewer found neither its graph
   data nor the Cytoscape.js URL and showed "could not be loaded". Notebook
@@ -415,12 +438,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   with it, and labels overflow instead. In tight layouts (Graphviz `fdp`
   clusters, small subplots) nodes had grown to fit their labels and hidden the
   short links between them.
+* `SplitKCI` and `DFCIT` now validate `pval_method`, `bandwidth`, and
+  `sig_blocklength` in their constructors and raise `ValueError` on invalid
+  values. Values that used to run and now raise: an unknown `SplitKCI`
+  `pval_method` (ran the wild bootstrap); a zero, negative, bool or
+  numeric-string `bandwidth`; and a negative, bool or float `sig_blocklength`
+  (#275).
 * CDNOTS / CDNOTS+ phase 3 and the KCI, SplitKCI and LinSig tests no longer crash on
   Linux (Intel MKL) with 2895 or more rows ("linalg.eigh: Argument 8 has illegal
   value"), and on CUDA no longer stop with `LinAlgError` when a float32 eigensolve
   fails: those solves fall back to float64. Results are unchanged otherwise.
 * `KCI(approx="bootstrap")` left the largest eigenvalues out of its null whenever there
   were more than about `1e6 / T` of them, returning p = 0 on true nulls.
+* `causal-ts discover` writes `edge_marks.npy` for every algorithm (before, only
+  tigramite runs and GRACE / baseline runs with lag-0 edges did) and gives every
+  `--json` edge its `mark`, looked up by numeric index so C-node edges and column
+  names that collide with C labels stay attached to the right edge. An
+  unoriented lag-0 edge stays listed in both directions, now each with
+  `"mark": "o-o"`, which tells it apart from a two-cycle where the algorithm
+  keeps its own marks (e.g. CDNOTS, tigramite); otherwise the marks are rebuilt
+  from the binary graph and any symmetric lag-0 pair reads `o-o`; `n_edges` still
+  counts graph cells. Marks the binary graph does not hold (`x-x`, or an `o-o`
+  it dropped) are listed in `unresolved_links`, and `diagnostics.empty` is then
+  false, as tigramite runs already did. Every edge in `--json` output and
+  `summary.json` now has a `mark` key, so code that compares edge dicts exactly
+  needs updating (#276).
 * `CMIknn` on CUDA (and on the CPU above 4096 rows) no longer under-estimates the
   statistic: float32 made the strict-radius shrink a no-op, so ties on the radius were
   counted.

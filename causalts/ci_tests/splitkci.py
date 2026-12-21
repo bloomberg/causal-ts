@@ -16,7 +16,7 @@ from . import kci
 from ._backend import backend_of, no_grad
 from ._device import maybe_probe, resolve_backend, resolve_device
 from ._numba import Kernel, float_kind
-from .cit_test import CIT_Base
+from .cit_test import CIT_Base, _validate_bandwidth
 from .kci import (
     _eigh_above,
     _product_eigvals,
@@ -24,6 +24,8 @@ from .kci import (
     _symmetrize,
     normalize_gpu,
 )
+
+_VALID_PVAL_METHODS = ("gamma", "hbe", "bootstrap", "wild_bootstrap", "wild")
 
 
 def _eye_default(be, n, like):
@@ -747,6 +749,14 @@ class SplitKCI(CIT_Base):
     regression picks its ridge by leave-one-out cross-validation over a fixed
     grid (1e-4 to 1). Both values still enter the cache key, and a value other
     than the default warns.
+
+    Parameters
+    ----------
+    pval_method : {"gamma", "hbe", "bootstrap", "wild_bootstrap", "wild"}, default="gamma"
+        Method used to compute p-values. ``"bootstrap"``, ``"wild_bootstrap"`` and
+        ``"wild"`` all run the wild bootstrap.
+    bandwidth : {"median"} or float, default="median"
+        Kernel bandwidth heuristic (``"median"``) or a finite positive number.
     """
 
     rejects_inf = True  # an infinite tested value raises ValueError
@@ -769,6 +779,12 @@ class SplitKCI(CIT_Base):
         backend="auto",
         **kwargs,
     ):
+        if not isinstance(pval_method, str) or pval_method not in _VALID_PVAL_METHODS:
+            raise ValueError(
+                "pval_method must be one of 'gamma', 'hbe', 'bootstrap', "
+                f"'wild_bootstrap' or 'wild', got {pval_method!r}"
+            )
+        _validate_bandwidth(bandwidth, "median")
         device = resolve_device(self, device, locals())
         self._be = resolve_backend(self, backend, device)
         self.backend_name = self._be.name

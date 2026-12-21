@@ -536,7 +536,8 @@ def _cedar_pvalues(pvalue_matrix, graph=None, searched_mask=None):
     pv = _mask_unsearched(pvalue_matrix, searched_mask)
     if graph is not None and np.shape(graph) == pv.shape:
         g = np.asarray(graph)
-        no_edge = g == "" if g.dtype.kind in "US" else g == 0
+        # A "<--" cell is the other end's arrow seen from here, not an edge.
+        no_edge = np.isin(g, ["", "<--"]) if g.dtype.kind in "US" else g == 0
         pv[no_edge & (pv == 1.0)] = np.nan
     return pv
 

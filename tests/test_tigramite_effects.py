@@ -240,3 +240,47 @@ def test_pathwise_effects_no_connection():
     result = pathwise_effects(G, df, "X0", "X2", var_names=["X0", "X1", "X2"])
     assert result["paths"] == []
     assert result["cumulative"] == 0.0
+
+
+def _chain_with_descendants():
+    """The chain plus V (a child of X0) and W (a child of X1 and X2): neither is
+    an ancestor of X2. X0 reaches X2 at lags 1, 2 and 3, and a lag-0 edge
+    X0 -> X1 joins the ancestors."""
+    rng = np.random.default_rng(7)
+    T = 400
+    d = np.zeros((T, 5))
+    for t in range(2, T):
+        e = rng.normal(size=5)
+        d[t, 0] = 0.5 * d[t - 1, 0] + e[0]
+        d[t, 1] = 0.6 * d[t - 1, 0] + 0.3 * d[t, 0] + 0.4 * d[t - 1, 1] + e[1]
+        d[t, 2] = 0.7 * d[t - 1, 1] + 0.3 * d[t - 2, 1] + 0.2 * d[t - 1, 0] + e[2]
+        d[t, 3] = 0.8 * d[t - 2, 0] + e[3]
+        d[t, 4] = 0.5 * d[t - 1, 2] + 0.4 * d[t - 1, 1] + e[4]
+    names = ["X0", "X1", "X2", "V", "W"]
+    G = np.zeros((5, 5, 3), dtype=int)
+    G[0, 1, 1] = G[0, 1, 0] = G[0, 2, 1] = G[1, 2, 1] = G[1, 2, 2] = 1
+    G[0, 3, 2] = G[2, 4, 1] = G[1, 4, 1] = 1
+    for i in range(5):
+        G[i, i, 1] = 1
+    return G, pd.DataFrame(d, columns=names), names
+
+
+def test_ancestral_set_drops_descendants_only():
+    from causalts.effects.tigramite_effects import _ancestral_set
+
+    G, _, _ = _chain_with_descendants()
+    assert _ancestral_set(G, [0, 2]) == [0, 1, 2]
+    assert _ancestral_set(G, [3]) == [0, 3]
+    assert _ancestral_set(G, [4]) == [0, 1, 2, 4]
+
+
+def test_pathwise_effects_match_the_full_graph_fit():
+    """pathwise_effects fits on the ancestors of Y only; each per-lag effect
+    equals TigramiteEffects on the whole graph."""
+    G, df, names = _chain_with_descendants()
+    result = pathwise_effects(G, df, "X0", "X2", var_names=names)
+    assert sorted(result["by_lag"]) == [1, 2, 3]
+    for lag, info in result["by_lag"].items():
+        full = TigramiteEffects(G, df, X_var="X0", X_lag=lag, Y_var="X2")
+        want = full.fit().total_effect()
+        assert info["effect"] == pytest.approx(want, rel=1e-10, abs=1e-12)

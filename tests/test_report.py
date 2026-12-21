@@ -672,6 +672,14 @@ def test_cedar_placeholder_pvalues_read_as_untested():
     pv = _cedar_pvalues(np.ones((2, 2, 2)), marks)
     assert pv[0, 1, 1] == 1.0 and np.isnan(pv).sum() == 7
 
+    # a lag-0 edge 1 -> 0: its p-value sits in [1, 0, 0]; the 1.0 placeholder in
+    # the [0, 1, 0] cell, which edge_marks.npy holds as "<--", is not a test
+    marks[1, 0, 0], marks[0, 1, 0] = "-->", "<--"
+    raw = np.ones((2, 2, 2))
+    raw[1, 0, 0] = 1e-9
+    pv = _cedar_pvalues(raw, marks)
+    assert pv[1, 0, 0] == 1e-9 and np.isnan(pv[0, 1, 0])
+
 
 def test_cli_cedar_report_leaves_out_placeholder_pvalues(tmp_path):
     rng = np.random.default_rng(0)

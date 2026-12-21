@@ -14,7 +14,12 @@ import numpy as np
 from ._backend import backend_of, no_grad
 from ._device import maybe_probe, resolve_backend, resolve_device
 from ._numba import Kernel, float_kind
-from .cit_test import DEFAULT_MIN_SAMPLES, CIT_Base
+from .cit_test import (
+    DEFAULT_MIN_SAMPLES,
+    CIT_Base,
+    _scalar_value,
+    _validate_bandwidth,
+)
 
 
 def _standardize_columns(z):
@@ -570,6 +575,26 @@ def _auto_block_length(n, min_blocks=5):
     return bl if bl > 1 else None
 
 
+def _validate_block_length(value):
+    """Accept ``"auto"``, ``None`` or a non-negative integer (0-d arrays too).
+
+    0 and 1, like ``None``, mean no blocks (a plain permutation).
+    """
+    if value is None or (isinstance(value, str) and value == "auto"):
+        return
+    bl = _scalar_value(value)
+    if (
+        isinstance(bl, (int, np.integer))
+        and not isinstance(bl, (bool, np.bool_))
+        and bl >= 0
+    ):
+        return
+    raise ValueError(
+        "sig_blocklength must be 'auto', None, or a non-negative integer, "
+        f"got {value!r}"
+    )
+
+
 class DFCIT(CIT_Base):
     """GPU-accelerated Distribution-Free Conditional Independence Test.
 
@@ -603,6 +628,8 @@ class DFCIT(CIT_Base):
         backend="auto",
         **kwargs,
     ):
+        _validate_bandwidth(bandwidth, "silverman")
+        _validate_block_length(sig_blocklength)
         device = resolve_device(self, device, locals())
         self._be = resolve_backend(self, backend, device)
         self.backend_name = self._be.name

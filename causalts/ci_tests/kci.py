@@ -1144,22 +1144,43 @@ def _product_eigvals(eiv_prodx, eiv_prody, thresh):
     return eig_uu[eig_uu > xp.max(eig_uu) * thresh]
 
 
-def _bootstrap_null(eig_uu, nperms, chunk, rng):
+# Rows of chi-square draws requested from the generator at a time (see
+# ``_bootstrap_null``). Fixed, so the draws an eigenvalue gets never depend on
+# how many eigenvalues there are; changing it changes every seeded p-value.
+_BOOT_BLOCK = 64
+
+
+def _bootstrap_null(eig_uu, nperms, rng):
     """Draw ``nperms`` samples of ``sum_i eig_uu[i] * chi2_1``.
 
-    The chi-square draws are made ``chunk`` eigenvalues at a time to bound
-    memory. Every eigenvalue enters the sum, including a last, shorter chunk
-    (``eigvalsh`` sorts ascending, so that chunk holds the largest ones).
-    Draws come from the CPU stream ``rng`` (device generators differ by
-    backend), then move to the eigenvalues' device, so a seed gives the same
-    draws everywhere.
+    Every eigenvalue enters the sum. Draws come from the CPU stream
+    ``rng`` (device generators differ by backend), then move to the
+    eigenvalues' device, so a seed gives the same draws everywhere.
+
+    The number of tiny eigenvalues kept above the threshold varies with the
+    eigensolver (torch or NumPy version, full or partial solve), so each
+    eigenvalue's draws must not depend on that count:
+
+    * draws are paired with the eigenvalues largest first (``eigvalsh`` sorts
+      ascending; pairing from the smallest end shifted every draw when the
+      count changed by one);
+    * they are requested in fixed blocks of ``_BOOT_BLOCK`` rows, the last
+      block padded rather than shortened, because torch's generator returns
+      different numbers for the same position when the requested shape
+      changes.
+
+    A change in the count then only adds or removes draws on the smallest
+    terms. The blocks also bound memory to ``_BOOT_BLOCK * nperms`` draws at
+    a time.
     """
     be = backend_of(eig_uu)
     device = be.device_of(eig_uu)
     null_dstr = be.xp.zeros(nperms, dtype=eig_uu.dtype, device=device)
-    for start in range(0, eig_uu.shape[0], chunk):
-        sub = eig_uu[start : start + chunk]
-        draws = rng.normal((sub.shape[0], nperms), dtype=eig_uu.dtype, device="cpu")
+    eig_uu = be.xp.flip(eig_uu, axis=0)  # largest first: see the docstring
+    for start in range(0, eig_uu.shape[0], _BOOT_BLOCK):
+        sub = eig_uu[start : start + _BOOT_BLOCK]
+        draws = rng.normal((_BOOT_BLOCK, nperms), dtype=eig_uu.dtype, device="cpu")
+        draws = draws[: sub.shape[0]]  # the padded last block
         null_dstr = null_dstr + sub @ be.to_device(draws, device) ** 2
     return null_dstr
 
@@ -1278,12 +1299,7 @@ def kci_cind(
         # Drawn on the CPU generator (device generators differ by backend),
         # then moved, so a seed gives the same draws everywhere.
         rng = be.rng(seed, fresh=seed is None)
-
-        if len(eig_uu) * T < 1e6:
-            chunk = len(eig_uu)
-        else:  # for Memory
-            chunk = int(max(1e6 // T, 100))
-        null_dstr = be.to_numpy(_bootstrap_null(eig_uu, nperms, chunk, rng))
+        null_dstr = be.to_numpy(_bootstrap_null(eig_uu, nperms, rng))
         p_val = np.array(null_dstr > be.item(stat)).mean()
         return p_val, be.item(stat)
 
@@ -1432,8 +1448,9 @@ class KCI(CIT_Base):
             # shared across seeds.
             self.param_hash += f"-seed{self._base_seed}"
         if self.approx == "bootstrap":
-            # b1: the null keeps every eigenvalue; older entries differ
-            self.param_hash += "-b1"
+            # b2: draws paired with the eigenvalues largest first; b1: the
+            # null keeps every eigenvalue. Older entries differ.
+            self.param_hash += "-b2"
         self.param_hash += self._be.cache_tag
 
     def get_data(self):

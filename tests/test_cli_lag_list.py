@@ -106,7 +106,7 @@ def test_lag_list_refused_where_unsupported(tmp_path, lag5, algorithm):
     assert not list(tmp_path.glob("discover_*"))
 
 
-def _plot(tmp_path, monkeypatch, plot_type, *extra):
+def _plot(tmp_path, monkeypatch, plot_type, *extra, artifact="estimated_graph.npy"):
     """Run ``plot`` on a ``--lag-list 1,5`` graph; return what the plotter got."""
     import causalts.plotting._core as core
 
@@ -124,19 +124,23 @@ def _plot(tmp_path, monkeypatch, plot_type, *extra):
     res = CliRunner().invoke(
         main,
         ["-q", "-o", str(tmp_path / "plots"), "plot"]
-        + [str(outdir / "estimated_graph.npy"), "--type", plot_type]
+        + [str(outdir / artifact), "--type", plot_type]
         + list(extra),
     )
     assert res.exit_code == 0, res.output
-    return seen, np.load(outdir / "estimated_graph.npy")
+    return seen, np.load(outdir / artifact)
 
 
-def test_plot_network_labels_real_lags(tmp_path, lag5, monkeypatch):
+@pytest.mark.parametrize("artifact", ["estimated_graph.npy", "edge_marks.npy"])
+def test_plot_network_labels_real_lags(tmp_path, lag5, monkeypatch, artifact):
     csv, _ = lag5
     assert _discover(tmp_path, csv, "-a", "cdnots", "--lag-list", "1,5").exit_code == 0
-    seen, g = _plot(tmp_path, monkeypatch, "network")
+    seen, g = _plot(tmp_path, monkeypatch, "network", artifact=artifact)
     assert list(seen["lag_array"]) == [0, 1, 5]
-    np.testing.assert_array_equal(seen["graph"], g)
+    # the C row is labelled from the summary for either file (#276)
+    assert seen["var_names"][-1].startswith("C")
+    if artifact == "estimated_graph.npy":
+        np.testing.assert_array_equal(seen["graph"], g)
 
 
 def test_plot_time_series_draws_real_lags(tmp_path, lag5, monkeypatch):
@@ -245,3 +249,32 @@ def test_contiguous_lag_list_graph_is_not_refused(tmp_path, lag5):
         + [str(outdir / "estimated_graph.npy"), "--data", str(csv)],
     )
     assert res.exit_code == 0, res.output
+
+
+def test_unresolved_links_report_real_lags(tmp_path, monkeypatch):
+    """A mark the binary graph does not hold is listed with its real lag, and
+    an otherwise empty graph is then not reported as empty (#276)."""
+    from causalts.cdnots.result import CdnotsResult
+
+    to_marks = CdnotsResult.to_marks
+
+    def with_conflict(self):
+        marks = to_marks(self)
+        marks[1, 2, 2] = "x-x"  # slot 2 is lag 5 under --lag-list 1,5
+        return marks
+
+    monkeypatch.setattr(CdnotsResult, "to_marks", with_conflict)
+    rng = np.random.default_rng(1)
+    csv = tmp_path / "noise.csv"
+    pd.DataFrame(rng.standard_normal((300, 3)), columns=["X0", "X1", "X2"]).to_csv(
+        csv, index=False
+    )
+    res = _discover(tmp_path, csv, "-a", "cdnots", "--lag-list", "1,5")
+    assert res.exit_code == 0, res.output
+    summary, _ = _summary(tmp_path)
+    assert summary["edges"] == []
+    assert summary["unresolved_links"] == [
+        {"source": "X1", "target": "X2", "lag": 5, "mark": "x-x"}
+    ]
+    assert summary["diagnostics"]["n_unresolved"] == 1
+    assert summary["diagnostics"]["empty"] is False

@@ -110,7 +110,7 @@ if TORCH:
 # divided by the torch time for the ten queries (below 1: NumPy is faster). The timing is from
 # the machine running this notebook and changes with the CPU and the thread settings.
 
-# %%
+# %% stale_check={"timing_columns": ["NumPy time / torch time"]}
 DETERMINISTIC = ["parcorr", "gcmi", "kci", "linsig", "cmiknn"]
 rng = np.random.default_rng(0)
 queries = []
@@ -135,10 +135,11 @@ if TORCH:
     for name in DETERMINISTIC:
         p_np, t_np = p_values_and_seconds(name, "numpy")
         p_t, t_t = p_values_and_seconds(name, "torch")
+        dp = np.abs(p_np - p_t).max()  # rounding level shows as < 1e-12
         rows.append(
             {
                 "test": name,
-                "largest |Δp|": f"{np.abs(p_np - p_t).max():.1e}",
+                "largest |Δp|": f"{dp:.1e}" if dp >= 1e-12 else "< 1e-12",
                 "decisions that differ": int(((p_np < ALPHA) != (p_t < ALPHA)).sum()),
                 "NumPy time / torch time": round(t_np / t_t, 2),
             }
