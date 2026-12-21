@@ -28,7 +28,11 @@ docstring says how to regenerate. The cmiknn and cmiknn-mixed tables are the
 exception: they were regenerated from this code after a change made
 CMIknn's shuffle test to match tigramite's CMIknn (same p-value per seed), broke ties
 among the shuffle neighbours by index and summed the statistic in float64,
-which moves the p-values of every conditional query. rtol 1e-5 (plus a tiny atol for p-values far in the tail) so
+which moves the p-values of every conditional query. The kci-bootstrap
+p-values of the two conditional rows were also regenerated from this code
+after the bootstrap null started pairing its draws with the eigenvalues
+largest first (a different, equally valid draw per seed); its statistics and
+the unconditional row are unchanged. rtol 1e-5 (plus a tiny atol for p-values far in the tail) so
 different BLAS builds still pass.
 """
 
@@ -218,8 +222,8 @@ GOLDEN = {
     ],
     "kci-bootstrap/clean": [
         (0.009500330702470361, 74.86129760742188),
-        (0.23333333333333334, 18.13229751586914),
-        (0.23333333333333334, 8.970636367797852),
+        (0.3, 18.13229751586914),
+        (0.36666666666666664, 8.970636367797852),
     ],
     "splitkci/clean": [
         (0.04842372415710445, 0.005154193378984928),
