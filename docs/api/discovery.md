@@ -272,6 +272,40 @@ for a one-way lag-0 `forbid_edge`. Use PCMCI+ to enforce them, or run PCMCI with
   a variable in two tiers raises. Repeated `tiers()` calls build one order, chained
   across calls (`[[a], [b]]` then `[[b], [c]]` also forbids `c → a`); a call that
   contradicts it (a reversed pair, or a cycle) raises.
+- `allowed_lags([1, 5, 10])`: lagged edges between different variables exist only
+  at these lags; every other lag ≥ 1 is forbidden for every ordered pair `X != Y`.
+  Self-lags and lag 0 are not touched. A lag above the run's `max_lag` raises, a
+  required edge at an excluded lag is a conflict and raises, and a second call keeps
+  only the lags both allow. CDNOTS / CDNOTS+ also take it as `allowed_lags=` (with
+  `num_lags` defaulting to its largest lag); the CLI as `--allowed-lags`.
+
+`allowed_lags` replaces the removed `lag_list` (pass it by keyword: a list in
+`lag_list`'s old positional slot raises). The search window is always the
+contiguous `0..max_lag`: every intermediate time slice stays in the window and in
+the conditioning sets, so `allowed_lags` states that the excluded direct edges do
+not exist; it is not a speed option (excluded pairs are dropped before the
+adjacency tests, but the window and the conditioning sets are the full ones, so it
+costs about what the full window costs). To only *show* some lags, search them
+all and filter the output. `cg_tig`, `to_marks()` and the p-value matrix are always
+`(d, d, max_lag + 1)`, indexed by real lag; `result.search_domain_mask` (same shape)
+is False where `allowed_lags`, other knowledge, time order or the algorithm's own
+settings (`searched_mask`) excluded a cell, and the p-values there are NaN (CDNOTS /
+CDNOTS+ `pvalue_matrix`, Cedar `pvalue_matrix`, PCMCI / PCMCI+ `p_matrix`, and the
+CLI's `pvalues.npy`). At lag 0 that is per adjacency for CDNOTS, CDNOTS+ and
+PCMCI+, which test a lag-0 pair once: a one-way forbid (`exogenous`, `sink`,
+`tiers`, a lag-0 `forbid_edge`) only orients the tested pair, so its p-value stays
+in both directions and only a pair forbidden both ways is NaN; Cedar tests each
+direction on its own and NaNs the forbidden one. `result.allowed_lags` records
+the lags. The single-lag effect
+methods (`estimate_effect`, `refute_effect`, ...) and `causal-ts dowhy effect` warn
+at a `treatment_lag` whose direct edge was excluded: the estimate is still returned,
+computed under the constrained graph, where the total effect can only flow
+through indirect paths (e.g. with `allowed_lags=[1]`, `X(t-2) -> X(t-1) -> Y(t)`).
+It is valid only if the exclusion prior is right and the usual identification
+assumptions hold. And
+`evaluate_graph(..., search_domain_mask=...)` scores only
+the searched cells (report it next to the full-axis score, where a true edge at an
+excluded lag is a miss).
 
 In the `ConstraintPlan`, a cell from a shorthand names its call (e.g.
 `tiers([['a'], ['b']])`); a cell implied by chained `tiers()` calls names every call
@@ -288,8 +322,7 @@ Lower-level arguments remain for raw backend formats: `background_knowledge=`
 knowledge can be combined with it); `link_assumptions=` cannot be combined with
 `knowledge=`. Deprecated, to be removed in 0.31: Cedar's `forbidden=` / `required=` lists and
 `add_forbidden_edge` / `add_required_edge` (use `forbid_edge` / `require_edge` with
-`lags=cause_lag - effect_lag`; the deprecation warning names the exact call; with a
-gapped `lag_list` in CDNOTS the old lags were window slots, so pass the real lag). `AncestralKnowledge` is the earlier name of
+`lags=cause_lag - effect_lag`; the deprecation warning names the exact call). `AncestralKnowledge` is the earlier name of
 `CausalKnowledge`.
 
 ### Checking a result against knowledge
@@ -350,8 +383,7 @@ pair at the lags outside it, as the algorithms enforce. Ancestors are directed p
 in the summary graph (any lags, self-loops ignored); a path through unsearched cells
 leaves them unresolved, so on a run that did not search lag 0 only a definite path
 decides them. Legacy `add_*_edge` constraints use the
-relative lag `cause_lag - effect_lag`; on a gapped CDNOTS `lag_list` it is a window
-slot, as CDNOTS compiles it.
+relative lag `cause_lag - effect_lag`.
 
 Here the knowledge wrongly forbids `rain → river`, which the data shows at lag 2,
 so the check reports it as violated and `check.ok` is `False`:

@@ -250,9 +250,9 @@ def test_pinned_lag_knowledge_merges_lag0_cells():
         lag0_required=[(1, 0)],
     )
     for s in (0, 1):  # every time slice
-        assert (f"X{0 + 2 * s}", f"X{1 + 2 * s}") in bk._forbidden
-        assert (f"X{1 + 2 * s}", f"X{0 + 2 * s}") in bk._required
-        assert (f"X{1 + 2 * s}", f"X{0 + 2 * s}") not in bk._forbidden
+        assert (f"X{0 + 2 * s}", f"X{1 + 2 * s}") in bk.exact_forbidden
+        assert (f"X{1 + 2 * s}", f"X{0 + 2 * s}") in bk.exact_required
+        assert (f"X{1 + 2 * s}", f"X{0 + 2 * s}") not in bk.exact_forbidden
 
 
 @pytest.mark.grace

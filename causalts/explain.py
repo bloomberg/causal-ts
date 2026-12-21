@@ -218,9 +218,8 @@ class _Cdnots:
         else:
             c_names = []
         self.names = list(r.var_names) + c_names
-        self.lags = (
-            [0] + list(r.lag_list) if r.lag_list else list(range(r.num_lags + 1))
-        )
+        # The window is always the contiguous 0..num_lags: slot k is lag k.
+        self.lags = list(range(r.num_lags + 1))
         self.g = r.graph.G.graph
         self.trace = getattr(r.graph, "edge_trace", None)
         self.meta = getattr(r.graph, "explain_meta", None) or {}
@@ -228,8 +227,8 @@ class _Cdnots:
         self.algorithm = "CDNOTS+" if self.plus else "CDNOTS"
         self.marks = np.asarray(r.to_marks()).astype(str)
         self.pvals = list(getattr(r, "pvals", None) or [])
-        # MCI and the collider step index the deep embedding (for a gapped
-        # lag_list its extra slices are not in lag order): use its own layout.
+        # MCI and the collider step index the deep embedding (lags up to
+        # 2 * num_lags): use its own layout.
         from .cdnots.phase3_utils import _deep_lags
 
         self.deep_lags = list(_deep_lags(self.lags))
@@ -292,11 +291,7 @@ class _Cdnots:
         if i == j and lag == 0:
             raise ValueError("lag-0 self-loops are not edges; give a lag >= 1")
         if lag not in self.lags:
-            window = (
-                f"lag_list={list(r.lag_list)}"
-                if r.lag_list
-                else f"max lag {r.num_lags}"
-            )
+            window = f"max lag {r.num_lags}"
             return EdgeExplanation(
                 src,
                 tgt,
@@ -434,22 +429,17 @@ class _Cdnots:
                 out["reason"] = "removed as forbidden by knowledge" + (
                     " in both directions" if k == 0 else ""
                 )
-                if by_knowledge == "tested":
-                    # The stable unbatched skeleton removes it whatever the
-                    # tests say, but still runs (and records) them.
-                    n_ind = sum(t["p"] > t["alpha"] for t in tests)
+                if by_knowledge == "untested":
+                    # The majority collider rule may still test the pair when
+                    # voting on a triple; that is orientation, not adjacency.
+                    out["reason"] += "; not CI-tested for adjacency"
+                elif by_knowledge == "legacy_tested":
+                    # Saved by a version whose stable skeleton still tested
+                    # forbidden pairs: tested, but not removed by the tests.
                     out["reason"] += (
-                        f"; it was still CI-tested ({len(tests)} recorded "
-                        f"test(s), {n_ind} finding independence), but the tests "
-                        "did not decide its removal"
-                        if tests
-                        else "; it was still CI-tested (no test records kept), "
-                        "but the tests did not decide its removal"
+                        "; the version that produced this result still CI-tested "
+                        "it, but the tests did not decide its removal"
                     )
-                    if tests:
-                        out["recorded_tests"] = tests
-                elif by_knowledge == "untested":
-                    out["reason"] += "; never CI-tested"
                 return out
             removing = [t for t in tests if t["p"] > t["alpha"]]
             phase = {"mci": "MCI", "skeleton": "PC1 skeleton"}.get(stage)
@@ -524,14 +514,17 @@ class _Cdnots:
 
     def knowledge_removed(self, i, j, k, a, b):
         """How knowledge removed the window pair, from the run's own record:
-        ``"tested"`` (removed, but the CI tests still ran), ``"untested"``,
-        ``"plan"`` (no record: read from ``knowledge_plan``) or None."""
+        ``"untested"`` (removed without a CI test), ``"legacy_tested"``
+        (a result saved by an older version, whose ``forbidden_tested``
+        record says the pair was still CI-tested), ``"plan"`` (no record:
+        read from ``knowledge_plan``) or None."""
         key = (min(a, b), max(a, b)) if k == 0 else (a, b)
         if "forbidden" in self.meta:
             if key not in self.meta["forbidden"]:
                 return None
-            tested = self.meta.get("forbidden_tested") or ()
-            return "tested" if key in tested else "untested"
+            if key in (self.meta.get("forbidden_tested") or ()):
+                return "legacy_tested"
+            return "untested"
         forb = _plan_cells(self.r, "forbidden")
         lag = self.lags[k]
         if (

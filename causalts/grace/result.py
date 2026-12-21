@@ -154,6 +154,9 @@ class GraceResult(CausalResult):
 
     knowledge_plan = None  # also for results pickled before the field
     searched_mask = None  # likewise
+    # The candidate skeleton (data-driven) sets searched_mask, so it is not a
+    # prior-only domain (see CausalResult.searched_mask_is_prior).
+    searched_mask_is_prior = False
     untestable_mask = None  # likewise
     searches_lag0 = None  # likewise
     shrink_alpha = None  # REAP's edge_pvalue cut; set by run_cdnots_gated

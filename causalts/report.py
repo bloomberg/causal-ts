@@ -42,7 +42,7 @@ _SETTING_LABELS = [
     ("ci_test", "CI test"),
     ("alpha", "alpha"),
     ("max_lag", "max_lag"),
-    ("lag_list", "lag_list"),
+    ("allowed_lags", "allowed_lags"),
     ("c_preset", "C preset"),
     ("include_C", "include_C"),
     ("causalts_version", "causalts version"),
@@ -316,9 +316,7 @@ def _pvalue(pvalue_matrix, i, j, k, symmetric):
     return None
 
 
-def report_edges(
-    graph, var_names=None, pvalue_matrix=None, lag_array=None, c_nodes=None
-):
+def report_edges(graph, var_names=None, pvalue_matrix=None, *, c_nodes=None):
     """One record per adjacency of ``graph``, as the report's edge table lists it.
 
     Parameters
@@ -331,8 +329,6 @@ def report_edges(
         different count raises ``ValueError``.
     pvalue_matrix : array-like, optional
         P-values on the same cells; non-finite entries read as missing.
-    lag_array : sequence of int, optional
-        The lag each slot of the last axis stands for (``[0] + lag_list``).
     c_nodes : sequence of int or str, optional
         The C-node rows past ``var_names``, each declared once (an index, or
         a name that labels the next undeclared row), e.g.
@@ -367,7 +363,7 @@ def report_edges(
             elif m.startswith("<"):
                 i, j, m = j, i, _reverse_mark(m)
             sym = True  # the p-value may sit in either cell
-        lag = int(lag_array[k]) if lag_array is not None else int(k)
+        lag = int(k)
         rows.append(
             {
                 "source": names[i],
@@ -476,7 +472,7 @@ def _c_preset_of(result):
     return preset
 
 
-def _report_settings(result, lag_array, settings=None):
+def _report_settings(result, settings=None):
     """``(settings, threshold)`` for :meth:`CausalResult.report`: what the
     result records, overridden by ``settings``, and the level the p-value
     histogram draws its line at."""
@@ -485,13 +481,14 @@ def _report_settings(result, lag_array, settings=None):
         or getattr(result, "method", None),
         "ci_test": _ci_test_of(result),
         "alpha": _result_alpha(result),
-        "max_lag": max(lag_array) if lag_array else result._max_lag(),
+        "max_lag": result._max_lag(),
         "c_preset": _c_preset_of(result),
         "include_C": getattr(result, "include_C", None),
         "runtime_seconds": getattr(result, "runtime", None),
     }
-    if lag_array is not None:
-        found["lag_list"] = list(lag_array[1:])
+    allowed = getattr(result, "allowed_lags", None)
+    if allowed is not None:
+        found["allowed_lags"] = list(allowed)
     for extra in ("alpha_cond1", "alpha_cond2", "shrink_alpha"):
         if getattr(result, extra, None) is not None:
             found[extra] = getattr(result, extra)
@@ -934,7 +931,7 @@ def _viewer_js(interactive):
     )
 
 
-def _default_viewer(marks, names, c_idx, lag_array, pvalue_matrix, title):
+def _default_viewer(marks, names, c_idx, pvalue_matrix, title):
     """:func:`plot_interactive` of the report's graph, names and p-values."""
     from .plotting.interactive import plot_interactive
 
@@ -946,7 +943,6 @@ def _default_viewer(marks, names, c_idx, lag_array, pvalue_matrix, title):
         var_names=names,
         edge_stats=stats,
         c_nodes=sorted(c_idx),
-        lag_array=None if lag_array is None else [int(v) for v in lag_array],
         title=title,
     )
 
@@ -960,7 +956,6 @@ def write_report(
     settings=None,
     df=None,
     title=None,
-    lag_array=None,
     figure=None,
     alpha=None,
     c_nodes=None,
@@ -985,7 +980,7 @@ def write_report(
         P-values on the graph's cells. Adds a p-value column and a histogram.
     settings : dict, optional
         Run settings. ``algorithm``, ``ci_test``, ``alpha``, ``max_lag``,
-        ``lag_list``, ``c_preset``, ``include_C``, ``causalts_version`` and
+        ``allowed_lags``, ``c_preset``, ``include_C``, ``causalts_version`` and
         ``runtime_seconds`` are listed first (``not recorded`` when missing);
         other keys follow as given.
     df : pandas.DataFrame, optional
@@ -994,8 +989,6 @@ def write_report(
         the data-health facts of :func:`~causalts.inspection.inspect_df`.
     title : str, optional
         Page title (default ``"Causal discovery report"``).
-    lag_array : sequence of int, optional
-        The lag each slot of the last axis stands for (``[0] + lag_list``).
     figure : matplotlib.figure.Figure, optional
         The graph figure; drawn with
         :func:`~causalts.plotting.plot_graph` when not given. Closed after
@@ -1022,7 +1015,7 @@ def write_report(
         path to a local ``cytoscape.min.js``: that file is inlined.
     viewer : InteractiveGraph, optional
         The viewer to embed when ``interactive`` is set; built from ``graph``,
-        the names, ``c_nodes``, ``lag_array`` and ``pvalue_matrix`` when not
+        the names, ``c_nodes`` and ``pvalue_matrix`` when not
         given. Its own ``js_source`` is ignored: ``interactive`` decides.
     preview : bool, default False
         With ``df``, also show its first and last 5 rows as pandas prints
@@ -1050,7 +1043,7 @@ def write_report(
     settings = dict(settings or {})
     settings.setdefault("causalts_version", __version__)
     title = title or "Causal discovery report"
-    rows = report_edges(marks, names, pvalue_matrix, lag_array)
+    rows = report_edges(marks, names, pvalue_matrix)
 
     sections = []  # (anchor, heading, html, printable)
 
@@ -1065,11 +1058,11 @@ def write_report(
 
     # Settings
     known = [k for k, _ in _SETTING_LABELS]
-    # lag_list is only shown for a run that used one (contiguous lags otherwise).
+    # allowed_lags is only shown for a run that set it (every lag otherwise).
     srows = [
         (label, settings.get(k))
         for k, label in _SETTING_LABELS
-        if not (k == "lag_list" and settings.get(k) is None)
+        if not (k == "allowed_lags" and settings.get(k) is None)
     ]
     srows += [(k, v) for k, v in settings.items() if k not in known]
     srows += [
@@ -1097,7 +1090,7 @@ def write_report(
         if fig is None:
             from .plotting._core import plot_graph
 
-            kw = {} if lag_array is None else {"lag_array": np.asarray(lag_array)}
+            kw = {}
             if c_idx:
                 from .plotting._theme import theme_color
 
@@ -1124,9 +1117,7 @@ def write_report(
     if js is not None:
         try:
             if viewer is None:
-                viewer = _default_viewer(
-                    marks, names, c_idx, lag_array, pvalue_matrix, title
-                )
+                viewer = _default_viewer(marks, names, c_idx, pvalue_matrix, title)
             part = [
                 viewer._fragment(js),
                 "<p class='note'>Drag, zoom, hover an edge for its marks and "
@@ -1210,11 +1201,7 @@ def write_report(
     directed = marks_seen.get("-->", 0)
     max_lag = settings.get("max_lag")
     if max_lag is None:
-        max_lag = (
-            max(int(v) for v in lag_array)
-            if lag_array is not None
-            else marks.shape[2] - 1
-        )
+        max_lag = marks.shape[2] - 1
     kpis = [("Variables", n_vars)]
     if c_idx:
         kpis.append(("C nodes", len(c_idx)))

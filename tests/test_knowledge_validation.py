@@ -62,17 +62,6 @@ def test_cdnots_impossible_legacy_require_raises_on_the_mixed_path():
         run_cdnots(_df(), _ci(), num_lags=1, include_C=False, knowledge=kn)
 
 
-def test_cdnots_legacy_slots_under_a_gapped_lag_list_still_validate_as_slots():
-    """Legacy lags are window slots: with lag_list=[1, 3] there are
-    slots 0..2, so slot 2 is valid and slot 3 is not."""
-    from causalts.cdnots.phase3_utils import _resolve_knowledge
-
-    args = (None, ["X", "Y", "Z"], 2, False, 0)
-    _resolve_knowledge(_legacy_required("X", "Y", 2, 0), *args, lags=[0, 1, 3])
-    with pytest.raises(ValueError, match="not among the searched lags"):
-        _resolve_knowledge(_legacy_required("X", "Y", 3, 0), *args, lags=[0, 1, 3])
-
-
 # --- #4: contexts --------------------------------------------------------------
 
 

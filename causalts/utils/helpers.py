@@ -44,7 +44,10 @@ def normalize_nullable_numeric(df):
 
 
 def evaluate_graph(
-    G_est: np.ndarray, G_true: np.ndarray, exclude_self_loops: bool = False
+    G_est: np.ndarray,
+    G_true: np.ndarray,
+    exclude_self_loops: bool = False,
+    search_domain_mask=None,
 ) -> dict:
     """Compare estimated graph to ground truth.
 
@@ -61,6 +64,13 @@ def evaluate_graph(
         If *True*, exclude self-loops (autodependencies) at **all** lags from
         per-lag metrics, making them directly comparable with pair-level
         metrics. Default *False* (only lag-0 self-loops excluded).
+    search_domain_mask : ndarray of bool, optional
+        Score only these cells (same shape as the graphs), e.g. a result's
+        ``search_domain_mask``: cells excluded by ``allowed_lags`` or other
+        knowledge are left out of every count (pair-level metrics included).
+        The default scores the full axis, where a true edge at an excluded
+        lag counts as a miss; report both views, since the restricted one
+        alone makes a wrong prior look perfect.
 
     Returns
     -------
@@ -117,10 +127,21 @@ def evaluate_graph(
     G_true = (graphs["G_true"] != 0).astype(np.int8)
     if G_est.shape != G_true.shape:
         raise ValueError(f"Shape mismatch: {G_est.shape} vs {G_true.shape}")
+    domain = None
+    if search_domain_mask is not None:
+        domain = np.asarray(search_domain_mask, dtype=bool)
+        if domain.shape != G_est.shape:
+            raise ValueError(
+                f"search_domain_mask has shape {domain.shape}, the graphs "
+                f"{G_est.shape}"
+            )
+        # out-of-domain cells count nowhere, the pair metrics included
+        G_est = G_est * domain
+        G_true = G_true * domain
 
     d = G_est.shape[0]
     # Build mask excluding self-loops
-    mask = np.ones(G_est.shape, dtype=bool)
+    mask = np.ones(G_est.shape, dtype=bool) if domain is None else domain.copy()
     if exclude_self_loops:
         for i in range(d):
             mask[i, i, :] = False
@@ -149,6 +170,8 @@ def evaluate_graph(
     true_pair = G_true.any(axis=2).astype(bool)
     pair_mask = np.ones((d, d), dtype=bool)
     np.fill_diagonal(pair_mask, False)
+    if domain is not None:
+        pair_mask &= domain.any(axis=2)  # a pair with no searched lag counts nowhere
     ep = est_pair[pair_mask]
     tp_p = true_pair[pair_mask]
     pair_tp = int(np.sum(ep & tp_p))

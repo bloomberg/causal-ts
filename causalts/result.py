@@ -250,9 +250,9 @@ class CausalResult:
         from .report import _pvalue_source, _report_settings, _viewer_js, write_report
 
         js = _viewer_js(interactive)  # fail before drawing anything
-        marks, names, c_idx, lag_array = self._report_graph()
+        marks, names, c_idx = self._report_graph()
         pv, _ = _pvalue_source(self)
-        found, line = _report_settings(self, lag_array, settings)
+        found, line = _report_settings(self, settings)
 
         viewer = None
         if js is not None:
@@ -268,7 +268,6 @@ class CausalResult:
             settings=found,
             df=df,
             title=title,
-            lag_array=lag_array,
             figure=self._report_figure(names),
             alpha=line,
             c_nodes=sorted(c_idx),
@@ -278,12 +277,12 @@ class CausalResult:
         )
 
     def _report_graph(self):
-        """``(marks, names, c_idx, lag_array)`` as :meth:`report` shows them:
-        read as :meth:`plot_interactive` reads the result."""
+        """``(marks, names, c_idx)`` as :meth:`report` shows them: read as
+        :meth:`plot_interactive` reads the result."""
         from .plotting.interactive import _from_result
 
-        marks, names, c_idx, _, lag_array = _from_result(self)
-        return marks, names, c_idx, lag_array
+        marks, names, c_idx, _ = _from_result(self)
+        return marks, names, c_idx
 
     def _report_figure(self, names=None):
         """The report's graph figure: :meth:`plot` of the marks of
@@ -484,8 +483,7 @@ class CausalResult:
             A ``quantifier="any"`` range naming lag 0 also raises on a result
             whose lag 0 cannot satisfy it (PCMCI, a run with ``tau_min >= 1``,
             Cedar without ``include_lag0``), as those algorithms reject it. Also
-            if ``result.lag_list`` or ``result.searched_mask`` does not match
-            the marks, or ``result.lag_list`` repeats a lag or holds one < 1.
+            if ``result.searched_mask`` does not match the marks.
 
         Examples
         --------
@@ -796,6 +794,184 @@ class CausalResult:
     #: window when :attr:`searches_full_window` is true, and nothing
     #: otherwise. Read by :meth:`check_knowledge`.
     searched_mask = None
+    #: Whether :attr:`searched_mask` reflects only priors (knowledge,
+    #: ``allowed_lags``, time order, settings). False when a data-driven stage
+    #: chose it (GRACE / REAP's candidate skeleton): scoring a ground truth on
+    #: it would leave out true edges the data pruned, so
+    #: :attr:`search_domain_mask` leaves such a mask out.
+    searched_mask_is_prior = True
+
+    def _compiled_plan(self):
+        """The run's :class:`~causalts.cdnots.ancestral.ConstraintPlan`
+        (``knowledge_plan``, or ``info["knowledge_plan"]``), or None."""
+        plan = getattr(self, "knowledge_plan", None)
+        if plan is None:
+            info = getattr(self, "info", None)
+            if isinstance(info, dict):
+                plan = info.get("knowledge_plan")
+        return plan
+
+    @property
+    def allowed_lags(self):
+        """The lags at which lagged edges between different variables were
+        allowed (``allowed_lags=`` / ``CausalKnowledge.allowed_lags``), as a
+        sorted list; None when every lag was allowed."""
+        plan = CausalResult._compiled_plan(self)
+        if plan is None:
+            return None
+        for src in plan.sources:
+            if src.method == "allowed_lags":
+                return list(src.raw)
+        return None
+
+    @property
+    def search_domain_mask(self):
+        """Which cells of :attr:`cg_tig` the run could have put an edge in.
+
+        A boolean array like :attr:`cg_tig` (third axis = real lag):
+        ``False`` where the cell was excluded before any test, by
+        ``allowed_lags``, other knowledge (forbidden cells), time order (a
+        lag-0 self-loop) or the algorithm's own settings
+        (:attr:`searched_mask`). An empty cell outside the domain is a prior,
+        not a finding of the data. Unlike :attr:`searched_mask`, knowledge
+        narrows it. A data-driven :attr:`searched_mask` (GRACE / REAP's
+        candidate skeleton, :attr:`searched_mask_is_prior` False) is not a
+        prior, so it is left out; only those runs' settings apply (lag 0 when
+        ``searches_lag0`` is False). Otherwise scoring on this mask would drop
+        true edges the data pruned and flatter recall.
+
+        It is orientation-level: a one-way lag-0 forbid makes that direction
+        False even though the pair was tested. The NaN p-value contract is
+        adjacency-level at lag 0 for engines that test a lag-0 pair once
+        (CDNOTS, CDNOTS+, PCMCI+): a p-value there is NaN only when both
+        directions are outside the domain (see
+        :meth:`_mask_pvalues_outside_domain`).
+        """
+        shape = np.shape(self.cg_tig)
+        mask = np.ones(shape, dtype=bool)
+        searched = getattr(self, "searched_mask", None)
+        if not getattr(self, "searched_mask_is_prior", True):
+            if getattr(self, "searches_lag0", None) is False:
+                mask[:, :, 0] = False  # a setting: lag 0 not searched
+        elif searched is not None and np.shape(searched) == shape:
+            mask &= np.asarray(searched, dtype=bool)
+        n = min(shape[0], shape[1])
+        mask[np.arange(n), np.arange(n), 0] = False
+        for cell in self._knowledge_excluded_cells():
+            mask[cell] = False
+        return mask
+
+    #: Whether the engine tests a lag-0 pair once, as an adjacency (CDNOTS,
+    #: CDNOTS+, PCMCI+): a one-way lag-0 forbid then only orients the pair, so
+    #: :meth:`_mask_pvalues_outside_domain` keeps its p-value in both
+    #: directions. False for engines that test each lag-0 direction on its own
+    #: (Cedar), where a forbidden direction was never tested.
+    _lag0_pvalues_per_adjacency = True
+
+    def _mask_pvalues_outside_domain(self, *attrs):
+        """Set NaN outside the search domain in each named p-value array
+        (default ``pvalue_matrix``), on a float copy. Arrays of another shape,
+        and missing ones, are left alone. Every engine calls this on its
+        finished result, so a cell excluded before any test never shows a
+        p-value.
+
+        At lag 0 the contract is adjacency-level for engines that test a pair
+        once (:attr:`_lag0_pvalues_per_adjacency`): a cell is NaN only when
+        both directions are outside :attr:`search_domain_mask`. A one-way
+        forbid (``exogenous``, ``sink``, ``tiers``, a lag-0 ``forbid_edge``)
+        leaves the pair tested, so both directions keep that test's p-value.
+        """
+        drop = ~self.search_domain_mask
+        if (
+            self._lag0_pvalues_per_adjacency
+            and drop.ndim == 3
+            and drop.shape[0] == drop.shape[1]
+        ):
+            drop[:, :, 0] &= drop[:, :, 0].T
+        for attr in attrs or ("pvalue_matrix",):
+            pm = getattr(self, attr, None)
+            if pm is None or np.shape(pm) != drop.shape:
+                continue
+            pm = np.array(pm, dtype=float, copy=True)
+            pm[drop] = np.nan
+            setattr(self, attr, pm)
+        return self
+
+    def _knowledge_excluded_cells(self):
+        """The run's knowledge-forbidden cells ``(cause, effect, lag)`` in
+        :attr:`cg_tig` indices: the compiled knowledge (``allowed_lags``
+        included) and raw ``background_knowledge=``
+        (``background_knowledge_forbidden``, CDNOTS / CDNOTS+)."""
+        shape = np.shape(getattr(self, "cg_tig", None))
+        raw = {
+            tuple(int(v) for v in cell)
+            for cell in getattr(self, "background_knowledge_forbidden", None) or ()
+            if len(shape) == 3 and all(0 <= c < s for c, s in zip(cell, shape))
+        }
+        plan = CausalResult._compiled_plan(self)
+        if plan is None or not plan.forbidden or len(shape) != 3:
+            return raw
+        n = min(shape[0], shape[1])
+        names = list(getattr(self, "var_names", []) or [])
+        pos = {}
+        for k, v in enumerate(plan.var_names):
+            if v in names and names.index(v) < n:
+                pos[k] = names.index(v)
+        return raw | {
+            (pos[c], pos[e], lag)
+            for c, e, lag in plan.forbidden
+            if c in pos and e in pos and lag < shape[2]
+        }
+
+    def _check_treatment_lag(self, treatment, outcome, treatment_lag):
+        """Warn when the direct edge ``treatment(t - treatment_lag) ->
+        outcome(t)`` is outside :attr:`search_domain_mask`: excluded by
+        ``allowed_lags``, other knowledge or the algorithm's settings.
+        Estimation still runs under the constrained graph, where the total
+        effect can only flow through indirect paths; the direct cell is empty
+        by the prior, not by a finding of the data, so the estimate is valid
+        only if that exclusion is right (and the usual identification
+        assumptions hold)."""
+        names = list(getattr(self, "var_names", []) or [])
+        if treatment not in names or outcome not in names:
+            return
+        if isinstance(treatment_lag, bool) or not isinstance(
+            treatment_lag, (int, np.integer)
+        ):
+            return
+        cell = (names.index(treatment), names.index(outcome), int(treatment_lag))
+        if cell[0] == cell[1] and cell[2] == 0:
+            return  # not an effect; the effect code rejects it
+        knowledge_cells = CausalResult._knowledge_excluded_cells(self)
+        excluded = cell in knowledge_cells
+        if not excluded and isinstance(self, CausalResult):
+            # the domain also carries the algorithm's settings (Cedar without
+            # lag 0, tigramite's tau_min, the CDNOTS C cells)
+            try:
+                domain = self.search_domain_mask
+            except Exception:  # noqa: BLE001 - a warning helper must not raise
+                domain = None
+            if domain is not None and all(
+                c < n for c, n in zip(cell, np.shape(domain))
+            ):
+                excluded = not domain[cell]
+        if excluded:
+            allowed = CausalResult.allowed_lags.fget(self)
+            if allowed is not None and cell[2] > 0 and cell[2] not in allowed:
+                why = f"allowed_lags={allowed}"
+            elif cell in knowledge_cells:
+                why = "the knowledge"
+            else:
+                why = "the algorithm's settings"
+            warnings.warn(
+                f"the direct edge {treatment}(t-{cell[2]}) -> {outcome}(t) was "
+                f"excluded from the search domain by {why}, so this estimate "
+                "covers only indirect paths (through other variables or lags); "
+                "the missing direct edge is the prior, not a finding of the data, "
+                "and the estimate is valid only if that exclusion is right.",
+                UserWarning,
+                stacklevel=3,
+            )
 
     #: Whether the algorithm searched every cell of its lag window (CDNOTS /
     #: CDNOTS+). Without a :attr:`searched_mask`, :meth:`check_knowledge` reads
@@ -858,7 +1034,11 @@ class CausalResult:
         outcome : str
             Outcome variable name.
         treatment_lag : int, default 1
-            Lag of the treatment in time steps.
+            Lag of the treatment in time steps (the real lag; the graph's third
+            axis). The estimate is the total effect; at a lag whose direct
+            edge ``treatment -> outcome`` was excluded by ``allowed_lags`` or
+            other knowledge it covers only indirect paths, and a
+            ``UserWarning`` says so.
         **kwargs
             Passed to :func:`causalts.effects.effect.estimate_effect`, e.g.
             ``method``, ``confidence_intervals`` or ``n_bootstraps``.
@@ -876,6 +1056,7 @@ class CausalResult:
         --------
         causalts.effects.wrap.WrappedGraph.estimate_effect
         """
+        CausalResult._check_treatment_lag(self, treatment, outcome, treatment_lag)
         return self._bridge().estimate_effect(
             treatment, outcome, treatment_lag, **kwargs
         )
@@ -1102,6 +1283,7 @@ class CausalResult:
         --------
         causalts.effects.wrap.WrappedGraph.to_dowhy_identification
         """
+        CausalResult._check_treatment_lag(self, treatment, outcome, treatment_lag)
         return self._bridge().to_dowhy_identification(
             treatment, outcome, treatment_lag=treatment_lag, **kwargs
         )
@@ -1134,6 +1316,7 @@ class CausalResult:
         --------
         causalts.effects.wrap.WrappedGraph.refute_effect
         """
+        CausalResult._check_treatment_lag(self, treatment, outcome, treatment_lag)
         return self._bridge().refute_effect(
             treatment, outcome, treatment_lag=treatment_lag, **kwargs
         )
@@ -1166,6 +1349,7 @@ class CausalResult:
         --------
         causalts.effects.wrap.WrappedGraph.sensitivity_analysis
         """
+        CausalResult._check_treatment_lag(self, treatment, outcome, treatment_lag)
         return self._bridge().sensitivity_analysis(
             treatment, outcome, treatment_lag=treatment_lag, **kwargs
         )

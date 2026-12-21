@@ -182,7 +182,7 @@ res.lag_refinements     # links added or removed, with p-values
 - an endpoint's innovations are non-Gaussian,
 - and the edge creates no collider the CI step ruled out.
 
-**`addback_alpha` / `veto_alpha`** re-test lagged cross links after orientation, using the full MCI conditioning set (lag-0, self and C links are not touched). Absent links with `p < addback_alpha` are added, then present links with `p > veto_alpha` are removed, and the graph is re-oriented until nothing changes (at most 5 passes). This recovers weak links that the first skeleton pass drops before the target's own past is conditioned on. It needs contiguous lags (`num_lags`, or a `lag_list` of `1..L`) and cannot be combined with `max_conds_py` / `max_conds_px`.
+**`addback_alpha` / `veto_alpha`** re-test lagged cross links after orientation, using the full MCI conditioning set (lag-0, self and C links are not touched). Absent links with `p < addback_alpha` are added, then present links with `p > veto_alpha` are removed, and the graph is re-oriented until nothing changes (at most 5 passes). This recovers weak links that the first skeleton pass drops before the target's own past is conditioned on. It needs `num_lags >= 1` and cannot be combined with `max_conds_py` / `max_conds_px`.
 
 | | `lag0_orient="lingam"` | `addback_alpha` / `veto_alpha` |
 |---|---|---|

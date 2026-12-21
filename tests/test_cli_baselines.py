@@ -138,7 +138,6 @@ def test_cli_lag0_edges(tmp_path, lag0_df, algo):
         ("granger", ["--include-c"], "--include-c"),
         ("ges", ["--c-preset", "step"], "--c-preset"),
         ("varlingam", ["--alpha", "0.1"], "--alpha"),
-        ("tges", ["--lag-list", "1,2"], "--lag-list"),
         ("lasso-var", ["--pvalues"], "--pvalues"),
     ],
 )
@@ -613,10 +612,10 @@ def test_baseline_names_in_sync():
     assert set(BASELINE_ALGORITHMS) <= set(cli._BUILTIN_ALGORITHMS)
 
 
-@pytest.mark.parametrize("lags", ["1,1", "0,1"])
-def test_cli_rejects_a_lag_list_that_aliases_slots(tmp_path, ex2_csv, lags):
-    res = _discover(tmp_path, ex2_csv, "-a", "cdnots", "--lag-list", lags)
-    assert res.exit_code == 2 and "--lag-list" in res.output
+@pytest.mark.parametrize("lags", ["0,1", "a", ","])
+def test_cli_rejects_bad_allowed_lags(tmp_path, ex2_csv, lags):
+    res = _discover(tmp_path, ex2_csv, "-a", "cdnots", "--allowed-lags", lags)
+    assert res.exit_code == 2 and "--allowed-lags" in res.output
 
 
 def test_varlingam_warns_when_bic_fits_fewer_lags():

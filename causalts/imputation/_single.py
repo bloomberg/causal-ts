@@ -8,6 +8,7 @@ import warnings
 import numpy as np
 import pandas as pd
 
+from ..cdnots.ancestral import reject_lag_list
 from ._validate import check_unique_columns
 
 _NULLABLE_HINT = (
@@ -259,7 +260,6 @@ def _markov_blanket_from_tigramite(
     cg_tig: np.ndarray,
     var_idx: int,
     num_vars: int,
-    lags=None,
 ) -> set[tuple[int, int]]:
     """Extract the time-unrolled Markov blanket from a tigramite graph array.
 
@@ -272,17 +272,14 @@ def _markov_blanket_from_tigramite(
     - the children's other parents ``i(t + tau_child - tau_parent)``.
 
     Only the unshifted target ``(k, 0)`` is left out. Indices are restricted to
-    range(num_vars) (excludes C if present). ``lags`` maps each lag slot of
-    ``cg_tig`` to its lag (``[0] + lag_list``); the default reads slot ``tau`` as
-    lag ``tau``.
+    range(num_vars) (excludes C if present).
     """
     L = cg_tig.shape[2] - 1
     k = var_idx
-    lags = list(range(L + 1)) if lags is None else list(lags)
 
     def _parents(j):
         return [
-            (i, lags[tau])
+            (i, tau)
             for i in range(num_vars)
             for tau in range(L + 1)
             if cg_tig[i, j, tau] == 1 and not (i == j and tau == 0)
@@ -293,7 +290,7 @@ def _markov_blanket_from_tigramite(
         for tau_child in range(L + 1):
             if cg_tig[k, j, tau_child] != 1 or (j == k and tau_child == 0):
                 continue
-            lag_child = lags[tau_child]
+            lag_child = tau_child
             blanket.add((j, lag_child))
             blanket.update((i, lag_child - lag_parent) for i, lag_parent in _parents(j))
 
@@ -313,11 +310,12 @@ def _shifted_design(filled_arr: np.ndarray, blanket) -> np.ndarray:
     return X
 
 
+@reject_lag_list
 def iterative_causal_impute(
     df: pd.DataFrame,
     indep_test,
-    num_lags: int = 1,
-    lag_list=None,
+    num_lags: int | None = None,
+    allowed_lags=None,
     include_C: bool = True,
     alpha: float = 0.05,
     n_iter: int = 3,
@@ -349,10 +347,13 @@ def iterative_causal_impute(
         :func:`~causalts.cdnots.phase3_utils.run_cdnots`. Its p-value caches
         are cleared before each discovery pass. A tigramite test or a test
         name is not accepted (``TypeError``).
-    num_lags : int
-        Number of lags CDNOTS searches (its ``num_lags``).
-    lag_list : list of int, optional
-        Explicit lags for CDNOTS instead of ``1..num_lags``.
+    num_lags : int or None
+        Maximum lag CDNOTS searches (its ``num_lags``). Default
+        ``max(allowed_lags)`` when ``allowed_lags`` is given, else 1.
+    allowed_lags : list of int, optional
+        Lags at which CDNOTS allows lagged edges between different variables
+        (its ``allowed_lags``). Pass it by keyword: a non-None value in the
+        old ``lag_list`` positional slot raises ``TypeError``.
     include_C : bool
         Whether CDNOTS adds its time-index (C) node.
     alpha : float
@@ -408,9 +409,6 @@ def iterative_causal_impute(
     filled_arr = df_filled.values.copy()
     prev_imputed = filled_arr[nan_mask_arr].copy()
 
-    # cg_tig lag slots are lags only for lag_list=[1..L]
-    lags = None if lag_list is None else [0] + list(lag_list)
-
     for iteration in range(n_iter):
         if verbose:
             print(f"Causal imputation iteration {iteration + 1}/{n_iter}")
@@ -425,7 +423,7 @@ def iterative_causal_impute(
             df=df_filled,
             indep_test=indep_test,
             num_lags=num_lags,
-            lag_list=lag_list,
+            allowed_lags=allowed_lags,
             include_C=include_C,
             alpha=alpha,
             show_progress=False,
@@ -436,7 +434,7 @@ def iterative_causal_impute(
         for k in range(num_vars):
             if not nan_mask_arr[:, k].any():
                 continue
-            mb = _markov_blanket_from_tigramite(cdnots_res.cg_tig, k, num_vars, lags)
+            mb = _markov_blanket_from_tigramite(cdnots_res.cg_tig, k, num_vars)
             if not mb:
                 # Nothing causally relevant: keep the current values.
                 continue

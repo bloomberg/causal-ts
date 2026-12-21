@@ -1310,6 +1310,8 @@ class Cedar:
         result.multi_lag_keep = self.multi_lag_keep
         result.searches_lag0 = bool(self.include_lag0)
         result.knowledge_plan = self.knowledge_plan
+        # NaN outside the search domain (knowledge, allowed_lags, settings)
+        result._mask_pvalues_outside_domain()
         self._attach_impute_info(result, mi_frames)
         return result
 

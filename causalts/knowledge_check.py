@@ -180,15 +180,11 @@ def _mirror(mark: str) -> str:
     return "".join(swap.get(ch, ch) for ch in reversed(mark))
 
 
-def _status(marks, c, e, lag, s=None) -> str:
-    """How ``marks`` holds ``c(t-lag) -> e(t)``: present, possible or absent.
-
-    ``s`` is the lag's slot on the marks' third axis (default ``lag``); slot 0
-    is always lag 0.
-    """
+def _status(marks, c, e, lag) -> str:
+    """How ``marks`` holds ``c(t-lag) -> e(t)``: present, possible or absent."""
     if c == e and lag == 0:
         return _ABSENT
-    m = str(marks[c, e, lag if s is None else s]).strip()
+    m = str(marks[c, e, lag]).strip()
     if not m and lag == 0:
         m = _mirror(str(marks[e, c, 0]).strip())
     return edge_status(m)
@@ -213,19 +209,20 @@ def _join(*parts):
     return "; ".join(p for p in parts if p)
 
 
-def _domain(knowledge, window, legacy_window):
+def _domain(knowledge, window):
     """The lags to compile over: the result's window plus every finite lag a
-    call names, so a call outside the window is still validated (names,
-    contradictions) and its cells exist to be reported as not searched.
-    ``add_*_edge`` lags on a gapped CDNOTS window are window slots and add
-    nothing. Lag 1 is added to a lag-0-only window so ``lags=None`` with
-    ``quantifier="all"`` (every lag >= 1) compiles; it is the one lag outside
-    the window that ``lags=None`` calls reach (``default_lags``)."""
+    call names (an ``allowed_lags`` call: its allowed lags), so a call
+    outside the window is still validated (names, contradictions) and its
+    cells exist to be reported as not searched. Lag 1 is added to a
+    lag-0-only window so ``lags=None`` with ``quantifier="all"`` (every lag
+    >= 1) compiles; it is the one lag outside the window that ``lags=None``
+    calls reach (``default_lags``)."""
     extra = set()
     for src in knowledge._sources():
-        if src.lags is None:
+        if src.method == "allowed_lags":
+            extra |= set(src.raw)
             continue
-        if legacy_window is not None and src.method.startswith("add_"):
+        if src.lags is None:
             continue
         extra |= {abs(int(lg)) for lg in src.lags}
     if not any(lg > 0 for lg in window):
@@ -253,9 +250,9 @@ def check_knowledge(result, knowledge) -> KnowledgeCheck:
     ----------
     result : CausalResult
         Any discovery result. Its :meth:`to_marks` is read, so unoriented and
-        conflicting links count as unresolved rather than as edges. A
-        ``lag_list`` attribute (CDNOTS) maps mark slots to real lags, and a
-        ``searched_mask`` attribute gives the per-cell search domain.
+        conflicting links count as unresolved rather than as edges; the
+        third axis is the real lag. A ``searched_mask`` attribute gives the
+        per-cell search domain.
         Names in ``internal_var_names`` (Cedar's generated C nodes) are left
         out of the knowledge's namespace, as the run left them out: no
         constraint expands onto them. Their edges still form paths for
@@ -285,15 +282,10 @@ def check_knowledge(result, knowledge) -> KnowledgeCheck:
         ``quantifier="any"`` ranges for one pair, a required lag-0 cycle).
         A ``quantifier="any"`` range naming lag 0 also raises on a result
         whose lag 0 cannot satisfy it (PCMCI, a run with ``tau_min >= 1``,
-        Cedar without ``include_lag0``), as those algorithms reject it. On a
-        CDNOTS result with a ``lag_list``, an ``add_required_edge`` whose
-        window slot (``cause_lag - effect_lag``) lies beyond the window raises,
-        as CDNOTS does: the slot has no real lag to report as not searched
-        (elsewhere a lag beyond the window is ``not_evaluated``). Also
-        if ``result.lag_list`` or ``result.searched_mask`` does not match
-        the marks, or ``result.lag_list`` repeats a lag or holds one < 1.
+        Cedar without ``include_lag0``), as those algorithms reject it. Also
+        if ``result.searched_mask`` does not match the marks.
     """
-    from .cdnots.ancestral import CausalKnowledge, strict_lag_window
+    from .cdnots.ancestral import CausalKnowledge
 
     if not isinstance(knowledge, CausalKnowledge):
         raise TypeError(
@@ -323,21 +315,9 @@ def check_knowledge(result, knowledge) -> KnowledgeCheck:
     pos = [names.index(v) for v in observed]  # plan index -> result index
     d = len(names)
     marks = np.asarray(result.to_marks()).astype(str)[:d, :d]
-    # The third axis holds window slots: lags 0..L, or [0] + lag_list for a
-    # CDNOTS run with a gapped lag_list. Constraints are in real lags.
-    lag_list = getattr(result, "lag_list", None)
-    window = (
-        # a repeated or zero label would alias two slots
-        [0] + strict_lag_window(lag_list, "result.lag_list")
-        if lag_list is not None
-        else list(range(marks.shape[2]))
-    )
-    if len(window) != marks.shape[2]:
-        raise ValueError(
-            f"result.lag_list gives {len(window)} lag slots but the marks have "
-            f"{marks.shape[2]}"
-        )
-    slot = {lag: s for s, lag in enumerate(window)}
+    # The third axis is the real lag, 0..max_lag.
+    window = list(range(marks.shape[2]))
+    slot = set(window)  # the lags on the marks' third axis
     mask = getattr(result, "searched_mask", None)
     if mask is not None:
         mask = np.asarray(mask, dtype=bool)[:d, :d]
@@ -362,18 +342,15 @@ def check_knowledge(result, knowledge) -> KnowledgeCheck:
             lag0 &= mask[:, :, 1:].any(axis=2)
         lag0_searched = bool(lag0.any())
     any_lag0 = getattr(result, "method", None) != "pcmci" and lag0_searched
-    # CDNOTS reads add_*_edge lags as window slots, as it compiles them.
-    legacy_window = window if lag_list is not None else None
     # The whole object is compiled once, before anything is projected onto the
     # result's window, so unknown names and contradictions raise wherever they
     # sit. lags=None calls still mean every lag of the result's own window
     # (default_lags), as the algorithm compiled them.
     plan = knowledge.compile(
         observed,
-        _domain(knowledge, window, legacy_window),
+        _domain(knowledge, window),
         legacy_edges=True,
         any_lag0=any_lag0,
-        legacy_window=legacy_window,
         default_lags=window if any(lg > 0 for lg in window) else [*window, 1],
     )
     # Cells whose CI query could not be run (too few complete rows, a
@@ -431,13 +408,12 @@ def check_knowledge(result, knowledge) -> KnowledgeCheck:
         untestable (searched, but its CI query could not be run)."""
         if lag not in slot:
             return _UNSEEN
-        s = slot[lag]
-        if untest is not None and untest[c, e, s]:
+        if untest is not None and untest[c, e, lag]:
             return _UNTESTED
-        st = _status(marks, c, e, lag, s)
+        st = _status(marks, c, e, lag)
         if st != _ABSENT:
             return st
-        searched = full_window if mask is None else mask[c, e, s]
+        searched = full_window if mask is None else mask[c, e, lag]
         return _ABSENT if searched else _UNSEEN
 
     def by_status(cells):
@@ -619,9 +595,8 @@ def check_knowledge(result, knowledge) -> KnowledgeCheck:
             elif src.cause == src.effect:
                 outcomes[src] = (_SAT, (), "nothing to forbid (a lag-0 self-loop)")
             else:
-                # an add_forbidden_edge slot beyond a CDNOTS lag_list window
                 lags = tuple(abs(int(lg)) for lg in src.lags or ())
-                why = f"not searched at slot {list(lags)} (beyond the window)"
+                why = f"not searched at lag {list(lags)} (beyond the window)"
                 outcomes[src] = (_NOTEVAL, lags, why)
             continue
         shorthand = method not in ("forbid_edge", "add_forbidden_edge")

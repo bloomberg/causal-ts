@@ -450,7 +450,7 @@ def _is_result(obj):
 
 
 def _from_result(result):
-    """``(marks, names, c_idx, stats, lag_array)`` read off a result.
+    """``(marks, names, c_idx, stats)`` read off a result.
 
     ``c_idx`` holds the C nodes' row indices, so renaming keeps them C.
     """
@@ -490,10 +490,6 @@ def _from_result(result):
                 arr = arr.astype(float, copy=True)
                 arr[:, :, 0] = np.nan
             stats[label] = arr
-    lag_array = None
-    lag_list = getattr(result, "lag_list", None)
-    if lag_list is not None:
-        lag_array = [0] + [int(v) for v in lag_list]
     if not c_idx:
         # C nodes among the result's own names: only those it declares as
         # generated (internal_var_names, Cedar). c_node_names alone is not
@@ -503,7 +499,7 @@ def _from_result(result):
         internal = getattr(result, "internal_var_names", ()) or ()
         internal = {str(v) for v in internal}
         c_idx = {i for i, v in enumerate(names) if v in internal}
-    return marks, names, c_idx, stats, lag_array
+    return marks, names, c_idx, stats
 
 
 def _fit_stat(label, arr, shape, c_idx=()):
@@ -734,7 +730,6 @@ def _build_data(
     names,
     c_idx,
     stats,
-    lag_array,
     mode,
     include_c,
     layout,
@@ -745,25 +740,6 @@ def _build_data(
 ):
     settings = dict(DEFAULT_SETTINGS) if settings is None else settings
     n, _, n_lag = marks.shape
-    lag_array = list(range(n_lag)) if lag_array is None else list(lag_array)
-    if len(lag_array) != n_lag:
-        raise ValueError(
-            f"lag_array has {len(lag_array)} entries, the graph {n_lag} lags"
-        )
-    # Slot 0 is the contemporaneous slice everywhere (self-loops dropped,
-    # pairs listed once); the others are distinct positive lags in any order
-    # (a CDNOTS lag_list keeps the order it was given in).
-    if (
-        any(isinstance(v, bool) or int(v) != v for v in lag_array)
-        or lag_array[0] != 0
-        or any(v < 1 for v in lag_array[1:])
-        or len(set(lag_array)) != len(lag_array)
-    ):
-        raise ValueError(
-            "lag_array must be whole numbers: 0 first, then distinct lags "
-            f">= 1, got {lag_array}"
-        )
-    lag_array = [int(v) for v in lag_array]
     if mode not in ("summary", "time_series"):
         raise ValueError(f"mode must be 'summary' or 'time_series', got {mode!r}")
     cells = _cells(marks, stats, c_idx, include_c, lower)
@@ -837,9 +813,7 @@ def _build_data(
             nodes.append(node)
         groups = {}
         for i, j, k, m, vals in cells:
-            groups.setdefault((i, j, m), []).append(
-                {"lag": int(lag_array[k]), "stats": vals}
-            )
+            groups.setdefault((i, j, m), []).append({"lag": int(k), "stats": vals})
         for e, ((i, j, m), lags) in enumerate(groups.items()):
             lags.sort(key=lambda r: r["lag"])
             edge = {
@@ -856,7 +830,7 @@ def _build_data(
             edges.append(edge)
     else:
         layout_name = "preset"
-        max_lag = max(lag_array)
+        max_lag = n_lag - 1
         rows = {i: r for r, i in enumerate(keep)}
         if positions is not None:
             order = sorted(keep, key=lambda i: -positions[names[i]][1])
@@ -882,7 +856,7 @@ def _build_data(
                 )
         e = 0
         for i, j, k, m, vals in cells:
-            lag = int(lag_array[k])
+            lag = int(k)
             gap = abs(rows[i] - rows[j])
             arc = False
             if lag == 0:
@@ -1182,7 +1156,6 @@ def plot_interactive(
     *,
     width="auto",
     c_nodes=None,
-    lag_array=None,
     title=None,
     theme=None,
     settings=None,
@@ -1317,10 +1290,6 @@ def plot_interactive(
         given; ``"100%"`` fills the container. The legend wraps to this width.
     c_nodes : list of str or int, optional
         Names or indices of C nodes in a raw graph (a result supplies its own).
-    lag_array : list of int, optional
-        Actual lag of each lag index, e.g. ``[0, 1, 3]`` for a run with
-        ``lag_list=[1, 3]``: 0 first, then distinct whole lags >= 1 (in any
-        order); anything else raises.
     title : str, optional
         Shown above the graph, in the PNG export, and as the HTML page's
         ``<title>``.
@@ -1372,9 +1341,7 @@ def plot_interactive(
     stats = {}
     c_idx = set()
     if _is_result(graph_or_result):
-        marks, names, c_idx, stats, res_lags = _from_result(graph_or_result)
-        if lag_array is None:
-            lag_array = res_lags
+        marks, names, c_idx, stats = _from_result(graph_or_result)
         if var_names is not None:
             given = [str(v) for v in var_names]
             n_obs = len(names) - len(c_idx)
@@ -1453,7 +1420,6 @@ def plot_interactive(
         names,
         c_idx,
         fitted,
-        lag_array,
         mode,
         include_c,
         layout,

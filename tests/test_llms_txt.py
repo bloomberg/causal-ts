@@ -283,9 +283,11 @@ def _cli_lines(text):
 
 
 def _options(cmd):
+    # Hidden options (e.g. the removed --lag-list, kept only to raise a
+    # migration error) do not count: llms.txt must not recommend them.
     opts = {}
     for param in cmd.params:
-        if isinstance(param, click.Option):
+        if isinstance(param, click.Option) and not param.hidden:
             for opt in param.opts + param.secondary_opts:
                 opts[opt] = param
     return opts

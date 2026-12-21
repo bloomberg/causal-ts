@@ -90,19 +90,6 @@ def _graph_result(df, g, **extra):
     )
 
 
-def test_malformed_lag_list_raises():
-    rng = np.random.default_rng(0)
-    df = pd.DataFrame(rng.normal(size=(300, 2)), columns=["a", "b"])
-    g = np.zeros((2, 2, 4), dtype=int)
-    g[0, 1, 2] = 1
-    with pytest.raises(ValueError, match="lag_list"):
-        lead_lag_profile(_graph_result(df, g, lag_list=[1, 3]))
-    with pytest.raises(ValueError, match="lag_list"):
-        lead_lag_profile(_graph_result(df, g, lag_list=[1, 3, 3]))
-    prof = lead_lag_profile(_graph_result(df, g, lag_list=[1, 3, 7]), max_lag=7)
-    assert prof.table.iloc[0]["graph_lags"] == [3]
-
-
 def test_conditioning_that_interpolates_the_effect_raises():
     rng = np.random.default_rng(0)
     n, d = 60, 12

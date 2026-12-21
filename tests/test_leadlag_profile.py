@@ -120,20 +120,16 @@ def test_cdnots_style_result_keeps_observed_variables():
     df = _chain(600)[["a", "b"]]
     g = np.zeros((3, 3, 4), dtype=int)  # rows: a, b, C
     g[0, 1, 3] = 1
-    res = SimpleNamespace(
-        cg_tig=g, var_names=["a", "b"], c_node_names=["C"], _df=df, lag_list=None
-    )
+    res = SimpleNamespace(cg_tig=g, var_names=["a", "b"], c_node_names=["C"], _df=df)
     tab = lead_lag_profile(res).table
     assert list(zip(tab.cause, tab.effect)) == [("a", "b")]
 
 
-def test_lag_list_maps_graph_slots_to_actual_lags():
+def test_graph_index_is_the_actual_lag():
     df = _chain(800, lags=(3, 1))[["a", "b"]]
-    g = np.zeros((2, 2, 3), dtype=int)  # slots: lag 0, lag 1, lag 3
-    g[0, 1, 2] = 1
-    res = SimpleNamespace(
-        cg_tig=g, var_names=["a", "b"], c_node_names=None, _df=df, lag_list=[1, 3]
-    )
+    g = np.zeros((2, 2, 4), dtype=int)  # the third axis is the lag
+    g[0, 1, 3] = 1
+    res = SimpleNamespace(cg_tig=g, var_names=["a", "b"], c_node_names=None, _df=df)
     row = lead_lag_profile(res).table.iloc[0]
     assert row["graph_lags"] == [3]
     assert row["best_predictive_lag"] == 3
@@ -146,11 +142,11 @@ def test_conditioning_uses_actual_lag_of_other_parents():
     for t in range(6, n):
         y[t] += 0.8 * x[t - 2] + 2.0 * z[t - 4]
     df = pd.DataFrame({"x": x, "z": z, "y": y})
-    g = np.zeros((3, 3, 3), dtype=int)  # slots: lag 0, lag 2, lag 4
-    g[0, 2, 1] = 1
-    g[1, 2, 2] = 1
+    g = np.zeros((3, 3, 5), dtype=int)  # the third axis is the lag
+    g[0, 2, 2] = 1
+    g[1, 2, 4] = 1
     res = SimpleNamespace(
-        cg_tig=g, var_names=list(df.columns), c_node_names=None, _df=df, lag_list=[2, 4]
+        cg_tig=g, var_names=list(df.columns), c_node_names=None, _df=df
     )
     cond = lead_lag_profile(res, conditional=True).table.set_index("cause")
     raw = lead_lag_profile(res, conditional=False).table.set_index("cause")
@@ -255,9 +251,7 @@ def test_cropped_cdnots_graph_with_context_metadata_keeps_observed_variables():
     df = _chain(600)[["a", "b"]]
     g = np.zeros((2, 2, 4), dtype=int)
     g[0, 1, 3] = 1
-    res = SimpleNamespace(
-        cg_tig=g, var_names=["a", "b"], c_node_names=["C"], _df=df, lag_list=None
-    )
+    res = SimpleNamespace(cg_tig=g, var_names=["a", "b"], c_node_names=["C"], _df=df)
     tab = lead_lag_profile(res).table
     assert list(zip(tab.cause, tab.effect)) == [("a", "b")]
     # a context-node-sized tail that is not a data column is still dropped

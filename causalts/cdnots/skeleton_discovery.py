@@ -201,11 +201,8 @@ def required_in_shift_class(background_knowledge, cg, a, b, num_lags):
     an edge whose copy is required (e.g. ``make_background_knowledge`` with
     ``("A", "B", 2, 1)``) must be kept too.
 
-    Copies are shifts by whole window slots, as in the removal itself. Under
-    a gapped ``lag_list`` two copies can stand for different real lags (with
-    ``[1, 3]``, ``X(t-1) - Y(t)`` and ``X(t-3) - Y(t-1)``); the window keeps
-    or drops them together either way, and ``cg_tig`` reads only the copy
-    anchored at slot 0, which carries the real lag.
+    Copies are shifts by whole time slices (the window is contiguous), as in
+    the removal itself.
     """
     if background_knowledge is None:
         return False
@@ -244,8 +241,8 @@ def _required_checker(background_knowledge, cg, num_lags):
 class _KnowledgeRecord:
     """The pairs one skeleton search removed or kept because of the background
     knowledge, whatever the CI tests said: ``forbidden`` (forbidden in both
-    directions, so removed; ``forbidden_tested`` those of them the stable
-    unbatched search still CI-tested) and ``required`` (kept, so not tested).
+    directions, so removed untested) and
+    ``required`` (kept, so not tested).
 
     Pairs are window keys: ``(min, max)`` for two same-time nodes,
     ``(lagged, current)`` otherwise. :meth:`store` puts them on the returned
@@ -256,7 +253,6 @@ class _KnowledgeRecord:
     def __init__(self, n_inst):
         self.n_inst = n_inst
         self.forbidden = set()
-        self.forbidden_tested = set()
         self.required = set()
 
     def _key(self, a, b):
@@ -265,10 +261,8 @@ class _KnowledgeRecord:
             return (min(a, b), max(a, b))
         return (max(a, b), min(a, b))
 
-    def forbid(self, a, b, tested=False):
+    def forbid(self, a, b):
         self.forbidden.add(self._key(a, b))
-        if tested:
-            self.forbidden_tested.add(self._key(a, b))
 
     def require(self, a, b):
         self.required.add(self._key(a, b))
@@ -276,9 +270,21 @@ class _KnowledgeRecord:
     def store(self, cg):
         cg.knowledge_decisions = {
             "forbidden": frozenset(self.forbidden),
-            "forbidden_tested": frozenset(self.forbidden_tested),
             "required": frozenset(self.required),
         }
+
+
+def _mark_knowledge_removed(cg, a, b, n_inst):
+    """Record the a - b pair and its later-shifted window copies in
+    ``cg.knowledge_removed``: knowledge removed them untested, so the
+    collider step must not read their empty separating set as a separation
+    (see ``uc_sepset``)."""
+    n = cg.G.num_vars
+    removed = cg.__dict__.setdefault("knowledge_removed", set())
+    while a < n and b < n:
+        removed.update({(a, b), (b, a)})
+        a += n_inst
+        b += n_inst
 
 
 class _SepsetCompleter:
@@ -839,6 +845,7 @@ def skeleton_discovery(
                             kn_record.require(x, y)
                         else:
                             kn_record.forbid(x, y)
+                            _mark_knowledge_removed(cg, x, y, no_of_inst_var)
                         continue
                     if is_required(x, y):
                         kn_record.require(x, y)
@@ -970,16 +977,18 @@ def skeleton_discovery(
                     ):
                         knowledge_ban_edge = True
                     if knowledge_ban_edge:
-                        # Removed whatever the tests say; in stable mode they
-                        # still run below (and are recorded).
-                        kn_record.forbid(x, y, tested=stable)
+                        # Removed untested; go on with x's other neighbours
+                        # (a `break` here left them, and their forbidden
+                        # copies, for later depths that may never come).
+                        kn_record.forbid(x, y)
+                        _mark_knowledge_removed(cg, x, y, no_of_inst_var)
                         if not stable:
                             remove_edge(x, y)
                             append_value(cg.sepset, x, y, ())
                             append_value(cg.sepset, y, x, ())
-                            break
                         else:
                             edge_removal.append((x, y))
+                        continue
 
                     neigh_x_noy = np.delete(neigh_x, np.where(neigh_x == y))
                     neigh_x_noy = _sort_neighbors(neigh_x_noy, x)
@@ -1276,6 +1285,7 @@ def skeleton_discovery_pervar(
                 ):
                     nonsig_parents.append(parent)
                     kn_record.forbid(parent, j)
+                    _mark_knowledge_removed(cg, parent, j, no_of_inst_var)
                     continue
                 if is_required(parent, j):
                     kn_record.require(parent, j)
@@ -1405,7 +1415,6 @@ def mci_skeleton(
     background_knowledge=None,
     *,
     legacy_mci_conds: bool = False,
-    lags: list | None = None,
     any_groups=None,
 ) -> CausalGraph:
     """MCI skeleton pruning (phase 2 of CDNOTS+).
@@ -1458,12 +1467,6 @@ def mci_skeleton(
         every lag-copy of X from Y's parent set and every lag-copy of Y
         from X's shifted parent set. The default (False) matches PCMCI+,
         which drops only the tested node itself.
-    lags : list of int, optional
-        Lag of each slice of ``ci_test.data``, the window's own lags first
-        (``[0] + lag_list``, then the deeper ones). Needed only for a gapped
-        ``lag_list``, where slice position and lag differ: a parent's
-        lagged parents are shifted by its real lag, and dropped if that lag
-        has no slice. Defaults to contiguous lags.
     any_groups : AnyLagGroups, optional
         ``require_edge(..., quantifier="any")`` groups, as in :func:`skeleton_discovery`.
 
@@ -1478,11 +1481,6 @@ def mci_skeleton(
     no_of_inst_var = no_of_var // (num_lags + 1)
     if no_of_var_ext is None:
         no_of_var_ext = no_of_var
-    if lags is None or list(lags) == list(range(len(lags))):
-        slice_lag = None  # slice position == lag
-    else:
-        slice_lag = list(lags)
-        lag_slice = {lag: s for s, lag in enumerate(slice_lag)}
 
     # c_start: first C column index within a lag slice; nodes >= c_start are C nodes
     c_start = no_of_inst_var - num_c_cols if include_C else no_of_inst_var
@@ -1550,6 +1548,7 @@ def mci_skeleton(
                 ):
                     remove_edge(p, j)
                     kn_record.forbid(p, j)
+                    _mark_knowledge_removed(cg, p, j, no_of_inst_var)
 
     for j in range(no_of_inst_var):
         if _is_c_node(j):
@@ -1624,14 +1623,7 @@ def mci_skeleton(
                 for p in lagged_parents.get(parent_inst, []):
                     p_inst = p % no_of_inst_var
                     p_lag = p // no_of_inst_var
-                    if slice_lag is None:
-                        shifted_slot = p_lag + parent_lag
-                    else:
-                        shifted_slot = lag_slice.get(
-                            slice_lag[parent_lag] + slice_lag[p_lag]
-                        )
-                        if shifted_slot is None:
-                            continue
+                    shifted_slot = p_lag + parent_lag
                     # PCMCI+ keeps every shifted lagged parent of X, including
                     # lag-copies of Y (the shift can never produce (j, 0)).
                     # Legacy CDNOTS+ dropped them all.
@@ -1868,8 +1860,8 @@ def lag_verification_pass(
 
     # Step 2: for each lag in each multi-lag pair, test whether it is redundant
     # given the other lags of the same variable.
-    for (x, j), lag_list in multi_lag_pairs.items():
-        y_nodes = [y for _, y in lag_list]  # all lag-node indices for X_j → X_i
+    for (x, j), pair_lags in multi_lag_pairs.items():
+        y_nodes = [y for _, y in pair_lags]  # all lag-node indices for X_j → X_i
 
         # Other lagged parents of X_i(t) from the skeleton (excluding X_j lags):
         # condition on these to block alternative causal paths X_j(t-τ)→X_k→X_i.
@@ -1884,7 +1876,7 @@ def lag_verification_pass(
             n for n in cg.neighbors(x) if n < no_of_inst_var and _is_c_node(n)
         ]
 
-        for tau, y in lag_list:
+        for tau, y in pair_lags:
             if is_required(x, y):
                 continue
             # Conditioning set: the OTHER lags of X_j in this pair + other parents.

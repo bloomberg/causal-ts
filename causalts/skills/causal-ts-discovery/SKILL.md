@@ -143,6 +143,11 @@ not state. The shape is what `CausalKnowledge.from_dict` reads:
 ```
 
 `lags` is null (every searched lag), an integer, a list or `{"min", "max"}`.
+If the user knows cross-variable effects act only at certain lags (e.g. daily
+data with weekly effects), pass `--allowed-lags 1,7,14` (a hard prior: every
+other lag >= 1 is forbidden between different variables; self-lags and lag 0
+are kept; `--max-lag` defaults to the largest). Do not use it just to look at
+fewer lags: search them all and filter the edges instead.
 `granger`, `lasso-var`, `varlingam`, `grace-ss` and `lpcmci` take no
 knowledge, and an
 algorithm that does not enforce a constraint kind (e.g. Cedar and

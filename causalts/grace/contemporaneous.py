@@ -4,8 +4,8 @@
 """Contemporaneous (lag-0) edges for refine="shrink": CDNOTS+ with the lagged graph pinned."""
 
 import numpy as np
-from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
 
+from ..cdnots.exact_knowledge import ExactPairKnowledge
 from ..ci_tests.cit_test import CIT_Base
 from ..ci_tests.raft import _cauchy
 from .grow import _nuisance_block, spline_basis
@@ -80,24 +80,11 @@ class _SplineBlockCIT(CIT_Base):
         return p, -np.log10(max(p, 1e-300))
 
 
-class _PinnedLagKnowledge(BackgroundKnowledge):
-    """Background knowledge with set lookups over CDNOTS node names (``X{idx}``).
-
-    causal-learn's lookups scan every rule (with a regex per pattern rule), which
-    is too slow for the d^2 * max_lag rules that pin a whole lagged graph. CDNOTS
-    only calls :meth:`is_forbidden` and :meth:`is_required`.
-    """
-
-    def __init__(self, forbidden, required):
-        super().__init__()
-        self._forbidden = forbidden
-        self._required = required
-
-    def is_forbidden(self, node1, node2):
-        return (node1.get_name(), node2.get_name()) in self._forbidden
-
-    def is_required(self, node1, node2):
-        return (node1.get_name(), node2.get_name()) in self._required
+class _PinnedLagKnowledge(ExactPairKnowledge):
+    """Background knowledge with set lookups over CDNOTS node names (``X{idx}``)
+    for the d^2 * max_lag rules that pin a whole lagged graph (see
+    :class:`~causalts.cdnots.exact_knowledge.ExactPairKnowledge`; rules added
+    later, e.g. a kept quantifier="any" copy, are honoured too)."""
 
 
 def pinned_lag_knowledge(

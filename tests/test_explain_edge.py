@@ -371,18 +371,19 @@ def test_classic_collider_rule_cites_the_separating_set(df):
     assert "is in none of their separating sets" in ori["reason"]
 
 
-def test_gapped_lag_list_decodes_deep_mci_slots(df):
+def test_allowed_lags_run_decodes_deep_mci_slots_as_real_lags(df):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         r = run_cdnots_plus(
-            df, _ci(), lag_list=[1, 3], include_C=False, return_pvals=True
+            df, _ci(), allowed_lags=[1, 3], include_C=False, return_pvals=True
         )
     from causalts.explain import _Cdnots
 
     ex = _Cdnots(r)
-    assert ex.deep_lags == [0, 1, 3, 2, 4, 6]
+    assert ex.lags == [0, 1, 2, 3]
+    assert ex.deep_lags == list(range(7))
     n = ex.n_per
-    assert ex.node(3 * n + 1) == "X(t-2)" and ex.node(2 * n + 1) == "X(t-3)"
+    assert ex.node(3 * n + 1) == "X(t-3)" and ex.node(2 * n + 1) == "X(t-2)"
     # Every conditioning node named in any explanation has a real lag label.
     for src in df.columns:
         for e in r.explain_edge(src, "X"):
@@ -1074,7 +1075,27 @@ def test_knowledge_explanations_ignore_later_edits_of_the_knowledge(df, fn):
     assert "by knowledge" not in " ".join(after)
 
 
-def test_forbidden_pair_still_tested_by_the_unbatched_skeleton():
+class _RecordingParCorr(ParCorr):
+    """ParCorr that records the (X, Y) pair of every test, batched or not."""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.pairs = set()
+
+    def __call__(self, X, Y, condition_set=None):
+        self.pairs.add(frozenset((int(X), int(Y))))
+        return super().__call__(X, Y, condition_set)
+
+    def batch_test(self, tests, *a, **k):
+        tests = list(tests)
+        for t in tests:
+            self.pairs.add(frozenset((int(t[0]), int(t[1]))))
+        return super().batch_test(tests, *a, **k)
+
+
+def test_forbidden_pair_never_tested_by_either_skeleton():
+    # A pair forbidden in both directions is removed before any test, in the
+    # unbatched and the batched skeleton alike (allowed_lags relies on it).
     from causalts.cdnots.phase3_utils import make_background_knowledge
 
     rng = np.random.default_rng(0)
@@ -1088,7 +1109,9 @@ def test_forbidden_pair_still_tested_by_the_unbatched_skeleton():
         include_C=False,
         forbidden=[("X", "Z", 0, 0), ("Z", "X", 0, 0)],
     )
-    ci = _ci()
+    # X - Z at lag 0 and its lag-1 copy (nodes X, Z, W, X(t-1), Z(t-1), ...).
+    forbidden = {frozenset((0, 1)), frozenset((3, 4))}
+    ci = _RecordingParCorr(np.zeros((2, 2)), device="cpu")
     ci.enable_batching = False
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -1103,23 +1126,52 @@ def test_forbidden_pair_still_tested_by_the_unbatched_skeleton():
         )
     out = r.explain_edge("X", "Z", 0).removal
     assert "removed as forbidden by knowledge" in out["reason"]
-    assert "never" not in out["reason"] and "still CI-tested" in out["reason"]
-    assert out["recorded_tests"] and all(
-        t["p"] <= t["alpha"] for t in out["recorded_tests"]
-    )
-    # The batched skeleton never tests it.
+    assert "not CI-tested for adjacency" in out["reason"]
+    assert ci.pairs and not ci.pairs & forbidden
+    # The batched skeleton never tests it either.
+    cib = _RecordingParCorr(np.zeros((2, 2)), device="cpu")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         rb = run_cdnots(
             d3,
-            _ci(),
+            cib,
             num_lags=1,
             include_C=False,
             background_knowledge=bk,
             return_pvals=True,
             stable=True,
         )
-    assert "never CI-tested" in rb.explain_edge("X", "Z", 0).removal["reason"]
+    assert (
+        "not CI-tested for adjacency" in rb.explain_edge("X", "Z", 0).removal["reason"]
+    )
+    assert cib.pairs and not cib.pairs & forbidden
+
+
+def test_legacy_forbidden_tested_record_is_not_called_untested():
+    # A result saved by a version that still CI-tested forbidden pairs keeps
+    # its forbidden_tested record; the explanation must not say "never".
+    from causalts.cdnots.phase3_utils import make_background_knowledge
+
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=400)
+    d3 = pd.DataFrame(
+        dict(X=X, Z=X + 0.5 * rng.normal(size=400), W=rng.normal(size=400))
+    )
+    bk = make_background_knowledge(
+        var_names=list(d3.columns),
+        num_lags=1,
+        include_C=False,
+        forbidden=[("X", "Z", 0, 0), ("Z", "X", 0, 0)],
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = run_cdnots(d3, _ci(), num_lags=1, include_C=False, background_knowledge=bk)
+    meta = r.graph.explain_meta
+    assert (0, 1) in meta["forbidden"]
+    meta["forbidden_tested"] = frozenset({(0, 1)})
+    reason = r.explain_edge("X", "Z", 0).removal["reason"]
+    assert "removed as forbidden by knowledge" in reason
+    assert "not CI-tested for" not in reason and "still CI-tested" in reason
 
 
 @pytest.mark.parametrize("fn", [run_cdnots, run_cdnots_plus])

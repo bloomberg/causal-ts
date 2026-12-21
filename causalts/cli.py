@@ -303,37 +303,6 @@ def _align_graphs(gt, pred, ctx=None):
     return _fit(gt), _fit(pred)
 
 
-def _slots_to_lags(arr, slot_lags):
-    """Spread a ``(N, N, len(slot_lags))`` slot array onto lags ``0..max``.
-
-    Slot ``k`` goes to lag ``slot_lags[k]``; unlisted lags are empty (zero, or
-    ``""`` for a string graph).
-    """
-    arr = np.asarray(arr)
-    out = np.full(
-        arr.shape[:2] + (max(slot_lags) + 1,), arr.dtype.type(), dtype=arr.dtype
-    )
-    out[:, :, slot_lags] = arr
-    return out
-
-
-def _summary_slot_lags(graph_path, graph):
-    """``[0] + lag_list`` when ``graph_path`` is a ``discover --lag-list`` graph.
-
-    Read from the ``summary.json`` next to it; ``None`` when there is none, it
-    has no ``lag_list``, or the graph's lag axis does not hold those slots.
-    """
-    found = _discover_summary(graph_path)
-    lag_list = found.get("lag_list") if found else None
-    if (
-        isinstance(lag_list, list)
-        and np.ndim(graph) == 3
-        and np.shape(graph)[2] == len(lag_list) + 1
-    ):
-        return [0] + [int(lag) for lag in lag_list]
-    return None
-
-
 def _make_output_dir(base, prefix):
     """Create and return a new, empty output directory for one run.
 
@@ -403,32 +372,44 @@ _KNOWLEDGE_ALGORITHMS = {
 }
 
 
-def _load_knowledge(path, algorithm):
-    """The ``CausalKnowledge`` in the JSON file at ``path`` (None without one),
-    refused before any data is read when ``algorithm`` takes no knowledge or
-    does not enforce one of its constraint kinds."""
-    if path is None:
+def _load_knowledge(path, algorithm, allowed_lags=None):
+    """The ``CausalKnowledge`` in the JSON file at ``path`` with
+    ``--allowed-lags`` merged in (None without either), refused before any
+    data is read when ``algorithm`` takes no knowledge or does not enforce one
+    of its constraint kinds."""
+    if path is None and allowed_lags is None:
         return None
     if algorithm not in _KNOWLEDGE_ALGORITHMS:
+        hint = "--knowledge" if path is not None else "--allowed-lags"
         raise click.BadParameter(
-            f"--algorithm {algorithm} does not take background knowledge; "
-            f"use one of {', '.join(_KNOWLEDGE_ALGORITHMS)}.",
-            param_hint="--knowledge",
+            f"--algorithm {algorithm} does not take background knowledge"
+            + (" (--allowed-lags is a knowledge constraint)" if path is None else "")
+            + f"; use one of {', '.join(_KNOWLEDGE_ALGORITHMS)}.",
+            param_hint=hint,
         )
     from .cdnots.ancestral import CausalKnowledge
     from .knowledge_support import check_supported
 
-    try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as err:
-        raise click.BadParameter(
-            f"cannot read {path} as JSON: {err}", param_hint="--knowledge"
-        ) from None
-    try:
-        kn = CausalKnowledge.from_dict(data)
-    except (TypeError, ValueError) as err:
-        raise click.BadParameter(f"{path}: {err}", param_hint="--knowledge") from None
+    kn = CausalKnowledge()
+    if path is not None:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as err:
+            raise click.BadParameter(
+                f"cannot read {path} as JSON: {err}", param_hint="--knowledge"
+            ) from None
+        try:
+            kn = CausalKnowledge.from_dict(data)
+        except (TypeError, ValueError) as err:
+            raise click.BadParameter(
+                f"{path}: {err}", param_hint="--knowledge"
+            ) from None
+    if allowed_lags is not None:
+        try:
+            kn.allowed_lags(allowed_lags)
+        except (TypeError, ValueError) as err:
+            raise click.BadParameter(str(err), param_hint="--allowed-lags") from None
     try:
         check_supported(kn, _KNOWLEDGE_ALGORITHMS[algorithm])
     except NotImplementedError as err:
@@ -470,6 +451,51 @@ def _check_knowledge_names(kn, columns, lags=None, algorithm=None, include_lag0=
             kn.compile(names, lags, any_lag0=any_lag0)
     except ValueError as err:
         raise click.BadParameter(str(err), param_hint="--knowledge") from None
+
+
+def _aligned_domain(mask, shape):
+    """A result's ``search_domain_mask`` brought to the scored ``shape`` the
+    way :func:`_align_graphs` brings the graph: extra variables (C rows) and
+    lags cut, missing ones padded with False (never searched)."""
+    mask = np.asarray(mask, dtype=bool)
+    n, tau = shape[0], shape[2]
+    out = np.zeros(shape, dtype=bool)
+    m = mask[:n, :n, :tau]
+    out[: m.shape[0], : m.shape[1], : m.shape[2]] = m
+    return out
+
+
+def _cli_search_domain(kn, names, max_lag, shape):
+    """Fallback search-domain mask when no result object is at hand: False at
+    a lag-0 self-loop, at cells ``kn`` forbids (``--allowed-lags`` included)
+    and at lags beyond ``max_lag`` (padding from aligning to the truth)."""
+    names = [str(v) for v in names]
+    mask = np.ones(shape, dtype=bool)
+    n = min(shape[0], shape[1])
+    mask[np.arange(n), np.arange(n), 0] = False
+    mask[:, :, max_lag + 1 :] = False
+    try:
+        plan = kn.compile(names, range(max_lag + 1))
+    except (TypeError, ValueError):
+        return mask
+    for c, e, lag in plan.forbidden:
+        if c < n and e < n and lag < shape[2]:
+            mask[c, e, lag] = False
+    return mask
+
+
+def _metrics_domain(result, kn, names, max_lag, shape):
+    """The cells ``metrics_search_domain`` scores: those the priors left open.
+
+    The result's ``search_domain_mask`` (which already leaves out a
+    data-driven searched mask such as GRACE / REAP's candidate skeleton),
+    cropped or padded to ``shape``; without a result, the domain ``kn``
+    leaves open.
+    """
+    res_mask = getattr(result, "search_domain_mask", None)
+    if res_mask is not None:
+        return _aligned_domain(res_mask, shape)
+    return _cli_search_domain(kn, names, max_lag, shape)
 
 
 def _knowledge_check_summary(result, kn):
@@ -698,20 +724,95 @@ def _c_labels(res):
 
 
 def _refuse_slot_graph(graph, graph_path):
-    """Refuse a ``discover --lag-list`` graph in a command that reads lags 0..L.
+    """Refuse a graph saved by an older ``discover --lag-list`` run with a
+    non-contiguous list.
 
-    Its lag axis holds window slots (``[0] + lag_list``), so reading slot ``k``
-    as lag ``k`` would fit and report the wrong lags. Spreading it onto lags
-    ``0..max`` would instead assume the unlisted lags, which discovery never
-    tested, have no edges. Only ``evaluate`` and ``plot`` read the slots.
+    Its lag axis held window slots (``[0] + lag_list``), not real lags, and
+    nothing can recover the lags discovery did not test. A contiguous
+    ``1..L`` list put each lag in its own slot, so that graph is already
+    indexed by real lag and is accepted. ``--lag-list`` is removed; graphs
+    are always indexed by real lag ``0..max_lag``.
+
+    The provenance is the ``summary.json`` next to the graph (naming it as
+    its graph), and the graph's lag axis must hold exactly the summary's
+    ``1 + len(lag_list)`` slots: a stale summary beside a newer graph is not
+    a reason to refuse it. A graph copied away from its summary cannot be
+    recognised.
     """
-    slot_lags = _summary_slot_lags(graph_path, graph)
-    if slot_lags is not None and slot_lags != list(range(len(slot_lags))):
+    from .cdnots.ancestral import slot_indexed_lags
+
+    found = _discover_summary(graph_path)
+    old = slot_indexed_lags(found.get("lag_list")) if found else None
+    shape = np.shape(graph)
+    if old is not None and len(shape) == 3 and shape[2] == len(old) + 1:
         raise click.UsageError(
-            f"{os.path.basename(graph_path)} is from discover --lag-list: its lag "
-            f"axis holds the lags {slot_lags}, not 0..{len(slot_lags) - 1}, and "
-            "this command does not support that. Re-run discover with --max-lag "
-            f"{max(slot_lags)} instead of --lag-list."
+            f"{os.path.basename(graph_path)} is from an older discover --lag-list "
+            f"run (lag_list={old}): its lag axis holds window slots, not lags. "
+            "Re-run discover with --max-lag (and --allowed-lags to restrict the "
+            "lags of cross-variable edges)."
+        )
+
+
+def _warn_excluded_lag(graph_path, treatment, outcome, treatment_lag):
+    """Warn when the direct edge of an effect query was outside ``discover``'s
+    search domain: estimation still runs under the constrained graph, where the
+    total effect can only flow through indirect paths, and it is valid only if
+    that exclusion is right.
+
+    Reads the run's ``search_domain_mask.npy`` (listed in the summary next to
+    the graph), which covers ``--allowed-lags`` / ``--knowledge`` and the
+    algorithm's settings; for older outputs without one, the ``--knowledge``
+    recorded in the summary."""
+    found = _discover_summary(graph_path)
+    if not found:
+        return
+    names = [str(v) for v in found["var_names"]]
+    if treatment not in names or outcome not in names:
+        return
+    max_lag = found.get("max_lag")
+    if not isinstance(max_lag, int) or not 0 <= treatment_lag <= max_lag:
+        return
+    if treatment == outcome and treatment_lag == 0:
+        return
+    cell = (names.index(treatment), names.index(outcome), int(treatment_lag))
+    forbidden = set()
+    if found.get("knowledge"):
+        from .cdnots.ancestral import CausalKnowledge
+
+        try:
+            forbidden = set(
+                CausalKnowledge.from_dict(found["knowledge"])
+                .compile(names, range(max_lag + 1))
+                .forbidden
+            )
+        except (TypeError, ValueError):
+            pass
+    excluded = cell in forbidden
+    mask_file = found["output_files"].get("search_domain_mask")
+    if not excluded and isinstance(mask_file, str):
+        path = os.path.join(os.path.dirname(os.path.abspath(graph_path)), mask_file)
+        try:
+            mask = np.load(path)
+        except (OSError, ValueError):
+            mask = None
+        if mask is not None and mask.ndim == 3:
+            excluded = all(c < n for c, n in zip(cell, mask.shape)) and not bool(
+                mask[cell]
+            )
+    if excluded:
+        why = (
+            "--allowed-lags / --knowledge in summary.json"
+            if cell in forbidden
+            else "the algorithm's settings, search_domain_mask.npy"
+        )
+        warnings.warn(
+            f"the direct edge {treatment}(t-{treatment_lag}) -> {outcome}(t) was "
+            f"excluded from discovery's search domain ({why}), so this estimate "
+            "covers only indirect paths; the missing direct edge is the prior, "
+            "not a finding, and the estimate is valid only if that exclusion is "
+            "right.",
+            UserWarning,
+            stacklevel=2,
         )
 
 
@@ -1116,11 +1217,17 @@ def inspect(data, var_names, index_col, max_lag):
     "for cdnots+, 0.05 otherwise). Cedar uses --alpha-cond1/--alpha-cond2.",
 )
 @click.option(
-    "--lag-list",
+    "--allowed-lags",
     type=str,
     default=None,
-    help="Comma-separated lag list (e.g. 1,3,12); cdnots and cdnots+ only.",
+    help="Comma-separated lags (e.g. 1,5,10) at which lagged edges between "
+    "different variables may exist; every other lag >= 1 is forbidden for them "
+    "(self-lags and lag 0 are not affected). A hard prior, compiled to "
+    "knowledge: accepted by algorithms whose knowledge support includes "
+    "fixed-lag edge constraints, refused by the others. The search "
+    "window stays 0..--max-lag (default: the largest allowed lag).",
 )
+@click.option("--lag-list", type=str, default=None, hidden=True)
 @click.option(
     "--include-c/--no-c",
     default=True,
@@ -1487,6 +1594,7 @@ def discover(
     ci_backend,
     max_lag,
     alpha,
+    allowed_lags,
     lag_list,
     include_c,
     c_preset,
@@ -1542,6 +1650,26 @@ def discover(
 ):
     """Run causal discovery on a time series file (CSV, TSV, parquet, or feather)."""
     json_stdout = _json_only_stdout(ctx) if output_json else None
+    if lag_list is not None:
+        raise click.UsageError(
+            "--lag-list was removed: the search window is always the contiguous "
+            "0..--max-lag and graphs are indexed by real lag. Use --allowed-lags "
+            f"{lag_list} to allow cross-variable lagged edges only at those lags "
+            "(--max-lag defaults to the largest)."
+        )
+    allowed_parsed = None
+    if allowed_lags is not None:
+        try:
+            allowed_parsed = _parse_comma_list(allowed_lags, int)
+        except ValueError:
+            raise click.BadParameter(
+                f"expected comma-separated integers, got {allowed_lags!r}",
+                param_hint="--allowed-lags",
+            ) from None
+        if not allowed_parsed:
+            raise click.BadParameter(
+                "give at least one lag", param_hint="--allowed-lags"
+            )
     if report_path is not None:
         # Fail now, not after a long run whose report could not be written.
         parent = os.path.dirname(os.path.abspath(report_path))
@@ -1576,7 +1704,20 @@ def discover(
     elif refine is None:
         refine = "gates"
     is_grace = algorithm in ("grace", "reap")
-    kn = _load_knowledge(knowledge_path, algorithm)
+    kn = _load_knowledge(knowledge_path, algorithm, allowed_parsed)
+    # --max-lag defaults to the largest allowed lag, wherever allowed_lags came
+    # from (--allowed-lags, --knowledge, or both intersected), as in the API.
+    eff_allowed = kn.get_allowed_lags() if kn is not None else None
+    if eff_allowed:
+        top = max(eff_allowed)
+        if ctx.get_parameter_source("max_lag") == click.core.ParameterSource.DEFAULT:
+            max_lag = top
+        elif top > max_lag:
+            raise click.BadParameter(
+                f"lag {top} exceeds --max-lag {max_lag}; raise --max-lag or drop "
+                "the lag",
+                param_hint="--allowed-lags" if allowed_parsed else "--knowledge",
+            )
     if impute == "mi" and algorithm not in (
         "cdnots",
         "cdnots+",
@@ -1796,7 +1937,6 @@ def discover(
                 ("--ci-test", "ci_test"),
                 ("--c-preset", "c_preset"),
                 ("--alpha", "alpha"),
-                ("--lag-list", "lag_list"),
             )
             if ctx.get_parameter_source(param) != click.core.ParameterSource.DEFAULT
         ]
@@ -1814,7 +1954,7 @@ def discover(
             raise click.BadParameter(
                 f"{', '.join(explicit)} {'does' if len(explicit) == 1 else 'do'} not "
                 f"apply to --algorithm {algorithm}: it takes no CI test, C node, "
-                "significance level, lag list or p-values, and needs complete "
+                "significance level or p-values, and needs complete "
                 "data (use --impute var_em to fill missing values). Drop "
                 f"{'it' if len(explicit) == 1 else 'them'}.",
                 param_hint=explicit[0],
@@ -1901,10 +2041,10 @@ def discover(
         )
     tigramite_kw = {}
     if is_tigramite:
-        # Tigramite: no C node or lag list; complete data only.
+        # Tigramite: no C node; complete data only.
         explicit = [
             flag
-            for flag, param in (("--c-preset", "c_preset"), ("--lag-list", "lag_list"))
+            for flag, param in (("--c-preset", "c_preset"),)
             if ctx.get_parameter_source(param) != click.core.ParameterSource.DEFAULT
         ]
         if (
@@ -1922,7 +2062,7 @@ def discover(
         if explicit:
             raise click.BadParameter(
                 f"{', '.join(explicit)} {'does' if len(explicit) == 1 else 'do'} not "
-                f"apply to --algorithm {algorithm} (no C node or lag list; "
+                f"apply to --algorithm {algorithm} (no C node; "
                 "missing values: --impute var_em, or for pcmci / pcmciplus also "
                 "pairwise_complete or mi).",
                 param_hint=explicit[0],
@@ -1930,19 +2070,6 @@ def discover(
         if ctx.get_parameter_source("alpha") != click.core.ParameterSource.DEFAULT:
             tigramite_kw["alpha"] = alpha
         include_c = False
-    if (
-        lag_list is not None
-        and algorithm not in ("cdnots", "cdnots+")
-        and not is_baseline
-        and not is_tigramite
-    ):
-        # Baselines and tigramite refuse it above with their own message.
-        raise click.BadParameter(
-            f"--lag-list applies only to --algorithm cdnots or cdnots+ (got "
-            f"--algorithm {algorithm}, which searches lags 0..--max-lag). Use "
-            "--max-lag, or one of those algorithms.",
-            param_hint="--lag-list",
-        )
     if is_grace and refine == "shrink" and impute == "pairwise_complete":
         raise click.BadParameter(
             "REAP needs complete data; use --impute var_em.",
@@ -1953,18 +2080,6 @@ def discover(
     t0 = _time.time()
     device = ctx.obj["device"]
     var_name_list = _parse_comma_list(var_names)
-    lag_list_parsed = _parse_comma_list(lag_list, int)
-    if lag_list_parsed is not None:
-        from .cdnots.ancestral import strict_lag_window
-
-        try:  # distinct lags >= 1: each labels one graph slot
-            strict_lag_window(lag_list_parsed, "--lag-list")
-        except (TypeError, ValueError) as err:
-            raise click.BadParameter(str(err), param_hint="--lag-list") from None
-    # With --lag-list the graph's lag axis holds window slots: slot k is lag
-    # graph_lags[k]. Everything reported or scored below uses the real lag.
-    graph_lags = [0] + lag_list_parsed if lag_list_parsed is not None else None
-    reported_max_lag = max(lag_list_parsed) if lag_list_parsed else max_lag
 
     if kn is not None:
         if is_baseline:
@@ -2001,7 +2116,7 @@ def discover(
     _check_knowledge_names(
         kn,
         df.columns,
-        sorted({0, *lag_list_parsed}) if lag_list_parsed else range(max_lag + 1),
+        range(max_lag + 1),
         algorithm=algorithm,
         include_lag0=include_lag0,
     )
@@ -2012,8 +2127,12 @@ def discover(
     _log(
         ctx,
         f"Algorithm: {algorithm}, CI test: {None if is_baseline else ci_test}, "
-        f"max_lag: {reported_max_lag}"
-        + (f" (lags {lag_list_parsed})" if lag_list_parsed is not None else ""),
+        f"max_lag: {max_lag}"
+        + (
+            f" (cross-variable lags {allowed_parsed})"
+            if allowed_parsed is not None
+            else ""
+        ),
     )
 
     from .tigramite_result import TIGRAMITE_PARCORR, is_tigramite_ci_test
@@ -2123,7 +2242,8 @@ def discover(
         "data_shape": list(df.shape),
         "index_col": index_col,
         "var_names": var_name_list,
-        "max_lag": reported_max_lag,
+        "max_lag": max_lag,
+        "allowed_lags": None if kn is None else kn.get_allowed_lags(),
         "alpha": None if is_baseline else alpha,
         "seed": ctx.obj["seed"],
         "device": str(device),
@@ -2204,7 +2324,6 @@ def discover(
             df=df,
             indep_test=ci,
             num_lags=max_lag,
-            lag_list=lag_list_parsed,
             include_C=include_c,
             c_preset=c_preset,
             alpha=alpha,
@@ -2231,7 +2350,6 @@ def discover(
         if res.cg_tig.shape[0] > len(var_name_list):
             c_node_names = list(res.c_node_names or [])
         summary["include_C"] = include_c
-        summary["lag_list"] = lag_list_parsed
         summary["c_node_names"] = _c_labels(res)
         if algorithm == "cdnots":
             summary["stable"] = stable
@@ -2775,9 +2893,6 @@ def discover(
         if _c_names is None and _g.shape[0] > len(var_name_list):
             _c_names = []
         summary["edges"] = edges_from_graph(_g, var_name_list, _pv, c_names=_c_names)
-        if graph_lags is not None:
-            for e in summary["edges"]:
-                e["lag"] = graph_lags[e["lag"]]
         summary["diagnostics"] = diagnostics_from_graph(
             _g, var_name_list, c_names=_c_names
         )
@@ -2810,7 +2925,7 @@ def discover(
                 {
                     "source": u["a"],
                     "target": u["b"],
-                    "lag": u["lag"] if graph_lags is None else graph_lags[u["lag"]],
+                    "lag": u["lag"],  # the lag axis is real lags
                     "mark": u["mark"],
                 }
                 for u in unresolved_marks(_marks, _names, present=_g)
@@ -2929,7 +3044,6 @@ def discover(
                         df=sub,
                         indep_test=_ci,
                         num_lags=max_lag,
-                        lag_list=lag_list_parsed,
                         include_C=include_c,
                         c_preset=c_preset,
                         alpha=alpha,
@@ -3075,13 +3189,17 @@ def discover(
                 summary,
                 df_input,  # as loaded, before any var_em imputation
                 var_name_list,
-                graph_lags,
                 c_preset,
                 report_ctx,
             )
         except Exception as e:
             _log(ctx, f"Warning: could not write the HTML report: {e}")
 
+    _domain = getattr(_audited, "search_domain_mask", None)
+    if _domain is not None:
+        # The effect commands read it to warn at an excluded direct edge.
+        np.save(os.path.join(outdir, "search_domain_mask.npy"), np.asarray(_domain))
+        summary["output_files"]["search_domain_mask"] = "search_domain_mask.npy"
     _save_json(summary, os.path.join(outdir, "summary.json"))
     _log(ctx, f"Results saved to {outdir}")
 
@@ -3092,10 +3210,9 @@ def discover(
         gt = np.load(ground_truth)
         graph_path = os.path.join(outdir, "estimated_graph.npy")
         pred = np.load(graph_path)
-        if graph_lags is not None:
-            # Spread the window slots onto the real lag axis 0..max(lag_list).
-            pred = _slots_to_lags(pred, graph_lags)
         gt, pred = _align_graphs(gt, pred, ctx)
+        # Main metrics: the full real-lag axis, so a true edge at a lag
+        # --allowed-lags / --knowledge excluded counts as a miss.
         metrics = evaluate_graph(pred, gt)
         _save_json(
             {k: round(v, 6) if isinstance(v, float) else v for k, v in metrics.items()},
@@ -3105,6 +3222,23 @@ def discover(
         summary["metrics"] = {
             k: round(v, 6) if isinstance(v, float) else v for k, v in metrics.items()
         }
+        domain = None
+        if kn is not None or getattr(_audited, "search_domain_mask", None) is not None:
+            domain = _metrics_domain(_audited, kn, var_name_list, max_lag, pred.shape)
+        # Every scored cell open (lag-0 self-loops and lags past max_lag aside)
+        full = np.ones(pred.shape, dtype=bool)
+        full[np.arange(pred.shape[0]), np.arange(pred.shape[0]), 0] = False
+        full[:, :, max_lag + 1 :] = False
+        if domain is not None and (kn is not None or not np.array_equal(domain, full)):
+            # Named second view: only the cells the priors and the algorithm's
+            # settings (e.g. Cedar without lag 0) left open.
+            dm = evaluate_graph(pred, gt, search_domain_mask=domain)
+            dm = {k: round(v, 6) if isinstance(v, float) else v for k, v in dm.items()}
+            _save_json(dm, os.path.join(outdir, "metrics_search_domain.json"))
+            summary["output_files"][
+                "metrics_search_domain"
+            ] = "metrics_search_domain.json"
+            summary["metrics_search_domain"] = dm
         click.echo(
             f"  Precision={metrics['Precision']:.3f}  Recall={metrics['TPR']:.3f}"
             f"  F1={metrics['F1']:.3f}  SHD={metrics['SHD']}",
@@ -3131,7 +3265,6 @@ def _write_discover_report(
     summary,
     df,
     var_name_list,
-    graph_lags,
     c_preset,
     report_ctx=None,
 ):
@@ -3199,8 +3332,8 @@ def _write_discover_report(
         "include_C": include,
         "runtime_seconds": summary.get("elapsed_seconds"),
     }
-    if summary.get("lag_list") is not None:
-        settings["lag_list"] = summary["lag_list"]
+    if summary.get("allowed_lags") is not None:
+        settings["allowed_lags"] = summary["allowed_lags"]
     if include is False:
         settings["c_preset"] = "none (no C node)"
     settings["data_file"] = os.path.basename(summary.get("data_file") or "")
@@ -3244,7 +3377,6 @@ def _write_discover_report(
             settings=settings,
             df=df,
             title=title,
-            lag_array=graph_lags,
             figure=figure,
             alpha=line,
             c_nodes=list(range(len(var_name_list), len(names))),
@@ -3532,12 +3664,7 @@ def evaluate(
                 "graph array of shape (n_vars, n_vars, max_lag + 1), as saved "
                 "by `causal-ts discover` or `causal-ts generate`."
             )
-    slot_lags = _summary_slot_lags(graph_discovered, pred)
-    if slot_lags is not None:
-        # A discover --lag-list graph: score its slots at their real lags, as
-        # discover --ground-truth does.
-        pred = _slots_to_lags(pred, slot_lags)
-        _log(ctx, f"Lag axis read as lags {slot_lags} (summary.json lag_list)")
+    _refuse_slot_graph(pred, graph_discovered)
 
     if gt.shape != pred.shape:
         shapes = f"gt={gt.shape}, pred={pred.shape}"
@@ -3731,17 +3858,7 @@ def plot(
         kwargs["node_pos"] = _load_positions(positions, var_name_list, g.shape[0])
     if self_loops:
         kwargs["show_self_loops"] = True
-    slot_lags = _summary_slot_lags(graph, g)
-    if slot_lags is not None:
-        # A --lag-list graph: its lag axis holds slots ([0] + lag_list).
-        if plot_type == "network":
-            kwargs["lag_array"] = np.array(slot_lags)  # labels the edges' lags
-        else:
-            # The time-series plot draws links by slot offset: spread the slots
-            # onto the real lag axis so each link spans its true lag.
-            if vm is not None:
-                kwargs["val_matrix"] = _slots_to_lags(vm, slot_lags)
-            g = _slots_to_lags(g, slot_lags)
+    _refuse_slot_graph(g, graph)
 
     outdir = _make_output_dir(ctx.obj["output_dir"], "plot")
     if plot_type == "network":
@@ -3983,6 +4100,7 @@ def dowhy_effect(
 
     graph = np.load(graph_path)
     data = _read_numeric_data(data_path, index_col)
+    _warn_excluded_lag(graph_path, treatment, outcome, treatment_lag)
     estimate = estimate_effect(
         graph,
         data,

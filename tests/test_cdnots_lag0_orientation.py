@@ -195,24 +195,6 @@ def test_meek_r1_conflict_leaves_edge_undirected():
     assert _undirected(cg, 0, 1)
 
 
-def test_majority_rule_shifts_by_real_lag_with_gapped_lag_list():
-    # lags [0, 1, 2, 4]: slice 3 holds lag 4. Two variables, so node
-    # x1(t-2) = 5, and its lag-2 parent x1(t-2) shifts to x1(t-4) = 7.
-    cg = _graph([(0, 1), (5, 1)], n_nodes=8, num_lags=3)
-    oracle = _Fixed({}, default=0.9)
-    uc_sepset(
-        cg,
-        num_lags=3,
-        contemp_collider_rule="majority",
-        ci_test=oracle,
-        alpha=0.05,
-        lagged_parents={0: [], 1: [5]},
-        lags=[0, 1, 2, 4],
-    )
-    zs = [Z for x, z, Z in oracle.calls if {x, z} == {0, 5}]
-    assert zs and all(7 in Z for Z in zs)
-
-
 def test_majority_rule_applies_max_conds_caps():
     oracle = _Oracle()
     cg = _graph([(0, 1), (2, 0), (3, 1), (2, 3)])
