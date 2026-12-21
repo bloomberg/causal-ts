@@ -1152,7 +1152,7 @@ def _product_eigvals(eiv_prodx, eiv_prody, thresh):
 _BOOT_BLOCK = 64
 
 
-def _bootstrap_null(eig_uu, nperms, chunk, rng):
+def _bootstrap_null(eig_uu, nperms, rng):
     """Draw ``nperms`` samples of ``sum_i eig_uu[i] * chi2_1``.
 
     Every eigenvalue enters the sum. Draws come from the CPU stream
@@ -1172,8 +1172,8 @@ def _bootstrap_null(eig_uu, nperms, chunk, rng):
       changes.
 
     A change in the count then only adds or removes draws on the smallest
-    terms. ``chunk`` is accepted for compatibility; the fixed blocks also
-    bound memory to ``_BOOT_BLOCK * nperms`` draws at a time.
+    terms. The blocks also bound memory to ``_BOOT_BLOCK * nperms`` draws at
+    a time.
     """
     be = backend_of(eig_uu)
     device = be.device_of(eig_uu)
@@ -1301,12 +1301,7 @@ def kci_cind(
         # Drawn on the CPU generator (device generators differ by backend),
         # then moved, so a seed gives the same draws everywhere.
         rng = be.rng(seed, fresh=seed is None)
-
-        if len(eig_uu) * T < 1e6:
-            chunk = len(eig_uu)
-        else:  # for Memory
-            chunk = int(max(1e6 // T, 100))
-        null_dstr = be.to_numpy(_bootstrap_null(eig_uu, nperms, chunk, rng))
+        null_dstr = be.to_numpy(_bootstrap_null(eig_uu, nperms, rng))
         p_val = np.array(null_dstr > be.item(stat)).mean()
         return p_val, be.item(stat)
 

@@ -58,25 +58,29 @@ def test_bootstrap_emits_no_deprecation_warning(dependent_data):
 
 @pytest.mark.parametrize("backend", ["torch", "numpy"])
 def test_bootstrap_null_uses_every_eigenvalue(backend):
-    # Regression: the chunked loop dropped its last, shorter chunk of eigenvalues.
-    # Every chunk size must give exactly the one-chunk null: the draws come
-    # from one stream in the same order, so dropping any chunk (now the
-    # smallest eigenvalues, since the draws are paired largest first) or
-    # misaligning one shows up as a mismatch.
+    # Regression: a chunked loop dropped its last, shorter chunk of eigenvalues.
+    # Rebuild the null independently from the same seeded stream (blocks of
+    # _BOOT_BLOCK rows, the last padded, paired largest first) and require an
+    # exact match, so a dropped or misaligned block fails. 250 eigenvalues
+    # leave a padded last block of 58.
     from causalts.ci_tests import _backend
-    from causalts.ci_tests.kci import _bootstrap_null
+    from causalts.ci_tests.kci import _BOOT_BLOCK, _bootstrap_null
 
     if backend == "torch" and not _backend.torch_available():
         pytest.skip("torch not installed")
     be = _backend.get_backend(backend)
     eig = be.xp.arange(1, 251, dtype=be.xp.float64)  # ascending, like eigvalsh
-    ref = be.to_numpy(_bootstrap_null(eig, 2000, eig.shape[0], be.rng(0)))
-    assert ref.shape == (2000,)
-    # The null mean is sum(eig) (sd of the estimate ~0.7%).
-    assert abs(ref.mean() / be.item(be.xp.sum(eig)) - 1) < 0.05
-    for chunk in (100, 60, 7):  # remainders 50, 10 and 5 (the smallest ones)
-        null = be.to_numpy(_bootstrap_null(eig, 2000, chunk, be.rng(0)))
-        np.testing.assert_allclose(null, ref, rtol=1e-12)
+    null = be.to_numpy(_bootstrap_null(eig, 2000, be.rng(0)))
+    assert null.shape == (2000,)
+    desc = be.to_numpy(eig)[::-1]
+    rng = be.rng(0)
+    rows = []
+    for start in range(0, len(desc), _BOOT_BLOCK):
+        block = rng.normal((_BOOT_BLOCK, 2000), dtype=be.xp.float64, device="cpu")
+        rows.append(be.to_numpy(block)[: len(desc[start : start + _BOOT_BLOCK])])
+    expected = (desc[:, None] * np.concatenate(rows) ** 2).sum(axis=0)
+    np.testing.assert_allclose(null, expected, rtol=1e-10)
+    assert len(desc) % _BOOT_BLOCK != 0  # the padded last block is exercised
 
 
 @pytest.mark.parametrize("backend", ["torch", "numpy"])
@@ -100,8 +104,8 @@ def test_bootstrap_draws_ignore_a_new_tiny_eigenvalue(backend, dtype, nperms, n_
     tiny = 2.01e-5  # just above the default 2 * 1e-5 cut
     a = be.asarray(base, dtype=dt, device="cpu")
     b = be.asarray(np.concatenate([[tiny], base]), dtype=dt, device="cpu")
-    null_a = be.to_numpy(_bootstrap_null(a, nperms, len(base), be.rng(0)))
-    null_b = be.to_numpy(_bootstrap_null(b, nperms, len(base) + 1, be.rng(0)))
+    null_a = be.to_numpy(_bootstrap_null(a, nperms, be.rng(0)))
+    null_b = be.to_numpy(_bootstrap_null(b, nperms, be.rng(0)))
     # chi2_1 draws stay below 60 with overwhelming probability.
     assert np.max(np.abs(null_b - null_a)) <= tiny * 60 + 1e-4 * np.max(null_a)
 
@@ -115,17 +119,17 @@ def test_bootstrap_p_on_true_null_matches_hbe(independent_data, monkeypatch):
     calls = []
     real = kci._bootstrap_null
 
-    def spy(eig_uu, nperms, chunk, rng):
-        calls.append((len(eig_uu), chunk))
-        return real(eig_uu, nperms, chunk, rng)
+    def spy(eig_uu, nperms, rng):
+        calls.append(len(eig_uu))
+        return real(eig_uu, nperms, rng)
 
     monkeypatch.setattr(kci, "_bootstrap_null", spy)
     data = independent_data(n=1200, seed=0)
     kw = dict(device=DEVICE, width_xz=0.3, width_y=0.3, width_z=0.3)
     p_boot, s_boot = KCI(data, approx="bootstrap", seed=0, **kw)(0, 1, [2])
-    # The chunked path ran, with a shorter last chunk (the one that used to be dropped).
-    [(n_eig, chunk)] = calls
-    assert chunk < n_eig and n_eig % chunk != 0
+    # Many eigenvalues, with a padded last block (the kind once dropped).
+    [n_eig] = calls
+    assert n_eig > kci._BOOT_BLOCK and n_eig % kci._BOOT_BLOCK != 0
     p_hbe, s_hbe = KCI(data, approx="hbe", **kw)(0, 1, [2])
     assert s_boot == s_hbe
     assert p_hbe > 0.1  # the draw is a true null and hbe agrees
