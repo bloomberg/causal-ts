@@ -426,6 +426,21 @@ def _find_all_paths(
     return paths
 
 
+def _ancestral_set(graph: np.ndarray, nodes: list[int]) -> list[int]:
+    """Sorted indices of ``nodes`` and their ancestors in the summary graph (an
+    edge at any lag, lag-0 self-loops ignored)."""
+    summary = graph.astype(bool).any(axis=2)
+    np.fill_diagonal(summary, False)
+    found = set(nodes)
+    stack = list(nodes)
+    while stack:
+        for pred in np.flatnonzero(summary[:, stack.pop()]):
+            if int(pred) not in found:
+                found.add(int(pred))
+                stack.append(int(pred))
+    return sorted(found)
+
+
 def pathwise_effects(
     graph: np.ndarray,
     df: pd.DataFrame,
@@ -540,16 +555,24 @@ def pathwise_effects(
     for p in paths:
         lag_groups[p["total_lag"]].append(p)
 
-    # 3. Compute effect at each lag horizon
+    # 3. Compute effect at each lag horizon, on the ancestors of Y only: every
+    # regression behind the effect (Y, the mediators and their parents or
+    # adjustment sets) uses ancestors of Y, and an ancestral subgraph is its own
+    # latent projection, so the effects are unchanged. Tigramite's projection
+    # grows with (variables x window)^2, so this is much faster on wide graphs.
+    keep = _ancestral_set(graph, [X_idx, Y_idx])
+    sub_graph = graph[np.ix_(keep, keep)]
+    sub_df = df.iloc[:, keep]
+    sub_names = [var_names[i] for i in keep]
     by_lag = {}
     for lag in sorted(lag_groups):
         eff = TigramiteEffects(
-            graph,
-            df,
-            X_var=X_idx,
+            sub_graph,
+            sub_df,
+            X_var=keep.index(X_idx),
             X_lag=lag,
-            Y_var=Y_idx,
-            var_names=var_names,
+            Y_var=keep.index(Y_idx),
+            var_names=sub_names,
         )
         eff.fit(method=method)
         total = eff.total_effect()
