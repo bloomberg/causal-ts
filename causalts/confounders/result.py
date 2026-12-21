@@ -43,7 +43,8 @@ class LucidResult(CausalResult):
         ``n_factors`` too.
     factor_loadings : np.ndarray or None, shape (n_factors, d)
         Leading right singular vectors of the VAR residuals, one row per detected
-        factor, columns aligned with ``var_names``.
+        factor, columns aligned with ``var_names``. Each row is signed so that its
+        largest-|loading| entry is positive.
 
         .. warning::
            These are **descriptive, not identified**. Factor directions are recovered
