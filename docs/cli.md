@@ -136,7 +136,7 @@ assumed (`assume_ar1=True`).
 | `--lambda-rule [xcorr\|density\|dT]` | `xcorr` | `grace` gates only: closed-form rule for the L0 strength |
 | `--refine [gates\|shrink]` | `gates` | `grace` only. `shrink` is REAP (same as `--algorithm reap`; `--algorithm reap --refine gates` is an error): regression-based backward elimination instead of the neural gates (no training, so `--gate-threshold`, `--max-epochs`, `--batch-size`, `--patience`, `--effect-floor`, `--ar-path` and `--lambda-rule` are ignored with a warning); writes `edge_strength.npy` and `edge_pvalue.npy` instead of `gate_values.npy` |
 | `--shrink-effect-floor` | off | REAP only (an error otherwise). After the shrink, prune lagged cross edges with a small unique effect: `adaptive` (per target, below max(0.01, 0.2 × its strongest edge's adjusted partial R²); for long series) or a fixed floor in [0, 1). Writes `effect_pruned.npy` and `shrink_effect_floor` / `n_effect_pruned` in `summary.json` |
-| `--contemporaneous` | off | REAP only (an error otherwise). Also finds lag-0 edges with CDNOTS+, lagged edges pinned to the shrink's selection; writes `edge_marks.npy`, which keeps unoriented lag-0 edges as `o-o` (`estimated_graph.npy` drops them). `edge_pvalue.npy` / `edge_strength.npy` stay 1.0 / 0.0 at lag 0 (the shrink does not test lag-0 edges) |
+| `--contemporaneous` | off | REAP only (an error otherwise). Also finds lag-0 edges with CDNOTS+, lagged edges pinned to the shrink's selection. Unoriented lag-0 edges stay `o-o` in `edge_marks.npy` (`estimated_graph.npy` drops them). `edge_pvalue.npy` / `edge_strength.npy` stay 1.0 / 0.0 at lag 0 (the shrink does not test lag-0 edges) |
 | `--stability-threshold FLOAT` | `0.6` | Minimum selection frequency (GRACE-SS) |
 | `--max-epochs INT` | `150` | Training epochs |
 | `--batch-size INT` | auto | Mini-batch size |
@@ -164,7 +164,7 @@ They need complete data: missing values are an error unless you pass
 below are recorded under `method_params` in `summary.json`.
 `lges`, `tges`, `ges` and `varlingam` return lag-0 edges; an unoriented lag-0
 CPDAG edge appears in both directions in `estimated_graph.npy` and the edge
-list, and as `o-o` in `edge_marks.npy`. `lasso-var` and `granger` are lagged
+list, and as `o-o` in `edge_marks.npy` and in each of the two edges' `mark`. `lasso-var` and `granger` are lagged
 only, and `varlingam` fits a VAR, so all three need `--max-lag` ≥ 1; `lges`,
 `tges` and `ges` also run at `--max-lag 0` (plain score search on the
 variables). `lasso-var`, `granger` and `varlingam` also
@@ -314,14 +314,14 @@ Not every strategy works with every algorithm:
 | `--ground-truth PATH` | — | `.npy` ground truth for instant evaluation |
 | `--save-plot / --no-plot` | on | Save graph plot images |
 | `--plot-format` | `png` | `png`, `pdf`, or `svg` |
-| `--json` | off | Echo the run summary — including a named edge list and a `diagnostics` block — as JSON to stdout. Stdout then carries only the JSON (progress and warnings go to stderr), so it can be piped straight to `jq` or `json.loads` |
+| `--json` | off | Echo the run summary — including a named edge list and a `diagnostics` block — as JSON to stdout. Stdout then carries only the JSON (progress and warnings go to stderr), so it can be piped straight to `jq` or `json.loads`. Every edge has a `mark` (`-->`, `o-o`, ...) from `edge_marks.npy`, which every `discover` run writes: an unoriented lag-0 edge is listed in both directions, each with `"mark": "o-o"`, so it can be told apart from a two-cycle. `n_edges` and `diagnostics.contemporaneous` count graph cells, so such a pair counts as 2. Marks the binary graph does not hold (an `x-x` orientation conflict, or an `o-o` the graph dropped) are listed in `unresolved_links` (and `diagnostics.empty` is then false). For Cedar, GRACE and GRACE-SS the marks come from the binary graph (`CausalResult.to_marks()`), so a symmetric lag-0 pair shows as `o-o` even where those algorithms mean a conflict |
 | `--report PATH` | — | Also write a one-file HTML report to `PATH` (see below) |
 | `--report-interactive MODE` | — | Also embed the interactive graph viewer in the `--report` page: `offline`, `cdn` or a path to `cytoscape.min.js` (see below) |
 | `--report-preview` | off | Also show the data's first and last 5 rows in the `--report` page (raw values; see below) |
 | `--pvalues / --no-pvalues` | off | Include per-edge p-values (CDNOTS family and CEDAR). Off by default as a memory safeguard on very high-dimensional data; safe to enable at low/moderate `d`. Not available for GRACE, GRACE-SS or REAP (GRACE emits gate values; REAP always writes `edge_pvalue.npy`). |
 | `--explain EDGE` | — | Print why an edge is present or absent and how it was oriented, e.g. `--explain "X->Y@1"` (`"X->Y"` for every lag); repeatable. CDNOTS, CDNOTS+ and CEDAR only; records the CI-test p-values for the CDNOTS family (`pvalues.npy` is still only written with `--pvalues`). Unknown variable names are refused before discovery; the C node is named by its `--c-preset` label (e.g. `C_lin`). Also written to `explanations.txt` and, with `--json`, to `explanations` in the summary. See `result.explain_edge` in the discovery API. |
 
-With `--json`, the `edges` list gives `{source, target, lag, pvalue}` per edge
+With `--json`, the `edges` list gives `{source, target, lag, pvalue, mark}` per edge
 (`pvalue` is `null` unless `--pvalues` was passed), and `diagnostics` carries
 `n_edges`, `density`, `self_loops`, `contemporaneous`/`lagged`,
 `max_in_degree` + `hub`, and the `empty` / `saturated` flags.

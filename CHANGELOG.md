@@ -447,6 +447,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   fails: those solves fall back to float64. Results are unchanged otherwise.
 * `KCI(approx="bootstrap")` left the largest eigenvalues out of its null whenever there
   were more than about `1e6 / T` of them, returning p = 0 on true nulls.
+* `causal-ts discover` writes `edge_marks.npy` for every algorithm (before, only
+  tigramite runs and GRACE / baseline runs with lag-0 edges did) and gives every
+  `--json` edge its `mark`, looked up by numeric index so C-node edges and column
+  names that collide with C labels stay attached to the right edge. An
+  unoriented lag-0 edge stays listed in both directions, now each with
+  `"mark": "o-o"`, which tells it apart from a two-cycle where the algorithm
+  keeps its own marks (e.g. CDNOTS, tigramite); otherwise the marks are rebuilt
+  from the binary graph and any symmetric lag-0 pair reads `o-o`; `n_edges` still
+  counts graph cells. Marks the binary graph does not hold (`x-x`, or an `o-o`
+  it dropped) are listed in `unresolved_links`, and `diagnostics.empty` is then
+  false, as tigramite runs already did. Every edge in `--json` output and
+  `summary.json` now has a `mark` key, so code that compares edge dicts exactly
+  needs updating (#276).
 * `CMIknn` on CUDA (and on the CPU above 4096 rows) no longer under-estimates the
   statistic: float32 made the strict-radius shrink a no-op, so ties on the radius were
   counted.
