@@ -127,9 +127,10 @@ def test_bootstrap_p_on_true_null_matches_hbe(independent_data, monkeypatch):
     data = independent_data(n=1200, seed=0)
     kw = dict(device=DEVICE, width_xz=0.3, width_y=0.3, width_z=0.3)
     p_boot, s_boot = KCI(data, approx="bootstrap", seed=0, **kw)(0, 1, [2])
-    # Many eigenvalues, with a padded last block (the kind once dropped).
+    # Many eigenvalues, so several draw blocks (the padded last block is
+    # checked exactly in test_bootstrap_null_uses_every_eigenvalue).
     [n_eig] = calls
-    assert n_eig > kci._BOOT_BLOCK and n_eig % kci._BOOT_BLOCK != 0
+    assert n_eig > kci._BOOT_BLOCK  # several draw blocks
     p_hbe, s_hbe = KCI(data, approx="hbe", **kw)(0, 1, [2])
     assert s_boot == s_hbe
     assert p_hbe > 0.1  # the draw is a true null and hbe agrees
