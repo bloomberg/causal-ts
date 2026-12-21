@@ -386,6 +386,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `plot_theme` keeps the interactive mode set inside the block. In Jupyter,
+  when the session's first figure was made inside `with plot_theme(...)`, the
+  block turned interactive mode back off on exit, so figures in later cells
+  were not shown until a cell called `plt.show()`, and then in that cell.
 * The on-disk CI test cache (`cache_dir=`) read p-values back up to one ulp off
   under pandas < 3, so a cache hit could differ from the computed value; it now
   reads them exactly.
