@@ -435,6 +435,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   with it, and labels overflow instead. In tight layouts (Graphviz `fdp`
   clusters, small subplots) nodes had grown to fit their labels and hidden the
   short links between them.
+* `SplitKCI` and `DFCIT` now validate `pval_method`, `bandwidth`, and
+  `sig_blocklength` in their constructors and raise `ValueError` on invalid
+  values. Values that used to run and now raise: an unknown `SplitKCI`
+  `pval_method` (ran the wild bootstrap); a zero, negative, bool or
+  numeric-string `bandwidth`; and a negative, bool or float `sig_blocklength`
+  (#275).
 * CDNOTS / CDNOTS+ phase 3 and the KCI, SplitKCI and LinSig tests no longer crash on
   Linux (Intel MKL) with 2895 or more rows ("linalg.eigh: Argument 8 has illegal
   value"), and on CUDA no longer stop with `LinAlgError` when a float32 eigensolve

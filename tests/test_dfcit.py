@@ -146,8 +146,9 @@ def test_explicit_block_length_longer_than_complete_rows_falls_back():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         DFCIT(rows, device=DEVICE, n_perm=50, sig_blocklength=18)(0, 1)
-    # Lengths <= 1 cannot fall back, so their cache key is unchanged.
-    assert "-blNone-" in DFCIT(data, device=DEVICE, sig_blocklength=None).param_hash
+    # None and lengths <= 1 cannot fall back, so their cache keys are unchanged.
+    for bl in (None, 0, 1):
+        assert f"-bl{bl}-" in DFCIT(data, device=DEVICE, sig_blocklength=bl).param_hash
     # Lengths <= 1 mean a plain permutation, as before; 0 must not divide.
     for bl in (0, 1):
         p, _ = DFCIT(data, device=DEVICE, n_perm=50, sig_blocklength=bl)(0, 1)
@@ -404,3 +405,69 @@ def test_cli_and_discover_df_pass_alpha_to_dfcit(monkeypatch):
         seen.clear()
         discover_df(df, algorithm=algorithm, ci_test="dfcit", max_lag=1, **kw)
         assert seen and seen[0] == expected, (algorithm, kw, seen)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "option_name"),
+    [
+        ({"bandwidth": "scott"}, "bandwidth"),
+        ({"bandwidth": "1.0"}, "bandwidth"),
+        ({"bandwidth": 0}, "bandwidth"),
+        ({"bandwidth": -0.5}, "bandwidth"),
+        ({"bandwidth": float("nan")}, "bandwidth"),
+        ({"bandwidth": float("inf")}, "bandwidth"),
+        ({"bandwidth": True}, "bandwidth"),
+        ({"bandwidth": np.array(True)}, "bandwidth"),
+        ({"bandwidth": np.array([0.8])}, "bandwidth"),
+        ({"sig_blocklength": "automatic"}, "sig_blocklength"),
+        ({"sig_blocklength": -1}, "sig_blocklength"),
+        ({"sig_blocklength": np.int64(-2)}, "sig_blocklength"),
+        ({"sig_blocklength": 4.0}, "sig_blocklength"),
+        ({"sig_blocklength": np.True_}, "sig_blocklength"),
+        ({"sig_blocklength": np.array(True)}, "sig_blocklength"),
+        ({"sig_blocklength": np.array(2.0)}, "sig_blocklength"),
+        ({"sig_blocklength": np.array(-1)}, "sig_blocklength"),
+        ({"sig_blocklength": -3}, "sig_blocklength"),
+        ({"sig_blocklength": 2.5}, "sig_blocklength"),
+        ({"sig_blocklength": float("nan")}, "sig_blocklength"),
+        ({"sig_blocklength": True}, "sig_blocklength"),
+    ],
+)
+def test_dfcit_invalid_options(kwargs, option_name):
+    data = np.random.default_rng(0).standard_normal((60, 3)).astype(np.float32)
+    with pytest.raises(ValueError, match=option_name):
+        DFCIT(data, device=DEVICE, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"bandwidth": "silverman"},
+        {"bandwidth": 1.0},
+        {"bandwidth": np.float32(0.8)},
+        {"bandwidth": np.array(0.8)},
+        {"bandwidth": np.array(2)},
+        {"sig_blocklength": "auto"},
+        {"sig_blocklength": None},
+        {"sig_blocklength": 5},
+        {"sig_blocklength": np.int64(4)},
+        {"sig_blocklength": 0},
+        {"sig_blocklength": np.int64(0)},
+        {"sig_blocklength": np.array(4)},
+        {"sig_blocklength": np.array(0)},
+    ],
+)
+def test_dfcit_valid_options(independent_data, kwargs):
+    data = independent_data(n=80)
+    ci = DFCIT(data, device=DEVICE, n_perm=20, **kwargs)
+    cond = [] if "sig_blocklength" in kwargs else [2]
+    p, _ = ci(0, 1, cond)
+    assert 0 <= p <= 1
+
+
+def test_dfcit_zero_block_length_is_plain_permutation():
+    """sig_blocklength=0 stays accepted and, like None and 1, shuffles rows."""
+    data = _independent_ar1()
+    ref = DFCIT(data, device=DEVICE, n_perm=50, sig_blocklength=None)(0, 1)
+    for bl in (0, np.int64(0), 1):
+        assert DFCIT(data, device=DEVICE, n_perm=50, sig_blocklength=bl)(0, 1) == ref
