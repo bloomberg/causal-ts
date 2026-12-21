@@ -79,6 +79,33 @@ def test_bootstrap_null_uses_every_eigenvalue(backend):
         np.testing.assert_allclose(null, ref, rtol=1e-12)
 
 
+@pytest.mark.parametrize("backend", ["torch", "numpy"])
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize("nperms", [7, 200])
+@pytest.mark.parametrize("n_eig", [1, 63, 64])
+def test_bootstrap_draws_ignore_a_new_tiny_eigenvalue(backend, dtype, nperms, n_eig):
+    # A new eigensolver can keep one more near-zero eigenvalue. The existing
+    # terms must keep their draws (largest-first pairing, fixed-size draw
+    # blocks), so the null moves by no more than the tiny term itself. Before,
+    # torch redrew part of the dominant term's samples (a max change of ~5.8
+    # for eigenvalues [2.0] vs [2e-5, 2.0]).
+    from causalts.ci_tests import _backend
+    from causalts.ci_tests.kci import _bootstrap_null
+
+    if backend == "torch" and not _backend.torch_available():
+        pytest.skip("torch not installed")
+    be = _backend.get_backend(backend)
+    dt = getattr(be.xp, dtype)
+    base = np.linspace(0.5, 2.0, n_eig)
+    tiny = 2.01e-5  # just above the default 2 * 1e-5 cut
+    a = be.asarray(base, dtype=dt, device="cpu")
+    b = be.asarray(np.concatenate([[tiny], base]), dtype=dt, device="cpu")
+    null_a = be.to_numpy(_bootstrap_null(a, nperms, len(base), be.rng(0)))
+    null_b = be.to_numpy(_bootstrap_null(b, nperms, len(base) + 1, be.rng(0)))
+    # chi2_1 draws stay below 60 with overwhelming probability.
+    assert np.max(np.abs(null_b - null_a)) <= tiny * 60 + 1e-4 * np.max(null_a)
+
+
 def test_bootstrap_p_on_true_null_matches_hbe(independent_data, monkeypatch):
     # Repro: with > 1e6 / T eigenvalues (T = 1200, narrow kernels: ~1000
     # of them) bootstrap took the chunked path and gave p = 0 on a true null
