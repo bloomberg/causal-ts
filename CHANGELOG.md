@@ -211,6 +211,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 * `pathwise_effects` fits each per-lag effect on the ancestors of the outcome
   only, which gives the same effects (to rounding) and is about 20x faster on
   the 11-variable graph of the effect-estimation notebook (137 s to 7 s).
+* `LucidResult.factor_loadings` rows have a fixed sign: each row's
+  largest-|loading| entry is positive. A singular vector's sign is arbitrary,
+  and it used to differ between LAPACK builds (macOS and Linux printed
+  opposite signs).
 * `CausalResult.to_marks()`, `plot()` and `to_binary(undirected=...)` read a
   numeric `cg_tig` (e.g. a plugin's weights; float, int, complex, or an object
   array of numbers) as its finite, nonzero cells, so a NaN cell is no longer an
