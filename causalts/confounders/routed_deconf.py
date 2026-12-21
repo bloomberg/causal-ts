@@ -1806,7 +1806,14 @@ def _factor_diagnostics(X, factor_count_margin=_FACTOR_COUNT_MARGIN):
         U = _var_residuals(X, 1)
         U = U - U.mean(axis=0, keepdims=True)
         _, _, Vt = np.linalg.svd(U, full_matrices=False)
-        return int(k), np.asarray(Vt[:k])
+        loadings = np.array(Vt[:k])
+        # A singular vector's sign is arbitrary and differs between LAPACK
+        # builds; make each row's largest-|loading| entry positive.
+        rows = np.arange(len(loadings))
+        loadings *= np.where(
+            loadings[rows, np.abs(loadings).argmax(axis=1)] < 0, -1, 1
+        )[:, None]
+        return int(k), loadings
     except Exception:  # diagnostics must never break a discovery run
         return None, None
 

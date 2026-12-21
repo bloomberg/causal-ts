@@ -208,6 +208,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+* `pathwise_effects` fits each per-lag effect on the ancestors of the outcome
+  only, which gives the same effects (to rounding) and is about 20x faster on
+  the 11-variable graph of the effect-estimation notebook (137 s to 7 s).
+* `LucidResult.factor_loadings` rows have a fixed sign: each row's
+  largest-|loading| entry is positive. A singular vector's sign is arbitrary,
+  and it used to differ between LAPACK builds (macOS and Linux printed
+  opposite signs).
 * `CausalResult.to_marks()`, `plot()` and `to_binary(undirected=...)` read a
   numeric `cg_tig` (e.g. a plugin's weights; float, int, complex, or an object
   array of numbers) as its finite, nonzero cells, so a NaN cell is no longer an
@@ -393,6 +400,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 * The on-disk CI test cache (`cache_dir=`) read p-values back up to one ulp off
   under pandas < 3, so a cache hit could differ from the computed value; it now
   reads them exactly.
+* `plot_theme` keeps the interactive mode set inside the block. In Jupyter,
+  when the session's first figure was made inside `with plot_theme(...)`, the
+  block turned interactive mode back off on exit, so figures in later cells
+  were not shown until a cell called `plt.show()`, and then in that cell.
 * Cedar lag selection: one NaN lag p-value made every BH-FDR adjusted p-value
   NaN, so no lag was selected for any pair. Untestable cells now sit outside
   the family and are never selected, with a warning that counts them.
