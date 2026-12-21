@@ -1373,11 +1373,12 @@ class KCI(CIT_Base):
         **kwargs
             Additional parameters for KCI.
         """
-        approx = kwargs.get("approx", "hbe")
-        if approx not in KCI_APPROX:
+        # No local variable here: resolve_device records locals() as the
+        # constructor arguments for device="auto".
+        if kwargs.get("approx", "hbe") not in KCI_APPROX:
             raise ValueError(
                 f"approx must be one of {', '.join(map(repr, KCI_APPROX))}, "
-                f"got {approx!r}"
+                f"got {kwargs['approx']!r}"
             )
         device = resolve_device(self, device, locals())
         self._be = resolve_backend(self, kwargs.pop("backend", "auto"), device)
@@ -1407,7 +1408,7 @@ class KCI(CIT_Base):
         self.n_actual_tests = 0
         self.n_tests = 0
         self.nperms = kwargs.get("nperms", 200)
-        self.approx = approx
+        self.approx = kwargs.get("approx", "hbe")
         self.width_xz = kwargs.get("width_xz", "median")
         self.width_z = kwargs.get("width_z", "median")
         self.width_x = kwargs.get("width_x", "median")

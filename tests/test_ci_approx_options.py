@@ -59,6 +59,12 @@ def test_unknown_approx_raises_at_construction(data, cls, bad):
         assert repr(value) in msg
 
 
+def test_kci_auto_device_records_only_the_given_arguments(data):
+    # device="auto" keeps the constructor arguments to build the CPU / CUDA
+    # copies; the approx check must not add a default to them.
+    assert KCI(data, device="auto")._device_ctor[1] == {}
+
+
 def test_linsig_path_transform_warns_and_is_ignored(data):
     with pytest.warns(UserWarning, match=r"path_transform='lead_lag' is ignored"):
         bad = LinSig(data, path_transform="lead_lag")
