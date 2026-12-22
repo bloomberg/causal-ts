@@ -395,22 +395,8 @@ def _edge_labels(names: list[str]) -> list[str]:
 
 
 def _lag_values(result, graph: np.ndarray) -> np.ndarray:
-    """Actual lag of each graph slot (CDNOTS with ``lag_list`` skips lags)."""
-    lag_list = getattr(result, "lag_list", None)
-    if lag_list is None:
-        return np.arange(graph.shape[2])
-    raw = list(lag_list)
-    ok = len(raw) == graph.shape[2] - 1 and all(
-        not isinstance(v, bool) and float(v).is_integer() and v > 0 for v in raw
-    )
-    values = np.array([0] + [int(v) for v in raw]) if ok else None
-    if values is None or np.any(np.diff(values) <= 0):
-        raise ValueError(
-            f"result.lag_list {raw!r} does not match the graph: need "
-            f"{graph.shape[2] - 1} positive, increasing integer lags (one per lagged "
-            "slot of cg_tig)"
-        )
-    return values
+    """The lag of each index of the graph's third axis (it is the real lag)."""
+    return np.arange(graph.shape[2])
 
 
 def _parent_design(

@@ -11,6 +11,8 @@ during orientation).
 
 from __future__ import annotations
 
+import functools
+import inspect
 import warnings
 from collections import deque
 from dataclasses import dataclass
@@ -42,7 +44,8 @@ KIND_ANCESTOR = "ancestor"
 KIND_LABELS = {
     KIND_EDGE: "add_forbidden_edge / add_required_edge",
     KIND_LAG_EDGE: (
-        "forbid_edge (incl. exogenous / sink / tiers) / require_edge at fixed lags"
+        "forbid_edge (incl. exogenous / sink / tiers / allowed_lags) / require_edge "
+        "at fixed lags"
     ),
     KIND_ANY_LAG: 'require_edge(..., quantifier="any") over a lag range',
     KIND_ANCESTOR: "require_ancestor / forbid_ancestor",
@@ -66,11 +69,7 @@ def _warn_legacy_edge(old, new, cause, effect, cause_lag, effect_lag):
     else:
         # A None lag required every lag >= 1, which is quantifier="all".
         quant = ", quantifier='all'" if lag is None and new == "require_edge" else ""
-        hint = (
-            f"use {new}({cause!r}, {effect!r}, lags={lag}{quant}). With a gapped "
-            "lag_list in CDNOTS, cause_lag / effect_lag were window slots, not "
-            "lags: pass the real lag instead."
-        )
+        hint = f"use {new}({cause!r}, {effect!r}, lags={lag}{quant})."
     warnings.warn(
         f"CausalKnowledge.{old} is deprecated and will be removed in 0.31; {hint}",
         DeprecationWarning,
@@ -150,33 +149,126 @@ def strict_lag_domain(lags, what="lags") -> tuple:
     return out
 
 
-def strict_lag_window(lags, what="lag_list", positive=True) -> list:
-    """An ordered lag window (a CDNOTS ``lag_list``, or a ``legacy_window``)
-    as a list of ``int`` in the order given: non-empty, every lag checked by
-    :func:`strict_lag` (and > 0 when ``positive``), no lag twice. Each lag
-    labels one graph slot, so a repeat would alias two slots."""
-    if lags is None or isinstance(lags, (str, bytes)):
-        raise TypeError(f"{what} must be an iterable of integers, got {lags!r}")
-    try:
-        items = list(lags)
-    except TypeError:
+def slot_indexed_lags(lag_list=None, lags=None):
+    """The gapped lag list that marks an object from an older ``lag_list``
+    run (its lag axis held window slots ``[0] + lag_list``, not lags), or
+    None. A contiguous ``1..L`` list put each lag in its own slot, so it is
+    not one. ``lags`` is the window (``[0] + lag_list``) a CDNOTS+ prefix
+    recorded."""
+    if lag_list is not None and list(lag_list) != list(range(1, len(lag_list) + 1)):
+        return list(lag_list)
+    if lags is not None and list(lags) != list(range(len(lags))):
+        return [lg for lg in lags if lg]
+    return None
+
+
+def refuse_slot_indexed(state, what):
+    """Raise ``ValueError`` when the attribute dict ``state`` is from an
+    older gapped ``lag_list`` run (see :func:`slot_indexed_lags`)."""
+    old = slot_indexed_lags(state.get("lag_list"), state.get("lags"))
+    if old is not None:
+        raise ValueError(
+            f"{what} is from an older lag_list run (lag_list={old}): its lag "
+            "axis holds window slots, not lags, and the lags discovery skipped "
+            "cannot be recovered. Re-run discovery with num_lags (and "
+            "allowed_lags to restrict the lags of cross-variable edges)."
+        )
+
+
+def reject_lag_list(func):
+    """Make ``func`` raise a pointed ``TypeError`` for the removed ``lag_list``.
+
+    ``lag_list`` made CDNOTS embed only some time slices and returned a
+    slot-indexed graph; it is gone. Use ``num_lags`` (the contiguous window)
+    and ``allowed_lags`` (a hard prior on cross-variable lags).
+    ``allowed_lags`` sits in ``lag_list``'s old positional slot (so later
+    positional arguments keep their places), which makes an old positional
+    ``lag_list`` look like a hard prior: a non-None value there raises too,
+    so ``allowed_lags`` is keyword-only in effect (None, the old default,
+    still works positionally or as ``lag_list=None``). The slot is read from
+    ``func``'s signature (following ``__wrapped__``), so apply this outside any
+    signature-copying wrapper.
+    """
+    kinds = (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
+    positional = [
+        p.name for p in inspect.signature(func).parameters.values() if p.kind in kinds
+    ]
+    if "allowed_lags" not in positional:
         raise TypeError(
-            f"{what} must be an iterable of integers, got {lags!r}"
-        ) from None
-    out = [strict_lag(lg, f"each of {what}") for lg in items]
-    if not out:
-        raise ValueError(f"{what} must not be empty")
-    if positive and min(out) < 1:
-        raise ValueError(
-            f"{what} lags must be >= 1 (lag 0 is always searched), got {out}"
+            f"reject_lag_list: {func.__name__} has no positional allowed_lags"
         )
-    dupes = sorted({lg for lg in out if out.count(lg) > 1})
-    if dupes:
+    slot = positional.index("allowed_lags")
+    hint = (
+        "the window is always the contiguous 0..num_lags and the graph is "
+        "indexed by real lag. Pass allowed_lags=[...] (lagged edges between "
+        "different variables only at these lags; num_lags defaults to "
+        "max(allowed_lags)) or CausalKnowledge().allowed_lags([...])."
+    )
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        if kwargs.get("lag_list") is not None:
+            raise TypeError(f"{func.__name__}() no longer takes lag_list: {hint}")
+        kwargs.pop("lag_list", None)  # the old default requested nothing
+        if len(args) > slot and args[slot] is not None:
+            raise TypeError(
+                f"{func.__name__}() no longer takes lag_list: positional argument "
+                f"{slot + 1} was lag_list and is now allowed_lags, which must be "
+                f"passed by keyword; {hint}"
+            )
+        return func(*args, **kwargs)
+
+    return wrapper
+
+
+def merge_allowed_lags(
+    knowledge, allowed_lags, num_lags, default_num_lags=1, background_knowledge=None
+):
+    """``(knowledge, num_lags)`` with ``allowed_lags`` merged in.
+
+    ``allowed_lags`` becomes a :meth:`CausalKnowledge.allowed_lags` entry on
+    a copy of ``knowledge`` (the caller's object is not changed). A
+    ``num_lags`` of None is ``max(allowed_lags)`` (from the argument or the
+    knowledge), else ``default_num_lags``. Lags above ``num_lags`` raise,
+    and so does ``allowed_lags`` with a ``background_knowledge`` (it compiles
+    to ``CausalKnowledge``, which cannot be combined with one).
+    """
+    import copy
+
+    if allowed_lags is not None and background_knowledge is not None:
         raise ValueError(
-            f"{what} has repeated lag(s) {dupes}: each lag labels one graph "
-            f"slot, got {out}"
+            "allowed_lags compiles to CausalKnowledge, which cannot be combined "
+            "with background_knowledge: pass the edge constraints as knowledge= "
+            "(a CausalKnowledge, e.g. forbid_edge / require_edge) together with "
+            "allowed_lags instead of background_knowledge."
         )
-    return out
+    if allowed_lags is not None:
+        if isinstance(allowed_lags, (str, bytes)):
+            raise TypeError(
+                f"allowed_lags must be an iterable of integers, got {allowed_lags!r}"
+            )
+        if knowledge is not None and not isinstance(knowledge, CausalKnowledge):
+            raise TypeError(
+                "knowledge must be a CausalKnowledge to merge allowed_lags into, "
+                f"got {type(knowledge).__name__}"
+            )
+        knowledge = CausalKnowledge() if knowledge is None else copy.deepcopy(knowledge)
+        knowledge.allowed_lags(allowed_lags)
+    # anything else (e.g. a compiled plan) is rejected by check_supported later
+    allowed = (
+        knowledge.get_allowed_lags() if isinstance(knowledge, CausalKnowledge) else None
+    )
+    if num_lags is None:
+        num_lags = max(allowed) if allowed else default_num_lags
+    if allowed and max(allowed) > num_lags:
+        raise ValueError(
+            f"allowed_lags {allowed} exceed num_lags={num_lags}; raise num_lags "
+            "or drop those lags"
+        )
+    return knowledge, num_lags
 
 
 def _legacy_lags(cause_lag, effect_lag):
@@ -204,8 +296,9 @@ def check_unique_names(names) -> list:
     return names
 
 
-#: forbid_edge shorthands; their ConstraintSource keeps the variables in raw.
-_SHORTHANDS = ("exogenous", "sink", "tiers")
+#: forbid_edge shorthands; their ConstraintSource keeps the variables in raw
+#: (``allowed_lags``: the allowed lags).
+_SHORTHANDS = ("exogenous", "sink", "tiers", "allowed_lags")
 
 
 class ConstraintSource(NamedTuple):
@@ -217,9 +310,10 @@ class ConstraintSource(NamedTuple):
     calls. ``lags`` is the requested lag domain (None: every searched lag); for
     the deprecated ``add_*_edge`` it is ``cause_lag - effect_lag`` and
     ``raw`` keeps ``(cause_lag, effect_lag)``. The ``forbid_edge`` shorthands
-    (``"exogenous"``, ``"sink"``, ``"tiers"``) have no single cause / effect:
-    ``raw`` keeps their variables (for ``tiers``, the tiers) and ``lags`` is
-    ``(0,)`` for ``contemporaneous_only=True``.
+    (``"exogenous"``, ``"sink"``, ``"tiers"``, ``"allowed_lags"``) have no
+    single cause / effect: ``raw`` keeps their variables (for ``tiers``, the
+    tiers; for ``allowed_lags``, the allowed lags) and ``lags`` is ``(0,)``
+    for ``contemporaneous_only=True``.
     """
 
     method: str
@@ -233,6 +327,8 @@ class ConstraintSource(NamedTuple):
     def label(self) -> str:
         """The call as the user wrote it, for messages."""
         if self.method in _SHORTHANDS:
+            if self.method == "allowed_lags":
+                return f"allowed_lags({list(self.raw)!r})"
             if self.method != "tiers":
                 return f"{self.method}({', '.join(map(repr, self.raw))})"
             extra = ", contemporaneous_only=True" if self.lags else ""
@@ -309,8 +405,8 @@ class ConstraintPlan:
         Whether lag 0 can satisfy a ``quantifier="any"`` range.
     legacy_required_slots : tuple
         ``(cause_idx, effect_idx, cause_lag, effect_lag)`` of each
-        ``add_required_edge`` as given (window slots in CDNOTS); CDNOTS also
-        requires that copy, besides the lag-0-anchored one.
+        ``add_required_edge`` as given; CDNOTS also requires that copy,
+        besides the lag-0-anchored one.
     """
 
     var_names: tuple
@@ -378,7 +474,6 @@ def check_plan_output(
     algorithm,
     cpdag_lag0=False,
     group_arcs=True,
-    lag_labels=None,
 ):
     """Final invariant on an output graph ``graph[cause, effect, lag]``: no
     ``forbidden`` cell is possible, every ``required`` cell is present, every
@@ -392,9 +487,7 @@ def check_plan_output(
     direction) but it does break a forbid (it still permits the forbidden
     direction). With ``group_arcs=False`` a group's lag-0 witness is left out
     of the cycle check (the caller cannot tell the chosen witness from a copy
-    the data oriented). ``lag_labels[slot]`` is the real lag of each graph
-    slot, for the messages (default: the slot). A failure here is a bug:
-    raise ``RuntimeError``."""
+    the data oriented). A failure here is a bug: raise ``RuntimeError``."""
     g = np.asarray(graph)
 
     def possible(c, e, lag):
@@ -406,27 +499,18 @@ def check_plan_output(
             return False
         return not (cpdag_lag0 and lag == 0 and g[e, c, 0])
 
-    def lab(lag):
-        return lag if lag_labels is None else lag_labels[lag]
-
     problems = []
     bad = sorted(cell for cell in forbidden if possible(*cell))
     if bad:
         c, e, lag = bad[0]
-        problems.append(
-            f"forbidden {names[c]} -> {names[e]} at lag {lab(lag)} is present"
-        )
+        problems.append(f"forbidden {names[c]} -> {names[e]} at lag {lag} is present")
     missing = sorted(cell for cell in required if not definite(*cell))
     if missing:
         c, e, lag = missing[0]
-        problems.append(
-            f"required {names[c]} -> {names[e]} at lag {lab(lag)} is missing"
-        )
+        problems.append(f"required {names[c]} -> {names[e]} at lag {lag} is missing")
     for (c, e), lags in any_groups:
         if not any(definite(c, e, lag) for lag in lags):
-            problems.append(
-                f"{names[c]} -> {names[e]} has no lag in {[lab(lg) for lg in lags]}"
-            )
+            problems.append(f"{names[c]} -> {names[e]} has no lag in {list(lags)}")
             break
     arcs = {(c, e) for c, e, lag in required if lag == 0}
     if group_arcs:
@@ -677,6 +761,47 @@ class CausalKnowledge:
         self._forbid_sugar.append(("tiers", tuple(groups), lags))
         return self
 
+    def allowed_lags(self, lags) -> "CausalKnowledge":
+        """Allow lagged edges between different variables only at ``lags``.
+
+        A hard structural prior: ``X(t-lag) → Y(t)`` with ``X != Y`` is
+        forbidden at every lag >= 1 of the search window that is not in
+        ``lags``. Self-lags (autoregression) stay allowed at every lag, and
+        lag 0 is not touched (``lags`` holds lags >= 1). Expanded at fit time
+        over the lags the algorithm searches; a lag in ``lags`` above the
+        algorithm's ``max_lag`` raises then. A required edge at an excluded
+        lag is a conflict and raises before discovery. A second call keeps
+        only the lags both calls allow.
+
+        It states that the excluded direct edges do not exist; it does not
+        skip time slices. To only *show* some lags, search every lag and
+        filter the output.
+        """
+        new = strict_lag_domain(lags, "allowed_lags")
+        if new[0] < 1:
+            raise ValueError(
+                f"allowed_lags must be >= 1 (lag 0 is not restricted), got {list(new)}"
+            )
+        for k, (kind, spec, _) in enumerate(self._forbid_sugar):
+            if kind == "allowed_lags":
+                both = tuple(lg for lg in spec if lg in new)
+                if not both:
+                    raise ValueError(
+                        f"allowed_lags({list(new)}) leaves no lag of the earlier "
+                        f"allowed_lags({list(spec)})"
+                    )
+                self._forbid_sugar[k] = ("allowed_lags", both, None)
+                return self
+        self._forbid_sugar.append(("allowed_lags", new, None))
+        return self
+
+    def get_allowed_lags(self):
+        """The lags :meth:`allowed_lags` allows, as a sorted list, or None."""
+        for kind, spec, _ in self._forbid_sugar:
+            if kind == "allowed_lags":
+                return list(spec)
+        return None
+
     @staticmethod
     def _tier_cycle(specs):
         """A cycle ``[a, b, ..., a]`` in the "comes before" order of several
@@ -709,7 +834,8 @@ class CausalKnowledge:
     @property
     def has_lag_constraints(self) -> bool:
         """True when ``forbid_edge()`` or ``require_edge()`` constraints (or
-        ``exogenous()`` / ``sink()`` / ``tiers()``) are present."""
+        ``exogenous()`` / ``sink()`` / ``tiers()`` / ``allowed_lags()``) are
+        present."""
         return bool(self._lag_forbidden or self._lag_required or self._forbid_sugar)
 
     def refuse_lag_constraints(self, algorithm: str = "this algorithm") -> None:
@@ -721,18 +847,21 @@ class CausalKnowledge:
         if self.has_lag_constraints:
             raise NotImplementedError(
                 "forbid_edge()/require_edge() lag-range constraints (including "
-                "exogenous()/sink()/tiers()) are not supported by "
+                "exogenous()/sink()/tiers()/allowed_lags()) are not supported by "
                 f"{algorithm}; use an algorithm that enforces them (see "
                 "causalts.knowledge_support.SUPPORTS)."
             )
 
-    def _forbid_entries(self, var_names) -> list[tuple]:
+    def _forbid_entries(self, var_names, lags=(), default_lags=None) -> list[tuple]:
         """Forbid entries ``(cause, effect, lags, sources)`` for ``var_names``:
         one per ``forbid_edge()`` call, and the expansion of each
-        :meth:`exogenous` / :meth:`sink` / :meth:`tiers` call. ``sources`` is
-        the tuple of :class:`ConstraintSource` calls an entry comes from; a
-        pair implied by chained ``tiers()`` calls names every call on the
-        chain. :meth:`compile` loops over them."""
+        :meth:`exogenous` / :meth:`sink` / :meth:`tiers` /
+        :meth:`allowed_lags` call (the last over ``default_lags``, the run's
+        window, default ``lags``; its lags are checked against ``lags``, the
+        whole compile domain).
+        ``sources`` is the tuple of :class:`ConstraintSource` calls an entry
+        comes from; a pair implied by chained ``tiers()`` calls names every
+        call on the chain. :meth:`compile` loops over them."""
         out = [
             (s.cause, s.effect, s.lags, (s,))
             for s in self._forbid_sources()
@@ -743,6 +872,21 @@ class CausalKnowledge:
             return out
         names = list(var_names)
         for src in sugar:
+            if src.method == "allowed_lags":
+                top = max(lags) if len(lags) else 0
+                above = [lg for lg in src.raw if lg > top]
+                if above:
+                    raise ValueError(
+                        f"{src.label()}: lag(s) {above} exceed max_lag={top}; "
+                        "raise max_lag or drop them"
+                    )
+                window = lags if default_lags is None else default_lags
+                excluded = tuple(lg for lg in window if lg > 0 and lg not in src.raw)
+                if excluded:
+                    out += [
+                        (o, v, excluded, (src,)) for o in names for v in names if o != v
+                    ]
+                continue
             used = (
                 [v for tier in src.raw for v in tier]
                 if src.method == "tiers"
@@ -925,7 +1069,6 @@ class CausalKnowledge:
         *,
         legacy_edges=True,
         any_lag0=True,
-        legacy_window=None,
         default_lags=None,
     ) -> ConstraintPlan:
         """Compile every constraint for one run into a :class:`ConstraintPlan`.
@@ -962,12 +1105,6 @@ class CausalKnowledge:
             algorithms that do not orient lag-0 links (PCMCI): ``lags=None``
             ranges then leave lag 0 out (and do not restrict it), and an
             explicit lag 0 in a range raises.
-        legacy_window : list of int, optional
-            CDNOTS: the lag of each window slot (``[0] + lag_list``), in slot
-            order; it must be non-empty with no lag twice. The
-            ``add_*_edge`` lags are then window slots, mapped to the
-            slot's lag; with a gapped window they cannot be combined with
-            ``forbid_edge()`` / ``require_edge()``.
         default_lags : iterable of int, optional
             The lags that ``lags=None`` constraints (and ``None``-lag legacy
             edges) expand to, a subset of ``lags``; default ``lags``. An audit
@@ -1011,30 +1148,6 @@ class CausalKnowledge:
 
         leg_f_src = self._legacy_sources(False)
         leg_r_src = self._legacy_sources(True)
-        has_lag = self.has_lag_constraints
-        if legacy_window is not None:
-            window = strict_lag_window(legacy_window, "legacy_window", positive=False)
-            if (
-                (leg_f_src or leg_r_src)
-                and has_lag
-                and window != list(range(len(window)))
-            ):
-                # legacy lags are window slots, the lag ranges real lags
-                raise ValueError(
-                    "with a gapped lag_list, add_forbidden_edge/add_required_edge "
-                    "cannot be combined with forbid_edge()/require_edge(); express "
-                    "all edge constraints with forbid_edge()/require_edge()"
-                )
-            slots = list(range(len(window)))
-        else:
-            window, slots = None, searched
-        base_slots = slots if window is not None else base
-
-        def oks(ci, ei, s):  # a legacy lag (slot) is in the window
-            return s in slots and not (ci == ei and s == 0)
-
-        def real(slot):  # a legacy lag (a window slot in CDNOTS) -> its lag
-            return slot if window is None else window[slot]
 
         forbidden, required, any_groups = set(), set(), {}
         forbid_cells = set()  # from forbid_edge() (and its shorthands) only
@@ -1044,7 +1157,7 @@ class CausalKnowledge:
         # source even when it expands to nothing.
         forbid_seen = {sid(s) for s in self._sugar_sources()}
         forbid_hit = set()
-        for cause, effect, lg, srcs in self._forbid_entries(names):
+        for cause, effect, lg, srcs in self._forbid_entries(names, searched, base):
             ids = {sid(s) for s in srcs}
             forbid_seen |= ids
             ci, ei = idx(cause, "forbid"), idx(effect, "forbid")
@@ -1064,12 +1177,12 @@ class CausalKnowledge:
             ci, ei = idx(cause, "forbidden edge"), idx(effect, "forbidden edge")
             if c_lag is None or e_lag is None:
                 # Cedar's (cause, effect, None) triple: every lag
-                cells = [(ci, ei, real(s)) for s in base_slots if oks(ci, ei, s)]
+                cells = [(ci, ei, s) for s in base if ok(ci, ei, s)]
             else:
                 s = int(c_lag) - int(e_lag)
                 if s < 0:  # written backwards in time: the pair's one edge
                     ci, ei, s = ei, ci, -s
-                cells = [(ci, ei, real(s))] if oks(ci, ei, s) else []
+                cells = [(ci, ei, s)] if ok(ci, ei, s) else []
             for cell in cells:
                 leg_forb.setdefault(cell, []).append(src)
             if not cells:
@@ -1081,7 +1194,7 @@ class CausalKnowledge:
             if c_lag is None or e_lag is None:
                 # Cedar's (cause, effect, None) triple: every lag >= 1, as
                 # require_edge(quantifier="all")
-                cells = [(ci, ei, real(s)) for s in base_slots if s > 0]
+                cells = [(ci, ei, s) for s in base if s > 0]
                 if not cells and legacy_edges:
                     raise ValueError(
                         f"{src.label()}: a None lag requires every lag >= 1, and "
@@ -1092,27 +1205,19 @@ class CausalKnowledge:
                 continue
             s = int(c_lag) - int(e_lag)
             where = f"required edge {cause}(t-{c_lag}) -> {effect}(t-{e_lag})"
-            if s < 0 or not oks(ci, ei, s):
+            if s < 0 or not ok(ci, ei, s):
                 if not legacy_edges:  # checked, but not compiled
                     continue
                 if s < 0:
                     raise ValueError(f"{where} runs backwards in time")
-                if s in slots:
+                if s in searched:
                     why = "a self-loop at lag 0 is not an edge"
-                elif window is not None and window != slots:
-                    why = (
-                        f"slot {s} is not among the searched lags' window slots "
-                        f"{slots}: with a "
-                        f"gapped lag_list ({window[1:]}) add_required_edge lags "
-                        "are window slots, not lags; pass the real lag "
-                        f"to require_edge({cause!r}, {effect!r}, lags=...)"
-                    )
                 else:
-                    why = f"lag {s} is not among the searched lags {slots}"
-                    if s > slots[-1]:
-                        why += f" (it exceeds max_lag={slots[-1]})"
+                    why = f"lag {s} is not among the searched lags {searched}"
+                    if s > searched[-1]:
+                        why += f" (it exceeds max_lag={searched[-1]})"
                 raise ValueError(f"{where}: {why}")
-            leg_req.setdefault((ci, ei, real(s)), []).append(src)
+            leg_req.setdefault((ci, ei, s), []).append(src)
             leg_slots.append((ci, ei, int(c_lag), int(e_lag)))
         if legacy_edges:
             for cell, srcs in leg_forb.items():
@@ -1332,9 +1437,7 @@ class CausalKnowledge:
 
         .. deprecated:: 0.29
             Use ``forbid_edge(cause, effect, lags=cause_lag - effect_lag)`` (swap cause and
-            effect when ``cause_lag < effect_lag``); removed in 0.31. With a
-            gapped ``lag_list`` in CDNOTS the old lags were window slots: pass
-            the real lag.
+            effect when ``cause_lag < effect_lag``); removed in 0.31.
         """
         cause_lag, effect_lag = _legacy_lags(cause_lag, effect_lag)
         _warn_legacy_edge(
@@ -1354,8 +1457,7 @@ class CausalKnowledge:
 
         .. deprecated:: 0.29
             Use ``require_edge(cause, effect, lags=cause_lag - effect_lag)``;
-            removed in 0.31. With a gapped ``lag_list`` in CDNOTS the old lags
-            were window slots: pass the real lag.
+            removed in 0.31.
         """
         cause_lag, effect_lag = _legacy_lags(cause_lag, effect_lag)
         _warn_legacy_edge(
@@ -1452,23 +1554,20 @@ class CausalKnowledge:
     # ------------------------------------------------------------------
 
     def to_background_knowledge(
-        self, var_names, num_lags, include_C=False, num_c_cols=None, lags=None
+        self, var_names, num_lags, include_C=False, num_c_cols=None
     ):
         """Convert edge constraints to a causal-learn BackgroundKnowledge object.
 
         Used internally by run_cdnots / run_cdnots_plus for the skeleton phase.
         ``forbid_edge()`` and ``require_edge(quantifier="all")`` constraints become forbidden
-        and required lag copies. ``lags`` is the lag of each window slot
-        (``[0] + lag_list``; default ``0..num_lags``), so lag-range
-        constraints follow real lags under a gapped ``lag_list``.
+        and required lag copies over the window ``0..num_lags``.
         ``require_edge(quantifier="any")`` groups need the skeleton search itself, so
         they raise here; :func:`run_cdnots` and :func:`run_cdnots_plus`
         handle them.
         """
         from .phase3_utils import plan_background_knowledge
 
-        lags = list(range(num_lags + 1)) if lags is None else list(lags)
-        plan = self.compile(var_names, lags, legacy_edges=True, legacy_window=lags)
+        plan = self.compile(var_names, range(num_lags + 1), legacy_edges=True)
         if plan.any_groups:
             raise NotImplementedError(
                 "require_edge(..., quantifier='any') cannot be expressed as "
@@ -1581,6 +1680,7 @@ class CausalKnowledge:
         "sink",
         "tiers",
         "tiers_contemporaneous_only",
+        "allowed_lags",
         "require_ancestor",
         "forbid_ancestor",
     )
@@ -1661,6 +1761,7 @@ class CausalKnowledge:
               "sink": ["river"],
               "tiers": [["temp"], ["rain", "river"]],
               "tiers_contemporaneous_only": false,
+              "allowed_lags": [1, 5, 10],
               "require_ancestor": [{"ancestor": "temp", "descendant": "river"}],
               "forbid_ancestor": []
             }
@@ -1670,7 +1771,7 @@ class CausalKnowledge:
         lag, an int, a list of ints, or ``{"min": a, "max": b}`` (inclusive);
         ``quantifier`` defaults to ``"any"``. ``exogenous`` and ``sink`` are one
         :meth:`exogenous` / :meth:`sink` call each, ``tiers`` one :meth:`tiers`
-        call. Unknown keys, at the top or in an entry, raise ``ValueError``, as do
+        call, ``allowed_lags`` one :meth:`allowed_lags` call. Unknown keys, at the top or in an entry, raise ``ValueError``, as do
         values the methods reject. :meth:`to_dict` writes the same shape.
         """
         if not isinstance(data, dict):
@@ -1725,6 +1826,16 @@ class CausalKnowledge:
                 raise ValueError(f"tiers: {err}") from None
         elif flag:
             raise ValueError("tiers_contemporaneous_only is set but tiers is empty")
+        if data.get("allowed_lags") is not None:
+            allowed = data["allowed_lags"]
+            if not isinstance(allowed, list):
+                raise ValueError(
+                    f"allowed_lags must be a list of lags, got {allowed!r}"
+                )
+            try:
+                kn.allowed_lags(allowed)
+            except (TypeError, ValueError) as err:
+                raise ValueError(f"allowed_lags: {err}") from None
         for key, method in (
             ("require_ancestor", kn.require_ancestor),
             ("forbid_ancestor", kn.forbid_ancestor),
@@ -1791,6 +1902,9 @@ class CausalKnowledge:
             spec, lags = tiers_calls[0]
             out["tiers"] = [list(t) for t in spec]
             out["tiers_contemporaneous_only"] = lags is not None
+        allowed = self.get_allowed_lags()
+        if allowed is not None:
+            out["allowed_lags"] = allowed
         if self._required_ancestors:
             out["require_ancestor"] = [
                 {"ancestor": a, "descendant": d} for a, d in self._required_ancestors
@@ -1813,7 +1927,7 @@ class CausalKnowledge:
         for kind, spec, _ in self._forbid_sugar:
             if kind == "tiers":
                 names += [v for tier in spec for v in tier]
-            else:
+            elif kind != "allowed_lags":  # its spec holds lags
                 names += list(spec)
         for a, d in self._required_ancestors + self._forbidden_ancestors:
             names += [a, d]

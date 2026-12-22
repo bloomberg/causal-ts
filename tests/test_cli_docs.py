@@ -42,6 +42,9 @@ DOC = Path(__file__).resolve().parents[1] / "docs" / "cli.md"
 PROG = "causal-ts"
 # Options click adds to every command.
 BUILTIN = {"--help", "-h"}
+# Removed options the docs name in their migration note (hidden, kept only to
+# raise an error that points to the replacement).
+REMOVED = {"--lag-list"}
 
 _OPT_RE = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]*")
 _CODE_RE = re.compile(r"`([^`]+)`")
@@ -640,7 +643,9 @@ def test_every_command_section_has_a_runnable_example(path):
 
 
 def test_every_mentioned_option_exists():
-    known = set().union(*(_long_names(c) for c in COMMANDS.values())) | BUILTIN
+    known = (
+        set().union(*(_long_names(c) for c in COMMANDS.values())) | BUILTIN | REMOVED
+    )
     unknown = sorted(set(_OPT_RE.findall(DOC_TEXT)) - known)
     assert not unknown, f"docs/cli.md mentions options no command has: {unknown}"
 

@@ -162,6 +162,30 @@ def _result_data(df, impute, impute_kwargs, tig_df=None):
     return var_em_impute(df, **dict(impute_kwargs or {}))
 
 
+def _reverse_link(m):
+    """The same link read from the other end (tigramite's
+    ``PCMCIbase._reverse_link``): ends swapped, ``<`` and ``>`` flipped."""
+    m = str(m)
+    if len(m) != 3:
+        return m
+    left = "<" if m[2] == ">" else m[2]
+    right = ">" if m[0] == "<" else m[0]
+    return left + m[1] + right
+
+
+def _effective_link_assumptions(la):
+    """A copy of ``la`` with each one-sided lag-0 entry's reverse filled in,
+    as PCMCI / PCMCI+ do before searching (``PCMCIbase._set_link_assumptions``,
+    a private instance method, so its rule is mirrored here): ``{j: {(i, 0):
+    "<?-"}}`` also makes ``i -?> j`` eligible. The caller's dict is untouched."""
+    out = {j: dict(links) for j, links in la.items()}
+    for j, links in la.items():
+        for (i, tau), m in links.items():
+            if int(tau) == 0 and (j, 0) not in out.setdefault(i, {}):
+                out[i][(j, 0)] = _reverse_link(m)
+    return out
+
+
 def _search_domain(shape, info):
     """Cells a tigramite run could consider: ``tau_min..tau_max``, narrowed to
     the user's own ``link_assumptions`` (not knowledge). ``None`` when the run
@@ -175,6 +199,7 @@ def _search_domain(shape, info):
     mask[np.arange(d), np.arange(d), 0] = False  # a lag-0 self-loop is no link
     la = info.get("search_link_assumptions")
     if la is not None:
+        la = _effective_link_assumptions(la)
         allowed = np.zeros(shape, dtype=bool)
         for j, links in la.items():
             for (i, tau), m in links.items():
@@ -268,6 +293,11 @@ class TigramiteResult(CausalResult):
         tau_min = self.info.get("tau_min")
         self.searches_lag0 = None if tau_min is None else int(tau_min) == 0
         self._scm_cache = {}
+        # NaN outside the search domain (tau_min, link assumptions, knowledge
+        # and allowed_lags); info["p_matrix"] is the same array.
+        self._mask_pvalues_outside_domain("p_matrix")
+        if self.info.get("p_matrix") is not None:
+            self.info["p_matrix"] = self.p_matrix
 
     @property
     def graph_raw(self):

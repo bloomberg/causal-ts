@@ -135,14 +135,14 @@ def test_report_edges_one_row_per_adjacency():
     assert rows[1]["pvalue"] == pytest.approx(1e-8)
 
 
-def test_report_edges_marks_and_lag_array():
+def test_report_edges_marks():
     m = np.full((2, 2, 2), "", dtype="<U3")
     m[0, 1, 0], m[1, 0, 0] = "-->", "<--"  # listed once, from the cause
     m[1, 0, 1] = "o->"
-    rows = report_edges(m, ["u", "v"], lag_array=[0, 3])
+    rows = report_edges(m, ["u", "v"])
     assert [(r["source"], r["target"], r["lag"], r["mark"]) for r in rows] == [
         ("u", "v", 0, "-->"),
-        ("v", "u", 3, "o->"),
+        ("v", "u", 1, "o->"),
     ]
     assert all(r["pvalue"] is None for r in rows)
     # A lag-0 '<--' alone is listed from its other end.
@@ -614,8 +614,8 @@ def test_tigramite_unsearched_cells_left_out_of_pvalues(tmp_path):
     res = run_tigramite_algorithm(
         "pcmci", df, 1, alpha=0.05, link_assumptions={0: {}, 1: {}}
     )
-    # tigramite writes 1.0 in cells it never tested; the report reads them as NaN
-    assert not res.searched_mask.any() and np.all(res.p_matrix == 1.0)
+    # cells outside the search domain hold NaN (tigramite itself writes 1.0)
+    assert not res.searched_mask.any() and np.isnan(res.p_matrix).all()
     assert np.isnan(_pvalue_source(res)[0]).all()
     html, p = _parse(res.report(tmp_path / "t.html"))
     assert len(p.imgs) == 1  # the graph only, no histogram of untested cells
@@ -638,7 +638,7 @@ def test_cli_tigramite_report_leaves_out_unsearched_cells(tmp_path, monkeypatch)
         tmp_path, csv, "--algorithm", "pcmci", "--ci-test", "parcorr", "--pvalues"
     )
     (pv_file,) = tmp_path.glob("discover_*/pvalues.npy")
-    assert np.all(np.load(pv_file) == 1.0)  # the saved matrix is tigramite's own
+    assert np.isnan(np.load(pv_file)).all()  # NaN outside the search domain
     assert len(p.imgs) == 1
     assert "No finite p-values were recorded." in html
 
@@ -812,7 +812,7 @@ def test_real_cdnots_with_c_preset_report_lists_c_rows(tmp_path):
     assert settings["include_C"] == "True"
 
 
-def test_real_lag_list_run_shows_real_lags(tmp_path):
+def test_allowed_lags_run_shows_real_lags(tmp_path):
     from causalts.cdnots.phase3_utils import run_cdnots
     from causalts.ci_tests import create_ci_test
 
@@ -827,7 +827,7 @@ def test_real_lag_list_run_shows_real_lags(tmp_path):
     res = run_cdnots(
         df=df,
         indep_test=create_ci_test("parcorr", df.values),
-        lag_list=[2, 3],
+        allowed_lags=[2, 3],
         alpha=0.01,
         include_C=False,
         return_pvals=True,
@@ -836,12 +836,12 @@ def test_real_lag_list_run_shows_real_lags(tmp_path):
     )
     _, p = _parse(res.report(tmp_path / "l.html"))
     rows = _edge_rows(p)
-    lags = {r[2] for r in rows}
-    assert lags <= {"0", "2", "3"}, lags
+    cross = {r[2] for r in rows if r[0] != r[1]}
+    assert cross <= {"0", "2", "3"}, cross
     assert ("u", "v", "2", "-->") in [r[:4] for r in rows]
     assert ("v", "w", "3", "-->") in [r[:4] for r in rows]
     settings = {r[0]: r[1] for r in p.rows if len(r) == 2}
-    assert settings["lag_list"] == "2, 3"
+    assert settings["allowed_lags"] == "2, 3"
     assert settings["max_lag"] == "3"
 
 
@@ -1400,3 +1400,13 @@ def test_c_nodes_type_check_applies_with_one_name_per_node(tmp_path):
     for bad in ([2.0], np.array([False, False, True])):
         with pytest.raises(ValueError, match="not booleans or floats"):
             write_report(tmp_path / "x.html", g, ["a", "b", "C"], c_nodes=bad)
+
+
+def test_report_edges_c_nodes_is_keyword_only():
+    # The removed lag_array was the 4th positional argument: an old call must
+    # fail, not read the lag list as C nodes.
+    g = np.zeros((4, 4, 4), dtype=int)
+    g[0, 1, 3] = 1
+    with pytest.raises(TypeError):
+        report_edges(g, ["a", "b", "c", "d"], None, [0, 3])
+    assert [r["lag"] for r in report_edges(g, ["a", "b", "c", "d"])] == [3]

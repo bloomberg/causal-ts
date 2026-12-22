@@ -137,12 +137,10 @@ class AnyLagGroups:
         positive-lag copy survived, the strongest one is restored (and
         reported).
         """
-        from causallearn.utils.PCUtils.BackgroundKnowledge import (
-            BackgroundKnowledge,
-        )
+        from .exact_knowledge import ExactPairKnowledge
 
         bk = (
-            BackgroundKnowledge()
+            ExactPairKnowledge()
             if background_knowledge is None
             else deepcopy(background_knowledge)
         )

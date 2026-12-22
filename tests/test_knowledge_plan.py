@@ -228,14 +228,6 @@ def test_legacy_none_lag_compiles_to_every_lag():
         CausalKnowledge().add_required_edge("A", "B", None).compile(NAMES, [0])
 
 
-def test_gapped_window_legacy_require_error_names_slots(df3):
-    k = CausalKnowledge().add_required_edge("A", "B", 3, 0)
-    with pytest.raises(ValueError, match="window slots, not lags"):
-        k.compile(["A", "B", "C"], [0, 1, 3], legacy_window=[0, 1, 3])
-    with pytest.raises(ValueError, match="window slots, not lags"):
-        run_cdnots(df3, _ci(), lag_list=[1, 3], knowledge=k, include_C=False)
-
-
 @pytest.mark.parametrize("runner", [run_cdnots, run_cdnots_plus])
 def test_cdnots_legacy_none_lag(df3, runner):
     with warnings.catch_warnings():
@@ -562,28 +554,24 @@ def test_cdnots_removes_a_pair_whose_allowed_direction_closes_a_cycle(runner):
     assert (m[0, 1, 0], m[1, 2, 0]) == ("-->", "-->")
 
 
-def _gapped_plan():
-    return (
-        CausalKnowledge()
-        .require_edge("A", "B", lags=3)
-        .forbid_edge("B", "A", lags=3)
-        .compile(["A", "B"], [0, 1, 3])
-    )
-
-
-def test_cdnots_output_check_runs_on_a_gapped_window():
+def test_cdnots_output_check_runs_on_the_real_lag_axis():
     from types import SimpleNamespace
 
     from causalts.cdnots.phase3_utils import _check_cdnots_output
 
-    plan = _gapped_plan()
-    g = np.zeros((2, 2, 3), dtype=int)  # slots for lags 0, 1, 3
-    g[0, 1, 2] = 1
+    plan = (
+        CausalKnowledge()
+        .require_edge("A", "B", lags=3)
+        .forbid_edge("B", "A", lags=3)
+        .compile(["A", "B"], range(4))
+    )
+    g = np.zeros((2, 2, 4), dtype=int)
+    g[0, 1, 3] = 1
     _check_cdnots_output(SimpleNamespace(knowledge_plan=plan, cg_tig=g))
-    g[0, 1, 2] = 0  # required A -> B at lag 3 dropped
+    g[0, 1, 3] = 0  # required A -> B at lag 3 dropped
     with pytest.raises(RuntimeError, match="required A -> B at lag 3 is missing"):
         _check_cdnots_output(SimpleNamespace(knowledge_plan=plan, cg_tig=g))
-    g[0, 1, 2] = g[1, 0, 2] = 1  # forbidden B -> A at lag 3 present
+    g[0, 1, 3] = g[1, 0, 3] = 1  # forbidden B -> A at lag 3 present
     with pytest.raises(RuntimeError, match="forbidden B -> A at lag 3"):
         _check_cdnots_output(SimpleNamespace(knowledge_plan=plan, cg_tig=g))
 
@@ -716,20 +704,19 @@ def test_cedar_out_of_range_forbidden_list_entries_stay_no_ops(df3):
         Cedar(df3, _ci(), 2, forbidden=[("A", "B", 0)], include_lag0=False)
 
 
-def test_cdnots_output_check_follows_an_unsorted_lag_list():
-    # lag_list=[3, 1]: slot 1 is lag 3, slot 2 is lag 1 (plan.lags is sorted)
+def test_cdnots_output_check_reads_the_real_lag_axis():
     from types import SimpleNamespace
 
     from causalts.cdnots.phase3_utils import _check_cdnots_output
 
     plan = (
-        CausalKnowledge().require_edge("A", "B", lags=3).compile(["A", "B"], [0, 3, 1])
+        CausalKnowledge().require_edge("A", "B", lags=3).compile(["A", "B"], range(4))
     )
-    g = np.zeros((2, 2, 3), dtype=int)
-    g[0, 1, 1] = 1
-    res = SimpleNamespace(knowledge_plan=plan, cg_tig=g, lag_list=[3, 1])
+    g = np.zeros((2, 2, 4), dtype=int)
+    g[0, 1, 3] = 1
+    res = SimpleNamespace(knowledge_plan=plan, cg_tig=g)
     _check_cdnots_output(res)
-    g[0, 1, 1], g[0, 1, 2] = 0, 1
+    g[0, 1, 3], g[0, 1, 1] = 0, 1
     with pytest.raises(RuntimeError, match="required A -> B at lag 3 is missing"):
         _check_cdnots_output(res)
 
@@ -777,50 +764,30 @@ def test_a_compiled_plan_is_not_accepted_as_knowledge(df3):
 
 @pytest.mark.parametrize("runner", [run_cdnots, run_cdnots_plus])
 @pytest.mark.parametrize(
-    "lag_list, match",
+    "allowed, kw, exc, match",
     [
-        ([1, 1], "repeated lag"),
-        ([0, 1], ">= 1"),
-        ([2, 1, 2], "repeated lag"),
-        ([], "must not be empty"),
+        ([0, 1], {}, ValueError, ">= 1"),
+        ([], {}, ValueError, "must not be empty"),
+        ([1, 2.0], {}, TypeError, "each of allowed_lags"),
+        ([1, 5], {"num_lags": 2}, ValueError, "exceed"),
+        ("1,2", {}, TypeError, "iterable of integers"),
     ],
 )
-def test_cdnots_rejects_a_lag_list_that_aliases_slots(df3, runner, lag_list, match):
-    # [1, 1] gives slots for lags 0, 1, 1: a forbid at lag 1 reached one copy
-    kn = CausalKnowledge().forbid_edge("A", "B", lags=1)
-    with pytest.raises(ValueError, match=match):
-        runner(df3, _ci(), lag_list=lag_list, include_C=False, knowledge=kn)
+def test_cdnots_rejects_bad_allowed_lags(df3, runner, allowed, kw, exc, match):
+    with pytest.raises(exc, match=match):
+        runner(df3, _ci(), allowed_lags=allowed, include_C=False, **kw)
 
 
 @pytest.mark.parametrize("runner", [run_cdnots, run_cdnots_plus])
-def test_cdnots_lag_list_lags_are_strict_integers(df3, runner):
-    with pytest.raises(TypeError, match="each of lag_list"):
-        runner(df3, _ci(), lag_list=[1, 2.0], include_C=False)
+def test_cdnots_lag_list_is_removed(df3, runner):
+    with pytest.raises(TypeError, match="no longer takes lag_list.*allowed_lags"):
+        runner(df3, _ci(), lag_list=[1, 3], include_C=False)
 
 
-def test_cdnots_keeps_an_unsorted_unique_lag_list(df3):
-    r = run_cdnots(df3, _ci(), lag_list=[3, 1], include_C=False)
-    assert list(r.lag_list) == [3, 1] and r.cg_tig.shape[2] == 3
-
-
-@pytest.mark.parametrize(
-    "window, exc, match",
-    [
-        ([], ValueError, "must not be empty"),
-        ([0, 1, 1], ValueError, "repeated lag"),
-        ([0, 1.0], TypeError, "each of legacy_window"),
-    ],
-)
-def test_compile_rejects_a_bad_legacy_window(window, exc, match):
-    kn = CausalKnowledge().add_required_edge("A", "B", 2, 0)
-    with pytest.raises(exc, match=match):
-        kn.compile(["A", "B"], [0, 1], legacy_edges=True, legacy_window=window)
-
-
-def test_compile_keeps_the_legacy_window_order():
-    kn = CausalKnowledge().add_required_edge("A", "B", 1, 0)
-    plan = kn.compile(["A", "B"], [0, 3, 1], legacy_edges=True, legacy_window=[0, 3, 1])
-    assert plan.required == {(0, 1, 3)}  # slot 1 is lag 3
+def test_cdnots_allowed_lags_are_sorted_and_set_the_window(df3):
+    r = run_cdnots(df3, _ci(), allowed_lags=[3, 1], include_C=False)
+    assert r.allowed_lags == [1, 3] and r.num_lags == 3
+    assert r.cg_tig.shape[2] == 4  # the contiguous window 0..3
 
 
 def test_cedar_rejects_an_observed_column_named_like_its_c_node(df3):

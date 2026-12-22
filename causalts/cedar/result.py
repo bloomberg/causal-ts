@@ -153,6 +153,11 @@ class CedarResult(CausalResult):
     multi_lag_keep = None  # likewise
     algorithm = "cedar"
 
+    # Cedar tests each lag-0 direction on its own (cause -> target) and skips
+    # a forbidden one, so a one-way lag-0 forbid leaves that direction
+    # untested: its p-value is NaN like any other excluded cell.
+    _lag0_pvalues_per_adjacency = False
+
     @property
     def internal_var_names(self) -> tuple:
         """The generated C nodes (:attr:`c_node_names`) among

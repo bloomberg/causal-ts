@@ -802,7 +802,11 @@ def test_return_result_matches_the_tuple(chain, method):
     assert isinstance(res, TigramiteResult) and isinstance(res, CausalResult)
     np.testing.assert_array_equal(res.cg_tig, G)
     np.testing.assert_array_equal(res.to_marks(), info["graph_raw"])
-    np.testing.assert_array_equal(res.p_matrix, info["p_matrix"])
+    # the result's p-values are NaN outside its search domain (the tuple's
+    # are the backend's raw matrix); equal everywhere else
+    dom = res.search_domain_mask
+    assert np.isnan(res.p_matrix[~dom]).all()
+    np.testing.assert_array_equal(res.p_matrix[dom], info["p_matrix"][dom])
     np.testing.assert_array_equal(res.val_matrix, info["val_matrix"])
     assert res.var_names == ["X0", "X1", "X2"] and res.method == method
     fig = res.plot()

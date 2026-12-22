@@ -770,24 +770,6 @@ def test_tiered_order_x_tier_then_unranked_then_y_tier():
     assert cands == [(2, 3, 4, 8), (2, 3, 4), (2, 3)]  # drops 10, 8, 4
 
 
-def test_tiered_order_maps_slices_to_lags_for_a_lag_list():
-    from causalts.cdnots.phase3_utils import _deep_lags
-
-    # lag_list [1, 3]: window slices are lags [0, 1, 3]; deep [0, 1, 3, 2, 4, 6].
-    # 2 variables, no C. Y=0 has parents 5 (var1 lag3, 0.9) and 2 (var0 lag1,
-    # 0.5); X = var1 at lag 1 (node 3) has parent 4 (var0 lag3), which shifted
-    # by lag 1 is var0 at lag 4 = deep slice 4 -> node 8. Node 6 is var0 at
-    # lag 2 (deep slice 3): neither ranks it. Read as slice 3, it would pass
-    # for X's parent 4 and be dropped first.
-    lags = [0, 1, 3]
-    strengths = {0: {5: 0.9, 2: 0.5}, 1: {4: 0.7}}
-    plan = P3._reduction_plan(
-        "tiered", 2, 2, lambda v: strengths.get(v), _deep_lags(lags), lags
-    )
-    cands = [c for c, _i in plan(3, 0, [2, 5, 8, 6])]
-    assert cands == [(2, 5, 6), (2, 5), (5,), ()]  # drops 8, 6, 2, 5
-
-
 def test_cdnots_abstainer_without_reducer_counts_an_untestable_vote_as_before():
     # Plain CDNOTS on data with gaps: AbstainingCIT, no ReducingCIT. Its vote
     # rule is unchanged: an untestable query's p = 0 is a non-separating vote,

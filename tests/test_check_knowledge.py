@@ -277,30 +277,20 @@ def test_pag_marks():
     assert _labels(out.violated) == ["require_edge('X3', 'X2', lags=[0])"]
 
 
-def test_gapped_lag_list_reads_real_lags():
-    # slots 0..3 hold lags [0, 1, 5, 10]; X0 -> X1 sits in slot 2 = lag 5
-    r = _Res(_graph([(0, 1, 2)]))
-    r.lag_list = [1, 5, 10]
-    kn = (
-        CausalKnowledge()
-        .forbid_edge("X0", "X1", lags=[5])
-        .forbid_edge("X0", "X1", lags=[2])
-        .require_edge("X0", "X1", lags=[10])
-    )
+def test_allowed_lags_cells_read_as_searched_and_absent():
+    # A result whose run excluded lags 2 and 3 by allowed_lags=[1, 4]: the
+    # excluded cells are knowledge, so a forbid there is satisfied, and the
+    # result's search_domain_mask marks them out of the domain.
+    kn = CausalKnowledge().allowed_lags([1, 4])
+    r = _Res(_graph([(0, 1, 4)], max_lag=4))
+    r.knowledge_plan = kn.compile(NAMES, range(5))
+    assert r.allowed_lags == [1, 4]
+    assert not r.search_domain_mask[0, 1, 2] and r.search_domain_mask[0, 1, 4]
+    assert r.search_domain_mask[0, 0, 2]  # self-lags stay in the domain
     out = r.check_knowledge(kn)
-    assert _labels(out.violated) == [
-        "forbid_edge('X0', 'X1', lags=[5])",
-        "require_edge('X0', 'X1', lags=[10])",
-    ]
-    assert out.violated[0].lags == (5,)
-    # lag 2 was never searched
-    assert _labels(out.not_evaluated) == ["forbid_edge('X0', 'X1', lags=[2])"]
-    assert not out.satisfied and not out.unresolved
-    # the [2, 3] range (lags never searched) also forbids lag 5, where the edge is
-    out = r.check_knowledge(CausalKnowledge().require_edge("X0", "X1", lags=[2, 3]))
-    assert [(e.lags, e.detail) for e in out.violated] == [
-        ((5,), "edge present outside the range")
-    ]
+    assert _labels(out.satisfied) == ["allowed_lags([1, 4])"]
+    r2 = _Res(_graph([(0, 1, 2)], max_lag=4))
+    assert _labels(r2.check_knowledge(kn).violated) == ["allowed_lags([1, 4])"]
 
 
 def test_any_range_wholly_outside_the_window():
@@ -313,60 +303,18 @@ def test_any_range_wholly_outside_the_window():
     assert out.not_evaluated and out.no_violations
 
 
-def test_gapped_lag_list_legacy_lags_are_window_slots():
-    # CDNOTS reads add_*_edge lags as window slots under a gapped lag_list,
-    # and the audit compiles them the same way.
-    # slots [0, 1, 2] = lags [0, 2, 4]
-    r = _Res(_graph([(0, 1, 1), (1, 2, 2)], max_lag=2))
-    r.lag_list = [2, 4]
-    kn = (
-        CausalKnowledge()
-        .add_forbidden_edge("X0", "X1", cause_lag=1)  # slot 1 = lag 2: present
-        .add_forbidden_edge("X1", "X2", cause_lag=1)  # lag 2: absent
-        .add_required_edge("X1", "X2", cause_lag=2)  # slot 2 = lag 4: present
-    )
-    out = r.check_knowledge(kn)
-    assert [(e.constraint, e.lags) for e in out.violated] == [
-        ("add_forbidden_edge('X0', 'X1', 1, 0)", (2,))
-    ]
-    assert [(e.constraint, e.lags) for e in out.satisfied] == [
-        ("add_forbidden_edge('X1', 'X2', 1, 0)", ()),
-        ("add_required_edge('X1', 'X2', 2, 0)", (4,)),
-    ]
-    # slot 5 is beyond the window, which CDNOTS itself rejects
-    with pytest.raises(ValueError, match="window slots"):
-        r.check_knowledge(CausalKnowledge().add_required_edge("X0", "X1", 5))
-
-
-def test_gapped_legacy_unoriented_is_unresolved():
-    # slots [0, 1, 2] = lags [0, 1, 3]
-    marks = np.full((4, 4, 3), "", dtype="<U3")
-    marks[0, 1, 2] = "o->"  # slot 2 = lag 3
-    r = _Res(_graph([], max_lag=2), marks=marks)
-    r.lag_list = [1, 3]
-    out = r.check_knowledge(CausalKnowledge().add_required_edge("X0", "X1", 2))
-    assert [(e.lags, e.detail) for e in out.unresolved] == [
-        ((3,), "link present but not oriented")
-    ]
-
-
-def test_cdnots_gapped_lag_list_end_to_end(chain_df):
+def test_cdnots_allowed_lags_end_to_end(chain_df):
     from causalts import run_cdnots
     from causalts.ci_tests import ParCorr
 
     ci = ParCorr(np.zeros((2, 2)), device="cpu")
-    res = run_cdnots(chain_df, ci, lag_list=[1, 2], include_C=False)
-    assert res.cg_tig.shape[2] == 3
-    out = res.check_knowledge(CausalKnowledge().forbid_edge("X0", "X1", lags=[2]))
-    assert out.violated[0].lags == (2,)
-    res = run_cdnots(chain_df, ci, lag_list=[2, 3], include_C=False)
-    out = res.check_knowledge(
-        CausalKnowledge()
-        .forbid_edge("X0", "X1", lags=[2])
-        .require_edge("X0", "X1", lags=[1])
-    )
-    assert out.violated[0].lags == (2,)  # slot 1 is lag 2
-    assert out.not_evaluated[0].lags == (1,)  # lag 1 was not searched
+    res = run_cdnots(chain_df, ci, allowed_lags=[2, 3], include_C=False)
+    assert res.cg_tig.shape[2] == 4  # real lags 0..3
+    kn = CausalKnowledge().forbid_edge("X0", "X1", lags=[1])
+    out = res.check_knowledge(kn)
+    # lag 1 was excluded by allowed_lags: searched (knowledge) and absent
+    assert _labels(out.satisfied) == ["forbid_edge('X0', 'X1', lags=[1])"]
+    assert res.check_knowledge(CausalKnowledge().allowed_lags([2, 3])).ok
 
 
 def test_required_self_loop_lag0_raises(res):
@@ -1135,14 +1083,11 @@ def test_every_lag_calls_stay_in_the_window():
         r.check_knowledge(kn)
 
 
-def test_legacy_forbid_beyond_a_lag_list_window_is_not_evaluated():
+def test_legacy_forbid_beyond_the_window_is_not_evaluated():
     r = _Res(_graph([(0, 1, 1)]))
-    r.lag_list = [1, 2, 3]
     out = r.check_knowledge(CausalKnowledge().add_forbidden_edge("X0", "X1", 5, 0))
     assert not out.satisfied and not out.ok
-    assert [(e.lags, e.detail) for e in out.not_evaluated] == [
-        ((5,), "not searched at slot [5] (beyond the window)")
-    ]
+    assert [e.lags for e in out.not_evaluated] == [(5,)]
     out = r.check_knowledge(CausalKnowledge().add_forbidden_edge("X0", "X0", 0, 0))
     assert [e.detail for e in out.satisfied] == [
         "nothing to forbid (a lag-0 self-loop)"
@@ -1247,15 +1192,6 @@ def test_cedar_c_nodes_are_internal(trend_df):
         res = run_cedar(trend_df, ci, 3, include_C=True, knowledge=kn)
         assert res.cg_tig[-1, 0].any()
         assert res.check_knowledge(kn).no_violations
-
-
-@pytest.mark.parametrize("lag_list", [[1, 1], [0, 1]])
-def test_a_lag_list_that_aliases_slots_raises(lag_list):
-    # [1, 1]: an edge in the first lag-1 slot would go unseen
-    r = _Res(_graph([(0, 1, 1)], max_lag=2))
-    r.lag_list = lag_list
-    with pytest.raises(ValueError, match="result.lag_list"):
-        r.check_knowledge(CausalKnowledge().forbid_edge("X0", "X1", lags=1))
 
 
 def test_a_tuple_column_label_is_one_name():

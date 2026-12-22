@@ -3001,7 +3001,6 @@ def _make_sample_results(include_C=False):
         pvals=[],
         var_names=list(df.columns),
         num_lags=1,
-        lag_list=None,
         include_C=include_C,
         alpha=0.05,
         priority=1,

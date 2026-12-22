@@ -746,12 +746,12 @@ def test_from_networkx_unrolled_keeps_the_window_not_the_horizon():
 
 
 # ----------------------------------------------------------------------
-# Gapped lag_list (CDNOTS): slots are not lags
+# allowed_lags (CDNOTS): the lag axis is the real lag, excluded lags empty
 # ----------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
-def gapped_result():
+def allowed_lags_result():
     rng = np.random.default_rng(3)
     n = 800
     e = rng.normal(size=(n, 2))
@@ -762,52 +762,33 @@ def gapped_result():
     res = run_cdnots(
         pd.DataFrame(x, columns=["A", "B"]),
         _ci(),
-        lag_list=[1, 3],
+        allowed_lags=[1, 3],
         include_C=False,
         show_progress=False,
     )
-    assert res.cg_tig.shape[2] == 3 and res.cg_tig[0, 1, 2] == 1, "needs A(t-3)->B"
+    assert res.cg_tig.shape[2] == 4 and res.cg_tig[0, 1, 3] == 1, "needs A(t-3)->B"
     return res
 
 
-def test_gapped_lag_list_exports_real_lags(gapped_result):
-    res = gapped_result
+def test_allowed_lags_result_exports_real_lags(allowed_lags_result):
+    res = allowed_lags_result
     edges = res.to("edges")
     assert ("A", "B", 3) in set(zip(edges.cause, edges.effect, edges.lag))
-    assert 2 not in set(edges.lag)
+    cross = edges[edges.cause != edges.effect]
+    assert 2 not in set(cross.lag)
     assert edges.attrs["max_lag"] == 3
     marks = res.to("tigramite")
+    np.testing.assert_array_equal(marks, res.to_marks())
     assert marks.shape == (2, 2, 4) and marks[0, 1, 3] == "-->"
-    assert not marks[:, :, 2].any()
+    assert not marks[0, 1, 2] and not marks[1, 0, 2]
     assert '"A(t-3)" -> "B(t)"' in res.to("dot")
     dag = res.to("networkx")
     assert dag.has_edge("A_lag3", "B") and not dag.has_edge("A_lag2", "B")
     back = cv.from_networkx(dag)
     assert back.cg_tig.shape == (2, 2, 4) and back.cg_tig[0, 1, 3] == 1
-    np.testing.assert_array_equal(back.cg_tig[:, :, [0, 1, 3]], res.cg_tig)
     np.testing.assert_array_equal(cv.from_edges(edges).marks, marks)
     if "score" in edges:
         assert np.isfinite(edges.score).all()
-
-
-def test_unsorted_lag_list_keeps_its_slot_order(gapped_result, monkeypatch):
-    # Discovery keeps lag_list=[3, 1] in order: slot 1 is lag 3, slot 2 lag 1.
-    monkeypatch.setattr(gapped_result, "lag_list", [3, 1], raising=False)
-    marks = gapped_result.to("tigramite")
-    assert marks.shape == (2, 2, 4) and marks[0, 1, 1] == "-->"
-    assert not marks[:, :, 2].any()
-    raw = gapped_result.to_marks()
-    np.testing.assert_array_equal(marks[:, :, [0, 3, 1]], raw)
-    edges = gapped_result.to("edges")
-    assert ("A", "B", 1) in set(zip(edges.cause, edges.effect, edges.lag))
-    np.testing.assert_array_equal(cv.from_edges(edges).marks, marks)
-
-
-@pytest.mark.parametrize("lag_list", [[1, 1], [0, 3]])
-def test_bad_lag_list_raises(gapped_result, monkeypatch, lag_list):
-    monkeypatch.setattr(gapped_result, "lag_list", lag_list, raising=False)
-    with pytest.raises(ValueError, match="distinct positive lags"):
-        gapped_result.to("tigramite")
 
 
 def test_importers_refuse_nodes_that_merge_as_strings():
@@ -823,11 +804,6 @@ def test_importers_refuse_nodes_that_merge_as_strings():
     g = GeneralGraph([GraphNode("X"), GraphNode("X(t)"), GraphNode("Y(t)")])
     with pytest.raises(ValueError, match="same time-indexed variable"):
         cv.from_causallearn(g)
-
-
-def test_contiguous_lag_list_unchanged(lag3_result, monkeypatch):
-    monkeypatch.setattr(lag3_result, "lag_list", [1, 2, 3], raising=False)
-    np.testing.assert_array_equal(lag3_result.to("tigramite"), lag3_result.to_marks())
 
 
 def test_networkx_round_trip_keeps_lag_like_variable_names():

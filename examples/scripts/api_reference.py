@@ -742,7 +742,7 @@ for name, test in tests.items():
 # ## `run_cdnots`
 #
 # <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# causalts.<strong>run_cdnots</strong>(<em>df, indep_test, num_lags=1, lag_list=None, include_C=True, c_array=None, c_preset=None, alpha=0.05, stable=True, max_degree=None, max_combinations=20, priority=2, verbose=False, show_progress=False, impute=None, impute_kwargs=None, discrete_cols=None, background_knowledge=None, knowledge=None, lag_verify=False, alpha_lv=None, return_pvals=False, *, orient_margin=0.0, collider_search='full', majority_gamma=0.5</em>)
+# causalts.<strong>run_cdnots</strong>(<em>df, indep_test, num_lags=None, allowed_lags=None, include_C=True, c_array=None, c_preset=None, alpha=0.05, stable=True, max_degree=None, max_combinations=20, priority=2, verbose=False, show_progress=False, impute=None, impute_kwargs=None, discrete_cols=None, background_knowledge=None, knowledge=None, lag_verify=False, alpha_lv=None, return_pvals=False, *, orient_margin=0.0, collider_search='full', majority_gamma=0.5</em>)
 # </div>
 #
 # Run the full CDNOTS pipeline: skeleton discovery, collider orientation, Meek rules, and phase 3 nonstationarity-based orientation. Returns a single `CdnotsResult` object.
@@ -757,7 +757,7 @@ for name, test in tests.items():
 # <dt><strong>indep_test</strong> : <em>CI test instance</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Any CI test (KCI, ParCorr, SplitKCI, etc.).</dd>
 # <dt><strong>num_lags</strong> : <em>int, default=1</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Maximum lag. Ignored when <code>lag_list</code> is provided.</dd>
+# <dd style="margin-left: 24px; margin-bottom: 8px;">Maximum lag: the window is every lag 0..num_lags and <code>cg_tig</code> is indexed by real lag (default <code>max(allowed_lags)</code>, else 1). <code>allowed_lags</code> limits lagged edges between different variables to the listed lags (a hard prior).</dd>
 # <dt><strong>include_C</strong> : <em>bool, default=True</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Add the nonstationarity node C. Set to <code>False</code> for stationary data.</dd>
 # <dt><strong>c_preset</strong> : <em>str, default=None</em></dt>
@@ -794,7 +794,7 @@ for name, test in tests.items():
 # ## `run_cdnots_plus`
 #
 # <div style="background: #FDF5E6; padding: 12px 16px; border-radius: 4px; margin: 8px 0; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.85em; line-height: 1.8;">
-# causalts.<strong>run_cdnots_plus</strong>(<em>df, indep_test, num_lags=1, lag_list=None, include_C=True, c_array=None, c_preset=None, alpha=0.01, max_degree=None, max_conds_py=None, max_conds_px=None, priority=1, verbose=False, show_progress=False, impute=None, impute_kwargs=None, discrete_cols=None, background_knowledge=None, knowledge=None, lag_verify=False, alpha_lv=None, return_pvals=False, *, legacy_mci_conds=False, orient_margin=0.1, return_prefix=False, majority_gamma=0.5, lag0_orient=None, alpha_mci=None, addback_alpha=None, veto_alpha=None</em>)
+# causalts.<strong>run_cdnots_plus</strong>(<em>df, indep_test, num_lags=None, allowed_lags=None, include_C=True, c_array=None, c_preset=None, alpha=0.01, max_degree=None, max_conds_py=None, max_conds_px=None, priority=1, verbose=False, show_progress=False, impute=None, impute_kwargs=None, discrete_cols=None, background_knowledge=None, knowledge=None, lag_verify=False, alpha_lv=None, return_pvals=False, *, legacy_mci_conds=False, orient_margin=0.1, return_prefix=False, majority_gamma=0.5, lag0_orient=None, alpha_mci=None, addback_alpha=None, veto_alpha=None</em>)
 # </div>
 #
 # PCMCI+-style two-phase skeleton: phase 1 discovers a parent superset per variable, phase 2 MCI-retests each edge conditioning only on those parents. Avoids over-conditioning on dense graphs. Same return type as `run_cdnots`. Prefer it when the graph is dense or variables are highly coupled; prefer `run_cdnots` on sparse systems.

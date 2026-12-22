@@ -109,7 +109,7 @@ res = run_grace(df, max_lag=3, model_seed=42)                   # GraceResult; .
 res = run_grace(df, max_lag=3, candidate_graph=G_other)         # refine another method's graph
 ```
 
-CDNOTS parameters: `num_lags` or `lag_list` (e.g. `[1, 3, 12]`), `include_C`, `c_preset`, `alpha`, `stable`, `max_degree`, `max_combinations` (default 20; caps conditioning sets per pair at hubs), `return_pvals`, `impute`, `knowledge` (a `CausalKnowledge` of forbidden/required edges, tiers, exogenous variables; `AncestralKnowledge` for ancestor constraints). CDNOTS+ takes the same arguments except `stable` and `max_combinations`, and adds `max_conds_py`/`max_conds_px`.
+CDNOTS parameters: `num_lags` (the window is every lag 0..num_lags; `cg_tig` is indexed by real lag), `allowed_lags` (e.g. `[1, 3, 12]`: lagged edges between different variables only at these lags, a hard prior; self-lags and lag 0 unaffected; `num_lags` defaults to its max; pass by keyword; `lag_list` was removed), `include_C`, `c_preset`, `alpha`, `stable`, `max_degree`, `max_combinations` (default 20; caps conditioning sets per pair at hubs), `return_pvals`, `impute`, `knowledge` (a `CausalKnowledge` of forbidden/required edges, tiers, exogenous variables; `AncestralKnowledge` for ancestor constraints). CDNOTS+ takes the same arguments except `stable` and `max_combinations`, and adds `max_conds_py`/`max_conds_px`.
 
 ## Choosing a CI test
 
@@ -241,7 +241,7 @@ causal-ts dowhy effect | fit-scm | strength | root-cause | drift | validate   # 
 causal-ts install-skill                                  # agent skill
 ```
 
-Useful `discover` flags: `--include-c/--no-c`, `--c-preset`, `--lag-list 1,3,12`, `--impute`, `--knowledge FILE`, `--pvalues`, `--json`, `--ground-truth FILE`, `--index-col`, `--ci-backend auto|numpy|torch`. Run `causal-ts COMMAND --help` for the rest.
+Useful `discover` flags: `--include-c/--no-c`, `--c-preset`, `--allowed-lags 1,3,12`, `--impute`, `--knowledge FILE`, `--pvalues`, `--json`, `--ground-truth FILE`, `--index-col`, `--ci-backend auto|numpy|torch`. Run `causal-ts COMMAND --help` for the rest.
 
 ## Practical tips
 

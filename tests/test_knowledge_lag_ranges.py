@@ -148,8 +148,8 @@ def test_to_background_knowledge_takes_forbid_but_not_any():
     k = CausalKnowledge().forbid_edge("A", "B", lags=1)
     bk = k.to_background_knowledge(["A", "B"], 2)
     ref = make_background_knowledge(["A", "B"], 2, False, forbidden=[("A", "B", 1, 0)])
-    assert bk.forbidden_pattern_rules_specs == ref.forbidden_pattern_rules_specs
-    assert bk.forbidden_pattern_rules_specs
+    assert bk.exact_forbidden == ref.exact_forbidden  # ExactPairKnowledge
+    assert bk.exact_forbidden
     with pytest.raises(NotImplementedError, match="quantifier='any'"):
         CausalKnowledge().require_edge("A", "B").to_background_knowledge(["A", "B"], 2)
 
@@ -223,11 +223,11 @@ def test_cdnots_any_null_pair_keeps_one_lag_and_warns(chain_df, fn, stable):
     assert res.cg_tig[3, 2, v["kept_lags"][0]] == 1
 
 
-def test_cdnots_lag_ranges_follow_real_lags_under_lag_list(chain_df):
+def test_cdnots_lag_ranges_follow_real_lags_under_allowed_lags(chain_df):
     k = CausalKnowledge().forbid_edge("X0", "X1", lags=3)
-    res = run_cdnots(chain_df, _ci(), lag_list=[1, 3], include_C=False, knowledge=k)
+    res = run_cdnots(chain_df, _ci(), allowed_lags=[1, 3], include_C=False, knowledge=k)
     assert res.cg_tig[0, 1].sum() == 0
-    base = run_cdnots(chain_df, _ci(), lag_list=[1, 3], include_C=False)
+    base = run_cdnots(chain_df, _ci(), allowed_lags=[1, 3], include_C=False)
     assert base.cg_tig[0, 1].sum() == 1
 
 
@@ -768,13 +768,6 @@ def test_pcmciplus_any_works_with_fdr(chain_df):
     k = CausalKnowledge().require_edge("X3", "X1", lags=[1, 2])
     G, info = _quiet(run_pcmciplus, chain_df, L, knowledge=k, fdr_method="fdr_bh")
     assert G[3, 1, 1:3].any() and info["knowledge_unsupported"]
-
-
-def test_cdnots_gapped_lag_list_refuses_legacy_edges_with_ranges(chain_df):
-    k = CausalKnowledge().add_required_edge("X0", "X1", 1, 0)
-    k.forbid_edge("X0", "X1", lags=2)
-    with pytest.raises(ValueError, match="gapped lag_list"):
-        run_cdnots(chain_df, _ci(), lag_list=[2, 4], include_C=False, knowledge=k)
 
 
 def test_pcmci_one_way_lag0_forbid_raises_on_any_pairs(chain_df):

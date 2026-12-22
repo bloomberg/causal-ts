@@ -219,6 +219,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   numeric `cg_tig` (e.g. a plugin's weights; float, int, complex, or an object
   array of numbers) as its finite, nonzero cells, so a NaN cell is no longer an
   edge; `to_binary()` with no arguments still returns `cg_tig` unchanged.
+* CDNOTS / CDNOTS+ always search the contiguous window `0..num_lags`, and
+  `cg_tig`, `to_marks()` and the p-value matrix are always
+  `(d, d, max_lag + 1)`, indexed by real lag (#272). New `allowed_lags=[...]`
+  (CLI `--allowed-lags`, `CausalKnowledge.allowed_lags`): a hard prior that
+  lagged edges between different variables exist only at those lags; self-lags
+  and lag 0 are not affected. It works with algorithms whose knowledge support
+  includes fixed-lag edge constraints (the others refuse it through
+  `check_supported`). `num_lags` defaults to the largest allowed lag. New
+  `result.search_domain_mask` (False where `allowed_lags`, other knowledge (raw
+  CDNOTS `background_knowledge=` included), time order or the algorithm's own
+  settings excluded a cell; the CDNOTS / CDNOTS+ /
+  Cedar `pvalue_matrix`, PCMCI(+) `p_matrix` and CLI `pvalues.npy` are NaN
+  there, per adjacency at lag 0 except for Cedar) and `result.allowed_lags`.
+  Single-lag effect methods and `causal-ts dowhy effect` warn at a
+  `treatment_lag` whose direct edge is outside `search_domain_mask`
+  (`discover` saves it as `search_domain_mask.npy`): estimation still runs
+  under the constrained graph, where that total effect can only flow through
+  indirect paths, and its validity depends on the exclusion prior and the usual
+  identification assumptions. `discover --ground-truth` scores
+  the full lag axis in `metrics.json` (a true edge at an excluded lag is a miss)
+  and the searched cells in `metrics_search_domain.json` (with knowledge, or
+  when the algorithm's settings leave cells out); `evaluate_graph` takes
+  `search_domain_mask=`. Pairs knowledge forbids in both directions are removed
+  before the skeleton / MCI adjacency tests in every CDNOTS skeleton mode, and
+  the sepset collider rule leaves a triple over such a pair ambiguous instead of
+  reading its empty separating set as a separation (the majority rule may still
+  CI-test the pair for its orientation votes).
+* CDNOTS / CDNOTS+ background knowledge (`make_background_knowledge`,
+  `CausalKnowledge.to_background_knowledge`) answers its exact-name rules by set
+  lookup instead of scanning one regex rule per forbidden cell on every check.
+  Results are unchanged; `allowed_lags=[1, 5, 10]` at d = 50, `max_lag=10` went
+  from 342 s to 4.3 s (the full window takes 6.8 s).
 * A custom `c_array` whose length differs from the data's rows now raises
   `ValueError` in Cedar and the local skeleton search instead of being padded
   or cut, as CDNOTS already did.
@@ -390,6 +422,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `CondIndTest` methods such as `run_test_raw`.
 * The deprecated `sigkci` name, `SigKCIGPU` class and `causalts.ci_tests.sigkci_gpu`
   module: use `linsig` / `LinSig`. Each raises an error that says so.
+* `lag_list` (`run_cdnots`, `run_cdnots_plus`, `cdnots_discovery`,
+  `iterative_causal_impute`) and `discover --lag-list`, with no deprecation
+  period: they embedded only the listed time slices and returned a
+  slot-indexed graph that consumers read as real lags (#272). Passing a list
+  raises an error pointing to `allowed_lags` / `--allowed-lags`
+  (`lag_list=None`, the old default, is ignored). `allowed_lags` takes
+  `lag_list`'s positional slot but is keyword-only in effect: a non-None value
+  given there positionally raises the same error, so an old positional
+  `lag_list` never becomes a hard prior. The CLI refuses a graph from an older
+  gapped `--lag-list` run when its `summary.json` is beside it (a contiguous
+  `1..L` list is accepted: its slots were real lags). A `CdnotsResult` pickled from a gapped
+  `lag_list` run raises `ValueError` when unpickled (an older contiguous one
+  gets its search domain rebuilt and its p-values set to NaN outside it).
+  `allowed_lags` cannot be
+  combined with `background_knowledge` (it compiles to `CausalKnowledge`): a
+  `lag_list` + `make_background_knowledge(...)` call moves its edge
+  constraints to `knowledge=` (`forbid_edge` / `require_edge`).
 
 ### Fixed
 
@@ -410,14 +459,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 * Cedar lag selection: one NaN lag p-value made every BH-FDR adjusted p-value
   NaN, so no lag was selected for any pair. Untestable cells now sit outside
   the family and are never selected, with a warning that counts them.
+* CDNOTS with `stable=False` (the CLI default): a pair forbidden in both
+  directions ended the skeleton's neighbour loop for that node, so other
+  forbidden pairs could stay in the graph and trip the knowledge invariant
+  (`RuntimeError: CDNOTS broke its knowledge`). Such pairs are now all removed
+  before any test.
 * `refute_effect` returns a no-verdict result with a `reason` instead of a
   DoWhy error when the graph has no directed path from the lagged treatment to
   the outcome.
 * The `dowhy` subcommands refuse a graph from `discover --lag-list` with gaps,
   whose lag axis holds window slots rather than lags.
 * Many smaller fixes across CDNOTS, Cedar, GRACE / REAP, LUCID, the CI tests,
-  the CLI and plotting: clearer errors for invalid inputs, knowledge
-  constraints enforced at the real lags of a gapped `lag_list`, and CI-test
+  the CLI and plotting: clearer errors for invalid inputs and CI-test
   edge cases (constant or redundant columns, ties, CUDA numerics).
 * `check_stationarity_observed` and `detect_trend_form` now accept a
   `pandas.Series` (keeping `Series.name` or falling back to `"X0"`) and 1-D

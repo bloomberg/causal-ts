@@ -242,13 +242,6 @@ def test_bad_stat_shape_raises():
         plot_interactive(empty(), edge_stats={"gate": np.zeros((3, 3, 5))})
 
 
-def test_lag_array_maps_lag_indices_to_lags():
-    g = empty()
-    g[0, 1, 2] = "-->"
-    data = embedded(plot_interactive(g, lag_array=[0, 1, 4]))
-    assert data["edges"][0]["label"] == "4"
-
-
 # ---------------------------------------------------------------------------
 # time-series mode
 # ---------------------------------------------------------------------------
@@ -1151,23 +1144,6 @@ def test_tooltip_stays_inside_the_frame():
     assert got == [[114, 114], [286, 114], [114, 466], [4, 314], [64, 64]]
     for (x, y, w, h, W, H), (left, top) in zip(cases, got):
         assert 0 <= left and left + w <= W and 0 <= top and top + h <= H
-
-
-@pytest.mark.parametrize("bad", [[1, 2, 3], [0, -1, 2], [0, 1, 1], [0, 1.5, 2]])
-def test_lag_array_must_start_at_zero_with_distinct_positive_lags(bad):
-    with pytest.raises(ValueError, match="lag_array must be"):
-        plot_interactive(empty(), lag_array=bad)
-
-
-def test_lag_array_may_be_unordered_like_a_cdnots_lag_list():
-    g = empty(2, 3)
-    g[0, 1, 1] = g[0, 1, 2] = "-->"  # slots 1, 2 hold lags 3, 1
-    data = embedded(plot_interactive(g, lag_array=[0, 3, 1]))
-    assert data["edges"][0]["label"] == "1,3"
-    ts = embedded(plot_interactive(g, mode="time_series", lag_array=[0, 3, 1]))
-    joins = {(e["source"], e["target"], e["lags"][0]["lag"]) for e in ts["edges"]}
-    assert ("n0_3", "n1_0", 3) in joins and ("n0_1", "n1_0", 1) in joins
-    assert all(int(s[3:]) - int(t[3:]) == lag for s, t, lag in joins)
 
 
 def test_unoriented_lag0_pair_shows_the_stronger_direction():

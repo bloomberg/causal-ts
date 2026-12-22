@@ -42,10 +42,7 @@ A static graph has one node per variable and time slice.
   stores twice (``"-->"`` at ``[i, j, 0]``, ``"<--"`` at ``[j, i, 0]``), is one
   edge, written in its arrow's direction (from the first variable when it has
   none). ``networkx`` also offers ``mode="unrolled"``.
-* **Lags** are real lags: a CDNOTS result with a gapped ``lag_list`` (``[1, 5]``
-  keeps lag 5 in slot 2) is exported over lags ``0..5``, the ones in between
-  empty. An unsorted ``lag_list`` keeps its slot order (``[3, 1]``: slot 1 is
-  lag 3).
+* **Lags** are real lags: every result's lag axis is ``0..max_lag``.
 * **C nodes.** The nonstationarity node(s) of CDNOTS (``include_C=True``,
   trailing dimensions of ``cg_tig``) and Cedar's generated time-index nodes
   (:attr:`~causalts.result.CausalResult.internal_var_names`) are left out by
@@ -416,46 +413,10 @@ def _resolve(graph, var_names=None, include_c=False, c_names=None) -> _Resolved:
     return g
 
 
-def _lag_window(res, n_slots):
-    """The real lag of each slot of a result's lag axis, or ``None`` if slot == lag.
-
-    CDNOTS / CDNOTS+ with ``lag_list=[1, 5]`` store lag 5 in slot 2.
-    """
-    lag_list = getattr(res, "lag_list", None)
-    if lag_list is None:
-        return None
-    window = [0] + [int(k) for k in lag_list]
-    if len(window) != n_slots:
-        raise ValueError(
-            f"the result's lag_list {list(lag_list)} gives {len(window)} slots "
-            f"(with lag 0) but its graph has {n_slots}."
-        )
-    # Discovery keeps an unsorted lag_list's order (lag_list=[3, 1] stores lag
-    # 3 in slot 1), so only distinct positive lags are required.
-    if any(k <= 0 for k in window[1:]) or len(set(window)) != len(window):
-        raise ValueError(
-            f"the result's lag_list {list(lag_list)} must hold distinct positive lags."
-        )
-    if window == list(range(n_slots)):
-        return None
-    return window
-
-
-def _to_real_lags(arr, window, fill):
-    """Spread a slot-indexed ``(d, d, slots)`` array over lags ``0..max(window)``."""
-    arr = np.asarray(arr)
-    out = np.full(arr.shape[:2] + (max(window) + 1,), fill, dtype=arr.dtype)
-    out[:, :, window] = arr
-    return out
-
-
 def _resolve_result(res, var_names, include_c, c_names) -> _Resolved:
     marks = np.asarray(res.to_marks()).astype(str)
     _check_marks(marks)
     slots = marks.shape
-    window = _lag_window(res, marks.shape[2])
-    if window is not None:
-        marks = _to_real_lags(marks, window, "")
     d = marks.shape[0]
     # Which dimensions are C is fixed by the result's own schema: those beyond
     # res.var_names (CDNOTS), plus its internal_var_names (Cedar). A var_names
@@ -521,8 +482,6 @@ def _resolve_result(res, var_names, include_c, c_names) -> _Resolved:
             arr = getattr(res, attr, None)
             if arr is not None and np.shape(arr) == slots:
                 arr = np.asarray(arr, dtype=float)
-                if window is not None:
-                    arr = _to_real_lags(arr, window, np.nan)
                 scores[key] = arr[np.ix_(keep, keep)]
                 break
 
@@ -531,7 +490,7 @@ def _resolve_result(res, var_names, include_c, c_names) -> _Resolved:
             out = res.cg_tig
         else:
             out = res.to_binary(undirected=undirected, conflict=conflict)
-        return out if window is None else _to_real_lags(out, window, 0)
+        return out
 
     method = getattr(res, "method", None)
     return _Resolved(

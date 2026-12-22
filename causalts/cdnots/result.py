@@ -10,6 +10,22 @@ import numpy as np
 from ..result import CausalResult, _fill_c_nodes, _resolve_var_names
 
 
+def cdnots_structural_domain(shape, d):
+    """The cells a CDNOTS window can hold, before knowledge: every
+    observed ``cause -> effect`` cell except the lag-0 self-loops, and
+    ``C -> observed`` at lag 0 only (``skeleton_cnst`` drops every lagged C
+    edge and every C-C pair, and C has no parents). ``None`` for a shape
+    that is not ``(n, n, L + 1)`` with ``n >= d``."""
+    if len(shape) != 3 or shape[0] != shape[1] or shape[0] < d:
+        return None
+    n = shape[0]
+    mask = np.zeros(shape, dtype=bool)
+    mask[:d, :d, :] = True
+    mask[np.arange(d), np.arange(d), 0] = False
+    mask[d:n, :d, 0] = True
+    return mask
+
+
 class CdnotsResult(CausalResult):
     """Self-contained causal discovery result.
 
@@ -22,7 +38,8 @@ class CdnotsResult(CausalResult):
         Raw causal-learn graph (for low-level inspection).
     cg_tig : np.ndarray, shape (d, d, max_lag+1)
         Tigramite-format graph.  ``cg_tig[i, j, tau] == 1`` means
-        variable i at lag tau causes variable j at lag 0.
+        variable i at lag tau causes variable j at lag 0. The third axis is
+        always the real lag ``0..max_lag``.
     pvalue_matrix : np.ndarray, shape (d, d, max_lag+1)
         Largest p-value over the conditioning sets tested for each link in
         the skeleton phase (lag-0 links between observed variables combine
@@ -34,15 +51,21 @@ class CdnotsResult(CausalResult):
         exceptions and for the smallest p-value instead. Links that the
         CDNOTS+ lag refinement added or removed (``lag_refinements``) hold the
         p-value of their latest refinement test. ``NaN`` where nothing was
-        tested. Evidence for ranking, not a calibrated p-value.
+        tested, and always ``NaN`` outside :attr:`search_domain_mask`.
+        Evidence for ranking, not a calibrated p-value.
     pvals : list
         Raw ``(effect, cause, condition_set, p_value)`` records.
     var_names : list[str]
         Original column names from the input DataFrame.
     num_lags : int
-        Maximum lag used in the time embedding.
-    lag_list : list[int] | None
-        Explicit lags used (None when num_lags drove the embedding).
+        Maximum lag used in the time embedding (the window is ``0..num_lags``).
+    allowed_lags : list[int] | None
+        Lags at which lagged edges between different variables were allowed
+        (``allowed_lags=``); None when every lag was. Self-lags and lag 0 are
+        not restricted by it.
+    search_domain_mask : np.ndarray of bool, shape like ``cg_tig``
+        Cells the run could have put an edge in; False where ``allowed_lags``,
+        other knowledge or time order excluded the cell before any test.
     include_C : bool
         Whether the time-index node C was included.
     alpha : float
@@ -133,8 +156,6 @@ class CdnotsResult(CausalResult):
 
         d = len(self.var_names)
         n_per = d + count_c_cols(self.include_C, self.num_c_cols)
-        lag_list = getattr(self, "lag_list", None)
-        window = [0] + list(lag_list) if lag_list is not None else None
         marks = np.asarray(self.to_marks()).astype(str)
         mask = np.zeros(np.shape(self.cg_tig), dtype=bool)
         for x, y, _z, _reason in queries:
@@ -147,12 +168,8 @@ class CdnotsResult(CausalResult):
                 continue  # a C node
             if sx < sy:
                 (sx, vx), (sy, vy) = (sy, vy), (sx, vx)  # x is the earlier node
-            if window is None:
-                s = sx - sy
-            else:
-                real = window[sx] - window[sy]
-                s = window.index(real) if real in window else None
-            if s is None or s >= mask.shape[2]:
+            s = sx - sy
+            if s >= mask.shape[2]:
                 continue
             if s == 0:
                 if marks[vx, vy, 0] or marks[vy, vx, 0]:
@@ -180,7 +197,6 @@ class CdnotsResult(CausalResult):
         pvals: list,
         var_names: list,
         num_lags: int,
-        lag_list,
         include_C: bool,
         alpha: float,
         priority: int,
@@ -198,7 +214,6 @@ class CdnotsResult(CausalResult):
         self.pvals = pvals
         self.var_names = var_names
         self.num_lags = num_lags
-        self.lag_list = lag_list
         self.include_C = include_C
         self.alpha = alpha
         self.priority = priority
@@ -210,6 +225,30 @@ class CdnotsResult(CausalResult):
         self.undirected_policy = undirected_policy
         self.lag0_orientations = lag0_orientations
         self._scm_cache = {}
+        self.searched_mask = cdnots_structural_domain(np.shape(cg_tig), len(var_names))
+
+    def __setstate__(self, state):
+        # A result pickled from an older gapped lag_list run holds a
+        # slot-indexed graph that every consumer would read as real lags.
+        from .ancestral import refuse_slot_indexed
+
+        attrs = state[0] if isinstance(state, tuple) else state
+        if isinstance(attrs, dict):
+            refuse_slot_indexed(attrs, "this pickled CdnotsResult")
+            attrs = {k: v for k, v in attrs.items() if k != "lag_list"}
+            self.__dict__.update(attrs)
+        if isinstance(state, tuple) and state[1]:
+            for k, v in state[1].items():
+                setattr(self, k, v)
+        if "searched_mask" not in self.__dict__ and hasattr(self, "cg_tig"):
+            # Saved before results recorded their structural domain (C cells
+            # included): rebuild it, and bring the p-values to the NaN
+            # contract a fresh result has.
+            names = getattr(self, "var_names", None) or []
+            self.searched_mask = cdnots_structural_domain(
+                np.shape(self.cg_tig), len(names)
+            )
+            self._mask_pvalues_outside_domain()
 
     # ------------------------------------------------------------------
     # CPDAG rendering
@@ -501,8 +540,6 @@ class CdnotsResult(CausalResult):
             if not exclude_C:
                 _fill_c_nodes(kwargs, graph.shape[0], n_c, names)
 
-        if self.lag_list is not None and "lag_array" not in kwargs:
-            kwargs["lag_array"] = np.array([0] + list(self.lag_list))
         return _plot_graph(graph=graph, var_names=names, **kwargs)
 
     def plot_pvalues(self, graph_true, **kwargs):

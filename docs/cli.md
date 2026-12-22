@@ -83,9 +83,9 @@ causal-ts discover DATA.csv [OPTIONS]
 | `-a, --algorithm` | `cdnots` | `cdnots`, `cdnots+`, `cedar`, `grace`, `grace-ss`, `reap`, the score-based `lges`, `tges`, `ges`, `lasso-var`, `granger`, `varlingam`, and tigramite's `pcmci`, `pcmciplus`, `lpcmci` |
 | `--ci-test` | `parcorr` | CI test — see `ci-test-info`. For `grace`, `grace-ss` and `reap` it builds the candidate graph. The former names `parcorr-gpu`, `cmiknn-gpu` and `cmiknn-mixed-gpu` are accepted as aliases (`summary.json` then records `ci_test_requested`) |
 | `--ci-backend` | `auto` | Array library of the CI test: `auto` (NumPy on the CPU, torch on a GPU), `numpy` or `torch` (needs `pip install "causalts[torch]"`). Recorded in `summary.json` as `ci_backend`, with the test's resolved device and backend under `ci_execution` |
-| `--max-lag INT` | `3` | Maximum time lag |
+| `--max-lag INT` | `3` | Maximum time lag: the search window is every lag `0..--max-lag`, and graphs are `(d, d, max_lag + 1)` indexed by real lag. With `allowed_lags` from `--allowed-lags` or a `--knowledge` file (both: their intersection) it defaults to the largest allowed lag |
 | `--alpha FLOAT` | `0.01` for `cdnots+`, else `0.05` | Significance level for `cdnots`, `cdnots+`, `grace`, `grace-ss`, `reap`; Cedar uses `--alpha-cond1`/`--alpha-cond2`; for `pcmci`, `pcmciplus`, `lpcmci` see [Tigramite methods](#tigramite-methods) |
-| `--lag-list TEXT` | — | Comma-separated explicit lags, e.g. `1,3,12` (`cdnots` and `cdnots+` only, an error with the others, which use `--max-lag`). Edges and `max_lag` in `summary.json` give real lags; `estimated_graph.npy`'s lag axis holds `[0] + lag_list` (`evaluate` and `plot` read `lag_list` from the `summary.json` next to it; `deconfound` and `dowhy` refuse a graph from a gapped lag list: use `--max-lag` for those) |
+| `--allowed-lags TEXT` | — | Comma-separated lags, e.g. `1,5,10`: lagged edges between *different* variables may exist only at these lags; every other lag ≥ 1 is forbidden for them before the adjacency tests. Self-lags and lag 0 are not affected, and the window still holds every lag up to `--max-lag`. A hard prior compiled to knowledge (`CausalKnowledge.allowed_lags`), merged with `--knowledge` and passed to every algorithm that takes it; the others refuse it. `summary.json` records `max_lag` and `allowed_lags`. `--lag-list` was removed and is an error pointing here; graphs from older gapped `--lag-list` runs are refused when their `summary.json` is beside them (a contiguous `1..L` list is accepted: its slots were real lags) |
 | `--var-names TEXT` | from CSV | Comma-separated variable names |
 | `--index-col NAME_OR_POSITION` | — | Column to read as the index (e.g. a date column) instead of a variable: a name or a 0-based position |
 
@@ -157,8 +157,8 @@ a supplied candidate graph too.
 `lges`, `tges` and `ges` (BIC score search over the lag-embedded series),
 `lasso-var` and `granger` (LASSO vector autoregression) and `varlingam` run
 {func}`causalts.baselines.run_baseline`. They take no CI test, C node,
-significance level, lag list or p-values: passing `--ci-test`, `--include-c`,
-`--c-preset`, `--alpha`, `--lag-list` or `--pvalues` with them is an error.
+significance level or p-values: passing `--ci-test`, `--include-c`,
+`--c-preset`, `--alpha` or `--pvalues` with them is an error.
 They need complete data: missing values are an error unless you pass
 `--impute var_em` (the other `--impute` strategies are an error). The options
 below are recorded under `method_params` in `summary.json`.
@@ -184,8 +184,8 @@ These four flags are an error with any other algorithm.
 `pcmci`, `pcmciplus` and `lpcmci` run tigramite's PCMCI, PCMCI+ and LPCMCI
 through {func}`causalts.tigramite_result.run_tigramite_algorithm`. They need
 the optional extra: `pip install "causal-ts[tigramite]"` (without it the run
-stops with an error saying so). They take no C node or lag list
-(`--include-c`, `--c-preset` and `--lag-list` are an error). For missing
+stops with an error saying so). They take no C node
+(`--include-c` and `--c-preset` are an error). For missing
 values, `pcmci` and `pcmciplus` take `--impute pairwise_complete`, `mi` or
 `var_em` (the wrappers' own `impute=`, see [Missing data](#missing-data));
 `lpcmci` takes `--impute var_em` only.
@@ -244,6 +244,7 @@ an error:
   "sink": ["river"],
   "tiers": [["temp"], ["rain", "river"]],
   "tiers_contemporaneous_only": false,
+  "allowed_lags": [1, 5, 10],
   "require_ancestor": [{"ancestor": "temp", "descendant": "river"}],
   "forbid_ancestor": []
 }
@@ -252,7 +253,20 @@ an error:
 Each `forbid` / `require` entry is one `forbid_edge` / `require_edge` call:
 `lags` is omitted or `null` for every searched lag, an integer, a list, or
 `{"min": a, "max": b}` (inclusive); `quantifier` (`"any"` or `"all"`) defaults
-to `"any"`. `exogenous`, `sink` and `tiers` are one call each.
+to `"any"`. `exogenous`, `sink`, `tiers` and `allowed_lags` are one call
+each; `--allowed-lags` is merged into the file's knowledge (the lags both
+allow).
+
+With `--ground-truth`, `metrics.json` scores the full real-lag axis, so a true
+edge at a lag the knowledge excluded counts as a miss. With knowledge (or
+`--allowed-lags`), or when the algorithm's settings leave cells out (e.g.
+CEDAR without `--include-lag0`), `metrics_search_domain.json` also scores only
+the cells discovery could fill.
+
+`search_domain_mask.npy` (listed in `summary.json`) holds the run's
+`result.search_domain_mask`: the cells knowledge, `--allowed-lags` and the
+algorithm's settings left open. `dowhy effect` warns when the queried direct
+edge is outside it.
 
 - `granger`, `lasso-var`, `varlingam`, `grace-ss`, `lpcmci` and third-party
   algorithms

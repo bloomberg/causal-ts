@@ -92,7 +92,6 @@ def uc_sepset(
     lagged_parents: dict | None = None,
     max_combinations: int = 1000,
     no_of_var_ext: int | None = None,
-    lags: list | None = None,
     max_conds_py: int | None = None,
     max_conds_px: int | None = None,
     majority_mode: str = "mci",
@@ -141,11 +140,6 @@ def uc_sepset(
         Upper bound for shifted-parent column indices: the column count
         of ``ci_test.data``. Shifted parents beyond it are dropped.
         Defaults to the graph's node count.
-    lags : list of int, optional
-        Lag of each slice of ``ci_test.data``, the window's own lags first
-        (``[0] + lag_list``, then any deeper ones). Needed only for a gapped
-        ``lag_list``, where slice position and lag differ; a shifted parent
-        whose lag has no slice is dropped. Defaults to contiguous lags.
     max_conds_py, max_conds_px : int, optional
         Caps on the lagged parents of the lag-0 endpoint and of the other
         endpoint in the majority-rule conditioning sets, as in
@@ -238,11 +232,6 @@ def uc_sepset(
     no_of_inst_var = no_of_var // (num_lags + 1)
     if no_of_var_ext is None:
         no_of_var_ext = no_of_var
-    if lags is None or list(lags) == list(range(len(lags))):
-        slice_lag = None  # slice position == lag
-    else:
-        slice_lag = list(lags)
-        lag_slice = {lag: s for s, lag in enumerate(slice_lag)}
 
     cg_new = copy_graph(cg)
     ambiguous = set()
@@ -458,13 +447,7 @@ def uc_sepset(
         def _shifted_parents(node, cap):
             out = []
             for p in (lagged_parents or {}).get(node % no_of_inst_var, []):
-                if slice_lag is None:
-                    s = node // no_of_inst_var + p // no_of_inst_var
-                else:
-                    lag = slice_lag[node // no_of_inst_var]
-                    s = lag_slice.get(lag + slice_lag[p // no_of_inst_var])
-                    if s is None:
-                        continue
+                s = node // no_of_inst_var + p // no_of_inst_var
                 idx = p % no_of_inst_var + s * no_of_inst_var
                 if idx < no_of_var_ext:
                     out.append(idx)

@@ -285,17 +285,7 @@ def test_markov_blanket_keeps_lags_of_parents_children_and_spouses():
     assert (1, 0) not in mb
 
 
-def test_markov_blanket_maps_lag_slots_to_lag_list():
-    # lag_list=[2, 5]: slot 1 is lag 2, slot 2 is lag 5
-    cg_tig = np.zeros((3, 3, 3), dtype=int)
-    cg_tig[0, 1, 1] = 1  # X0(t-2) -> X1(t)
-    cg_tig[1, 2, 2] = 1  # X1(t-5) -> X2(t), so X2(t+5)
-    cg_tig[0, 2, 1] = 1  # X0(t-2) -> X2(t), so X0(t+3) is a spouse
-    mb = _markov_blanket_from_tigramite(cg_tig, 1, 3, lags=[0, 2, 5])
-    assert mb == {(0, -2), (2, 5), (0, 3)}
-
-
-def test_iterative_causal_impute_stepped_lag_list():
+def test_iterative_causal_impute_allowed_lags():
     from causalts.ci_tests import ParCorr
 
     rng = np.random.default_rng(7)
@@ -308,7 +298,12 @@ def test_iterative_causal_impute_stepped_lag_list():
 
     ci = ParCorr(np.zeros((2, 2)), device="cpu")
     out = iterative_causal_impute(
-        df, ci, lag_list=[2], include_C=False, n_iter=1, var_em_kwargs={"max_iter": 10}
+        df,
+        ci,
+        allowed_lags=[2],
+        include_C=False,
+        n_iter=1,
+        var_em_kwargs={"max_iter": 10},
     )
     rmse = np.sqrt(np.mean((out.loc[missing, "Y"] - clean.loc[missing, "Y"]) ** 2))
     assert rmse < 0.05
@@ -407,6 +402,14 @@ def test_cli_bad_impute_kwargs(tmp_path):
         ],
     )
     assert result.exit_code != 0
+
+
+def test_iterative_causal_impute_rejects_lag_list():
+    from causalts.imputation import iterative_causal_impute
+
+    df = pd.DataFrame(np.zeros((20, 2)), columns=["a", "b"])
+    with pytest.raises(TypeError, match=r"no longer takes lag_list.*allowed_lags"):
+        iterative_causal_impute(df, None, lag_list=[1, 3])
 
 
 def _nullable_frame():

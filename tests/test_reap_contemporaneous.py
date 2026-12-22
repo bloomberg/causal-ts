@@ -109,7 +109,7 @@ def test_pinned_knowledge_rules():
     lagged = np.zeros((2, 2, 3), dtype=bool)
     lagged[0, 1, 1] = True  # a(t-1) -> b(t)
     bk = pinned_lag_knowledge(lagged, max_lag=2, n_c_cols=1)  # 3 nodes per lag slice
-    req, forb = bk._required, bk._forbidden
+    req, forb = bk.exact_required, bk.exact_forbidden
     assert ("X3", "X1") in req  # a(t-1) -> b(t)
     assert ("X6", "X4") in req  # shifted copy a(t-2) -> b(t-1)
     assert ("X4", "X0") in forb and ("X0", "X4") in forb  # b(t-1) -> a(t), both ways

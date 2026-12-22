@@ -55,11 +55,10 @@ slice:
 - **Edges**: one edge per link, into slice `t`. A lag-0 link, stored from both
   ends in the marks array (`-->` at `[i, j, 0]`, `<--` at `[j, i, 0]`), is one
   edge in its arrow's direction. networkx also has `mode="unrolled"`.
-- **Lags**: always real lags. A CDNOTS / CDNOTS+ result run with a gapped
-  `lag_list` (for example `[1, 5]`) stores lag 5 in slot 2 of `cg_tig`; the
-  converters write it as lag 5 (`A(t-5)`, `A_lag5`), and arrays and slices for
-  the lags in between are empty. An unsorted `lag_list` keeps its slot order
-  (`[3, 1]` stores lag 3 in slot 1 and lag 1 in slot 2).
+- **Lags**: always real lags: every result's lag axis is `0..max_lag`, so lag
+  5 is written as `A(t-5)` / `A_lag5`. A run with `allowed_lags=[1, 5]` has
+  no edges between different variables at the lags it excluded (self-lags
+  stay allowed).
 - **C nodes**: the CDNOTS nonstationarity node(s) and Cedar's generated
   time-index nodes are left out by default, with their edges, as in
   `graph_to_networkx`. `include_c=True` keeps them as ordinary nodes, named as

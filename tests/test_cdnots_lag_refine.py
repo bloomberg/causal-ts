@@ -413,12 +413,14 @@ def test_too_few_complete_rows_changes_nothing():
     assert cg.G.get_edge(cg.G.nodes[2], cg.G.nodes[1]) is not None
 
 
-def test_contiguous_lag_list_is_accepted():
+def test_allowed_lags_are_accepted_with_refinement():
+    # The window is always contiguous, so the refinements run under
+    # allowed_lags too (a gapped lag_list used to be refused).
     df = _masked(T=200)
     res = run_cdnots_plus(
         df,
         ParCorr(df.values, device="cpu"),
-        lag_list=[1],
+        allowed_lags=[1, 3],
         include_C=False,
         alpha=0.01,
         show_progress=False,
@@ -433,8 +435,7 @@ def test_contiguous_lag_list_is_accepted():
         (dict(addback_alpha=0.0), "addback_alpha"),
         (dict(veto_alpha=1.5), "veto_alpha"),
         (dict(alpha_mci=-1), "alpha_mci"),
-        (dict(addback_alpha=1e-4, lag_list=[1, 3]), "contiguous"),
-        (dict(addback_alpha=1e-4, lag_list=[]), "must not be empty"),
+        (dict(addback_alpha=1e-4, allowed_lags=[]), "must not be empty"),
         (dict(addback_alpha=1e-4, max_conds_py=1), "max_conds"),
         (dict(addback_alpha=1e-4, orient_margin=float("nan")), "orient_margin"),
         (dict(addback_alpha=1e-4, num_lags=0), "num_lags"),
