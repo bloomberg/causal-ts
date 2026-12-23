@@ -12,6 +12,7 @@ Cond1 / Cond2 p-values of every tested cell (``lag_tests``) and its MCI removals
 
 from __future__ import annotations
 
+import numbers
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -155,7 +156,8 @@ def parse_edge_spec(spec):
 
     Only a trailing ``@<integer>`` is read as the lag, so names may contain
     ``@`` (``"X->price@close"``). A target whose name itself ends in
-    ``@<integer>`` needs an explicit lag (``"X->px@1@0"``).
+    ``@<integer>`` needs an explicit lag (``"X->px@1@0"``). A negative lag
+    raises.
     """
     text = str(spec).strip()
     lag = None
@@ -166,6 +168,8 @@ def parse_edge_spec(spec):
             text = head
         except ValueError:
             pass  # not a lag: the '@' belongs to a variable name
+    if lag is not None and lag < 0:
+        raise ValueError(f"bad edge {spec!r}: lag must be >= 0, got {lag}")
     if "->" not in text:
         raise ValueError(f"bad edge {spec!r}; use 'X->Y@1' or 'X->Y'")
     src, tgt = (p.strip() for p in text.split("->", 1))
@@ -190,6 +194,10 @@ _C_CROPPED = (
 def _run(result, lag, lags, one):
     if lag is None:
         return EdgeExplanations(one(lg) for lg in lags)
+    if isinstance(lag, (bool, np.bool_)) or not isinstance(lag, numbers.Integral):
+        raise TypeError(f"lag must be an int or None, got {type(lag).__name__}")
+    if lag < 0:
+        raise ValueError(f"lag must be >= 0, got {int(lag)}")
     return one(int(lag))
 
 

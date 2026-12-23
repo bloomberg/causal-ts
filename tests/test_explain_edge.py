@@ -144,6 +144,23 @@ def test_bad_arguments(res):
     assert not out.present and "outside the searched window" in out.removal["reason"]
 
 
+@pytest.mark.parametrize("lag", [1.5, 1.0, True, np.bool_(True), "1"])
+def test_non_integer_lag_raises(res, lag):
+    with pytest.raises(TypeError, match="lag must be an int"):
+        res.explain_edge("A", "X", lag)
+
+
+def test_negative_lag_raises(res):
+    with pytest.raises(ValueError, match="lag must be >= 0, got -1"):
+        res.explain_edge("A", "X", -1)
+
+
+def test_numpy_integer_lag(res):
+    assert str(res.explain_edge("A", "X", np.int64(1))) == str(
+        res.explain_edge("A", "X", 1)
+    )
+
+
 def test_without_pvalues_falls_back_to_sepset(df):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -283,7 +300,7 @@ def test_parse_edge_spec(spec, expected):
     assert parse_edge_spec(spec) == expected
 
 
-@pytest.mark.parametrize("spec", ["XY", "X->", "@1", "X->@1"])
+@pytest.mark.parametrize("spec", ["XY", "X->", "@1", "X->@1", "X->Y@-1"])
 def test_parse_edge_spec_rejects(spec):
     with pytest.raises(ValueError):
         parse_edge_spec(spec)
@@ -484,6 +501,31 @@ def test_cli_explain_unknown_name_fails_before_discovery(tmp_path, df):
     )
     assert r.exit_code != 0 and "unknown variable 'Q'" in r.output
     assert not list(out.glob("discover_*"))
+
+
+def test_cli_explain_negative_lag_fails_before_discovery(tmp_path, df):
+    csv = tmp_path / "d.csv"
+    df.to_csv(csv, index=False)
+    out = tmp_path / "out"
+    r = CliRunner().invoke(
+        main,
+        ["-q", "-o", str(out), "discover", str(csv), "--max-lag", "1", "--no-plot"]
+        + ["--explain", "A->X@-1"],
+    )
+    assert r.exit_code == 2 and "lag must be >= 0" in r.output
+    assert not list(out.glob("discover_*"))
+
+
+def test_cedar_rejects_a_non_integer_or_negative_lag():
+    from causalts.cedar import run_cedar
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        c = run_cedar(_cedar_chain(), _ci(), 4)
+    with pytest.raises(TypeError, match="lag must be an int"):
+        c.explain_edge("X0", "X1", 2.5)
+    with pytest.raises(ValueError, match="lag must be >= 0"):
+        c.explain_edge("X0", "X1", -3)
 
 
 def test_cli_explain_c_label(tmp_path, df):
