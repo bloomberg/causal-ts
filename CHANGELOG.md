@@ -261,6 +261,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   holds each link's largest p-value over the conditioning sets tested, the one
   that decides whether the link is kept (it held the smallest).
 * The `dowhy` extra needs `dowhy>=0.13`.
+* The `tigramite` extra needs `tigramite<6`. tigramite 6.0 changed `CausalEffects`
+  (its predictions include an intercept), so the `TigramiteEffects` direct,
+  total and pathwise effects read off a prediction were wrong with it.
 * The test suite runs in parallel by default (`pytest -n auto`); `-n 0` runs it
   serially. The `dev` extra adds `nbformat` and `nbclient`.
 * Docs: the API reference covers the new discovery, data, plotting, lead-lag
