@@ -81,7 +81,9 @@ torch = ["torch>=2.0"]
 # GRACE's neural gates (run_grace, run_stability_selection). REAP needs neither.
 grace = ["torch>=2.0", "pytorch-lightning>=2.0"]
 dowhy = ["dowhy>=0.13"]
-tigramite = ["tigramite>=5.2"]
+# tigramite 6 changed CausalEffects (predictions include an intercept) and
+# moved run_pcmciplus; the wrappers are tested against 5.2.
+tigramite = ["tigramite>=5.2,<6"]
 parquet = ["pyarrow>=10.0"]
 dev = [
   "pytest>=7.0",
