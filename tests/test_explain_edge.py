@@ -514,7 +514,7 @@ def test_cli_explain_negative_lag_fails_before_discovery(tmp_path, df):
         + ["--explain", "A->X@-1"],
     )
     assert r.exit_code == 2 and "lag must be >= 0" in r.output
-    assert not list(out.glob("discover_*"))
+    assert not out.exists()  # rejected before the output directory is made
 
 
 def test_cedar_rejects_a_non_integer_or_negative_lag():
