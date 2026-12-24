@@ -445,6 +445,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* `explain_edge` and `causal-ts discover --explain` reject a non-integer, bool or
+  negative lag (`TypeError` / `ValueError`, exit 2 on the CLI) instead of
+  explaining `lag=1.5` or `lag=True` as lag 1 and printing a negative lag as
+  `x(t--1)` (#292).
 * KCI `approx="bootstrap"`: the null now pairs its random draws with the
   eigenvalues largest first and requests them in fixed-size blocks. Before, a
   change of one in the number of near-zero eigenvalues kept (a new torch or
