@@ -155,10 +155,11 @@ def test_negative_lag_raises(res):
         res.explain_edge("A", "X", -1)
 
 
-def test_numpy_integer_lag(res):
-    assert str(res.explain_edge("A", "X", np.int64(1))) == str(
-        res.explain_edge("A", "X", 1)
-    )
+@pytest.mark.parametrize("lag", [np.int32(1), np.int64(1), np.uint8(1)])
+def test_numpy_integer_lag(res, lag):
+    ex = res.explain_edge("A", "X", lag)
+    assert type(ex.lag) is int and ex.lag == 1
+    assert str(ex) == str(res.explain_edge("A", "X", 1))
 
 
 def test_without_pvalues_falls_back_to_sepset(df):
