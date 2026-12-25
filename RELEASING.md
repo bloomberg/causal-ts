@@ -50,7 +50,7 @@ In the repository, go to **Settings → Environments → New environment**, name
    with `v` (e.g. `v0.25.2`). The tag must exactly match `pyproject.toml`;
    `release.yml` fails the build otherwise.
 3. The workflow runs tests → builds sdist/wheel → smoke-tests the wheel on
-   Python 3.10–3.14 → waits for `pypi` environment approval → publishes.
+   Python 3.10–3.15 → waits for `pypi` environment approval → publishes.
 
 ## Dry run (no publish)
 
@@ -61,8 +61,9 @@ Trigger the `release` workflow manually from the **Actions** tab
 ## Notes
 
 - Python 3.10–3.13 run the full optional-extra profile
-  (`.[dev,dowhy,tigramite]`); Python 3.14 runs the core profile (`.[dev]`)
-  because DoWhy does not yet advertise 3.14 support. The wheel is still
-  smoke-tested on 3.14.
+  (`.[dev,dowhy,tigramite,grace]`); Python 3.14 and 3.15 run every extra
+  except `dowhy` (`.[dev,tigramite,grace]`), because DoWhy does not yet
+  advertise 3.14 support, as in `test.yml`. The wheel is still smoke-tested on
+  both.
 - The existing `v0.25.0` GitHub Release predates this workflow and will not
   trigger it retroactively; the first automated publish is `v0.25.1`.
