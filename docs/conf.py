@@ -133,13 +133,15 @@ html_show_sourcelink = False
 # and 404'd. The link target is filled in per page from ``pathto`` in
 # ``_localize_announcement`` below; this literal is the root-relative fallback
 # for the (unused) case where no context is present.
-ANNOUNCEMENT_TARGET = "examples/ci_test_selection"
+ANNOUNCEMENT_TARGET = "tutorial"
 ANNOUNCEMENT_LEAD = (
-    "🚀 New in v0.28 — <code>run_grace</code> / <code>run_reap</code> graph "
-    "refinement, five new CI tests (gcm, wgcm, pcm, raft, rift), and a guide to "
-    "choosing one."
+    "🚀 New in v0.29 — PyTorch is optional (NumPy backend for every CI test), "
+    "<code>CausalKnowledge</code>, multiple imputation, an HTML report and an "
+    "interactive graph viewer."
 )
-ANNOUNCEMENT_HTML = ANNOUNCEMENT_LEAD + " <a href='{link}'>Choosing a CI test →</a>"
+ANNOUNCEMENT_HTML = (
+    ANNOUNCEMENT_LEAD + " <a href='{link}'>Start with the new tutorial →</a>"
+)
 
 html_theme_options = {
     "announcement": ANNOUNCEMENT_HTML.format(link=f"{ANNOUNCEMENT_TARGET}.html"),
