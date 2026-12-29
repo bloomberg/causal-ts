@@ -316,7 +316,7 @@ kn = CausalKnowledge().exogenous("weather").tiers([["supply"], ["price", "demand
 ```
 
 Lower-level arguments remain for raw backend formats: `background_knowledge=`
-(a causal-learn `BackgroundKnowledge` over CDNOTS window nodes) and
+(a `BackgroundKnowledge` over CDNOTS window nodes, causal-learn's or the copy in `causalts._graph`) and
 `link_assumptions=` (tigramite's format, for PCMCI / PCMCI+). Passing
 `background_knowledge=` with edge constraints in `knowledge=` raises (ancestor-only
 knowledge can be combined with it); `link_assumptions=` cannot be combined with

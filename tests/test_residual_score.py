@@ -810,6 +810,7 @@ class TestResidualCache:
             ("BlockCrossFitter", "_select_learner", "blocked"),
             ("module", "_loo_ridge", "blocked"),
             ("module", "blocked_folds", "blocked"),
+            ("folds", "_LOO_ALPHAS", "blocked"),
             ("ResidualScoreCIT", "_fit_residuals", "full"),
         ],
     )
@@ -829,9 +830,13 @@ class TestResidualCache:
         off = create_ci_test("gcm", data, resid_cache_mb=0, **kw)
         assert on(0, 1, [2, 3]) == off(0, 1, [2, 3])
         n = len(on._resid_cache._d)
-        owner = rs if target == "module" else getattr(rs, target)
+        from causalts.ci_tests import _folds_ridge
+
+        owner = {"module": rs, "folds": _folds_ridge}.get(target) or getattr(rs, target)
         orig = getattr(owner, name)
-        if name == "_select_learner":
+        if name == "_LOO_ALPHAS":
+            patched = orig[:1].copy()  # one penalty: a different selected fit
+        elif name == "_select_learner":
 
             def patched(self, Z, y):
                 return self.regressors[-1]

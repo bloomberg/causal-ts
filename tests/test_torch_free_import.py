@@ -16,12 +16,12 @@ import pytest
 _EMPTY_CWD = tempfile.mkdtemp(prefix="causalts-test-")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Make torch (and Lightning) unimportable, as on a machine without them.
+# Make torch unimportable, as on a machine without it.
 _BLOCK = """
 import importlib.abc, sys
 class _NoTorch(importlib.abc.MetaPathFinder):
     def find_spec(self, name, path=None, target=None):
-        if name.split(".")[0] in ("torch", "pytorch_lightning", "lightning"):
+        if name.split(".")[0] == "torch":
             raise ModuleNotFoundError(f"No module named {name!r}", name=name)
 sys.meta_path.insert(0, _NoTorch())
 """
@@ -113,7 +113,7 @@ def test_discovery_runs_without_torch(tmp_path):
             else:
                 raise AssertionError(f"{{bad}} was accepted")
 
-        hint = 'GRACE needs PyTorch: pip install "causalts[grace]"'
+        hint = 'GRACE needs PyTorch: pip install "causalts[torch]"'
         import causalts.grace
         for call in (
             lambda: causalts.run_grace(df, max_lag=1, verbose=False),
@@ -235,7 +235,6 @@ def test_torch_installed_later_in_the_session_is_used():
     ``pip install torch`` in a notebook), the backend, GRACE's check and the
     star-import names all see it."""
     pytest.importorskip("torch")
-    pytest.importorskip("pytorch_lightning")
     out = _run(
         """
         import sys, warnings
@@ -264,47 +263,9 @@ def test_torch_installed_later_in_the_session_is_used():
     )
 
 
-def test_star_import_with_a_broken_lightning():
-    """torch fine but Lightning installed and broken (e.g. a version mismatch):
-    ``from causalts import *`` works and leaves GRACE out."""
-    pytest.importorskip("torch")
-    pytest.importorskip("pytorch_lightning")
-    env = dict(os.environ)
-    env["PYTHONPATH"] = ROOT + os.pathsep + env.get("PYTHONPATH", "")
-    code = """
-        import importlib.abc, importlib.machinery, sys, warnings
-        warnings.filterwarnings("ignore")
-        class Broken(importlib.abc.Loader):
-            def create_module(self, spec):
-                return None
-            def exec_module(self, module):
-                raise ImportError("cannot import name 'x' from 'torch' (mismatch)")
-        class Finder(importlib.abc.MetaPathFinder):
-            def find_spec(self, name, path=None, target=None):
-                if name.split(".")[0] == "pytorch_lightning":
-                    return importlib.machinery.ModuleSpec(name, Broken())
-        sys.meta_path.insert(0, Finder())
-        ns = {}
-        exec("from causalts import *", ns)
-        assert "run_cdnots" in ns and "run_grace" not in ns
-        print("ok")
-        """
-    out = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(code)],
-        env=env,
-        capture_output=True,
-        text=True,
-        cwd=_EMPTY_CWD,
-    )
-    assert out.returncode == 0 and "ok" in out.stdout, (
-        out.stdout[-2000:] + out.stderr[-3000:]
-    )
-
-
-def test_reap_with_torch_but_no_lightning_does_not_import_torch():
-    """With only the torch extra (torch installed, Lightning not), importing
-    GRACE's module for REAP must not pay for a torch import, and GRACE's gated
-    path names the grace extra."""
+def test_grace_trains_with_lightning_unimportable():
+    """GRACE needs torch alone: with PyTorch Lightning unimportable (as with only
+    the torch extra installed), the gated and stability-selection paths train."""
     pytest.importorskip("torch")
     env = dict(os.environ)
     env["PYTHONPATH"] = ROOT + os.pathsep + env.get("PYTHONPATH", "")
@@ -316,17 +277,18 @@ def test_reap_with_torch_but_no_lightning_does_not_import_torch():
                 if name.split(".")[0] in ("pytorch_lightning", "lightning"):
                     raise ModuleNotFoundError(f"No module named {name!r}", name=name)
         sys.meta_path.insert(0, NoLightning())
-        import causalts.grace
-        from causalts import run_reap
-        assert "torch" not in sys.modules, "importing GRACE's module imported torch"
-        from causalts.grace import gated_discovery as gd
-        try:
-            gd._require_neural()
-        except ImportError as e:
-            assert 'PyTorch Lightning: pip install "causalts[grace]"' in str(e), e
-        else:
-            raise AssertionError("no ImportError without Lightning")
-        assert "torch" not in sys.modules, "_require_neural imported torch"
+        import numpy as np, pandas as pd
+        import causalts
+        from causalts import run_cdnots_gated, run_stability_selection
+        assert "run_grace" in causalts.__all__
+        rng = np.random.default_rng(0)
+        df = pd.DataFrame(rng.standard_normal((80, 3)), columns=list("abc"))
+        fast = dict(max_lag=1, max_epochs=2, model_seed=0, verbose=False)
+        res = run_cdnots_gated(df, skeleton=np.ones((3, 3, 2)), **fast)
+        assert res.gate_values.shape == (3, 3, 2)
+        run_stability_selection(df, lambda_grid=np.array([0.1]), **fast)
+        assert not any(m.split(".")[0] in ("pytorch_lightning", "lightning")
+                       for m in sys.modules)
         print("ok")
         """
     out = subprocess.run(
@@ -377,7 +339,7 @@ def test_cli_torch_only_algorithms_fail_cleanly_without_torch(tmp_path):
         for algo in ("grace", "grace-ss"):
             r = CliRunner().invoke(main, ["discover", path, "--algorithm", algo])
             assert r.exit_code == 1, (algo, r.exit_code, r.output)
-            want = 'Error: GRACE needs PyTorch: pip install "causalts[grace]"'
+            want = 'Error: GRACE needs PyTorch: pip install "causalts[torch]"'
             assert want in r.output, r.output
             assert not isinstance(r.exception, ImportError), r.exception
         for args in (["--algorithm", "reap"], ["--algorithm", "grace", "--refine", "shrink"]):

@@ -302,12 +302,10 @@ def check_tetrads(
         var_order = max(1, graph.shape[2] - 1)
 
     if prewhiten:
-        from statsmodels.tsa.api import VAR
+        from ._tsa import var_fit
 
-        model = VAR(data)
         try:
-            fitted = model.fit(maxlags=var_order, ic=None, trend="c")
-            residuals = fitted.resid
+            residuals = var_fit(np.asarray(data, dtype=float), var_order).resid
         except Exception:
             residuals = data
     else:

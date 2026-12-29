@@ -57,25 +57,42 @@ counterfactual analysis through DoWhy.
 
 ### Installation
 
-Install the latest release from PyPI with pip or
-[uv](https://docs.astral.sh/uv/):
-
 ```bash
 # Option 1: pip
-pip install causalts
+pip install causalts                  # core: discovery, CI tests, inspection, plotting
+pip install "causalts[recommended]"   # plus the common integrations (not PyTorch)
 
 # Option 2 (recommended): uv
 uv venv  # create a virtual env
-uv pip install causalts
+uv pip install "causalts[recommended]"
 ```
 
-With extras (PyTorch for the CI tests on GPU; GRACE's neural gates; DoWhy for
-SCMs, counterfactuals and effect estimation; tigramite for PCMCI/PCMCI+/LPCMCI):
+The core runs CDNOTS, CDNOTS+, Cedar, LUCID, REAP, every CI test (on NumPy),
+`inspect_df`, plotting and forecasting; it does not need statsmodels.
+`recommended` adds causal-learn, tigramite, pyarrow, pydot and, on Python 3.13
+or older, DoWhy (effect estimation, SCMs and counterfactuals; DoWhy does not
+support 3.14 yet).
 
-```bash
-pip install "causalts[torch]"  # or "causalts[grace]" for GRACE (adds PyTorch Lightning)
-pip install "causalts[dowhy,tigramite]"
-```
+PyTorch (GPU CI tests, GRACE's neural gates) is
+separate because its build depends on your hardware: install the CPU, CUDA or
+ROCm build from [pytorch.org](https://pytorch.org/get-started/locally/) first,
+then `pip install "causalts[torch]"` (`"causalts[grace]"` is the same). CUDA
+and Apple MPS are detected at runtime; CPU is the fallback.
+
+A method that needs an optional package raises an error naming the extra to
+install; automatic fallbacks (e.g. the torch backend of the CI tests) use what is
+installed.
+The individual extras, for a slimmer install:
+
+| Extra | Adds | For |
+|---|---|---|
+| `causal-learn` | causal-learn | the causal-learn bridge, `to_causallearn`, VARLiNGAM / Granger baselines |
+| `tigramite` | tigramite | PCMCI / PCMCI+ / LPCMCI wrappers |
+| `dowhy` | DoWhy (Python <= 3.13) | effect estimation, SCMs and counterfactuals |
+| `parquet` | pyarrow | reading Parquet files |
+| `graphviz` | pydot | Graphviz plot layouts (with the Graphviz binaries) |
+| `torch` | PyTorch | GPU CI tests, GRACE's neural gates |
+| `grace` | PyTorch | the same as `torch` (kept for existing installs) |
 
 For development, clone the repository:
 
@@ -86,18 +103,12 @@ cd causal-ts
 
 ```bash
 # Option 1: pip
-pip install -e ".[dev,grace,dowhy,tigramite]"
+pip install -e ".[dev,recommended,torch]" "statsmodels>=0.14"   # parity-test reference
 
 # Option 2 (recommended): uv
 uv venv  # create a virtual env
-uv pip install -e ".[dev,grace,dowhy,tigramite]"
+uv pip install -e ".[dev,recommended,torch]" "statsmodels>=0.14"
 ```
-
-PyTorch is optional: without it everything runs except GRACE's neural gates, with
-the CI tests on NumPy (CPU). With it, CUDA and Apple MPS are auto-detected at
-runtime; CPU is the fallback. The `dowhy` extra needs Python 3.13 or older
-until DoWhy supports 3.14; on newer Python leave it out (e.g.
-`.[dev,grace,tigramite]`).
 
 To let a coding agent drive causal-ts, run `causal-ts install-skill` — see the
 [CLI reference](https://causal-ts.readthedocs.io/en/latest/cli.html#install-skill).

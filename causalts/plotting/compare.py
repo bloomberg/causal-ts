@@ -1622,7 +1622,7 @@ def compare_graphs(
 
 
 # Re-export from canonical location (causalts.cdnots) for backwards compatibility
-from ..cdnots.phase3_utils import build_pvalue_matrix  # noqa: E402,F401
+from ..cdnots._prep import build_pvalue_matrix  # noqa: E402,F401
 
 # ======================================================================
 # Metrics summary bar chart

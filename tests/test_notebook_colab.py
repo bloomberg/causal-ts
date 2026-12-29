@@ -75,21 +75,41 @@ NEEDS_EXTRA = {
         r"|parent_relevance|distribution_change|interventional_query"
         r"|observational_query|refute_effect|refute_structure|falsify_graph"
     ),
-    "grace": re.compile(r"run_grace\(|run_stability_selection\(|run_cdnots_gated\("),
+    # GRACE's neural gates need PyTorch: the ``torch`` extra (``grace`` is an alias)
+    "torch": re.compile(r"run_grace\(|run_stability_selection\(|run_cdnots_gated\("),
+    # causal-learn is optional: direct imports and the causalts paths that call
+    # require_causallearn (ges_discovery's default engine="fast" with the BIC score
+    # does not; any other score_func does)
+    "causal-learn": re.compile(
+        r"import causallearn|from causallearn|\bvarlingam_discovery\("
+        r"|(?<!var_)\bgranger_discovery\(|to_causallearn|causal_learn_bridge"
+        r"|draw_pydot_graph|engine\s*=\s*[\"']causal-learn"
+        r"|score_func\s*=\s*[\"'](?!local_score_BIC[\"'])"
+    ),
     "tigramite": re.compile(
         r"import tigramite|from tigramite|tigramite_discovery|TigramiteEffects"
         r"|pathwise_effects|run_pcmci|run_lpcmci|run_rpcmci|run_tigramite"
         r"|[\"']tigramite:"
     ),
 }
-KNOWN_EXTRAS = {"dowhy", "grace", "tigramite", "torch", "parquet", "utlvce"}
+KNOWN_EXTRAS = {
+    "dowhy",
+    "grace",
+    "tigramite",
+    "torch",
+    "parquet",
+    "utlvce",
+    "causal-learn",
+}
 # Code patterns that need a package outside the extras, installed by name.
 NEEDS_PKG = {
     "hmmlearn": re.compile(r"HMMRegimeDetector|import hmmlearn|from hmmlearn"),
+    # no causalts dependency; a notebook's own example code may use it
+    "statsmodels": re.compile(r"import statsmodels|from statsmodels"),
 }
 
 INSTALL_RE = re.compile(
-    r'^    %pip install -q "causalts(?:\[(?P<extras>[\w,]+)\])? @ (?P<url>\S+)"'
+    r'^    %pip install -q "causalts(?:\[(?P<extras>[\w,-]+)\])? @ (?P<url>\S+)"'
     r"(?P<pkgs>(?: [\w-]+)*)$",
     re.M,
 )
@@ -157,6 +177,8 @@ def test_setup_cell_installs_main_zip_with_needed_extras(rel):
     assert m["url"] == MAIN_ZIP
     extras = set(m["extras"].split(",")) if m["extras"] else set()
     assert extras <= KNOWN_EXTRAS
+    if "grace" in extras:  # an alias of the torch extra
+        extras.add("torch")
     body = "\n".join(_src(c) for c in code[1:])
     needed = {name for name, pat in NEEDS_EXTRA.items() if pat.search(body)}
     assert needed <= extras, f"missing extras: {sorted(needed - extras)}"

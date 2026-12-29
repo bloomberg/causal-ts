@@ -41,7 +41,7 @@
 # # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
 # import sys
 # if "google.colab" in sys.modules:
-#     %pip install -q "causalts[grace,tigramite] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
+#     %pip install -q "causalts[torch,tigramite] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings
@@ -71,12 +71,11 @@ from causalts.synthetic_data.synthetic_datasets import SCPGraphGenerator
 
 import importlib.util
 
-# run_grace (section 4) needs the grace extra: PyTorch and Lightning
-HAS_GRACE = all(importlib.util.find_spec(m) is not None
-                for m in ("torch", "pytorch_lightning"))
+# run_grace (section 4) needs PyTorch (the torch extra)
+HAS_GRACE = importlib.util.find_spec("torch") is not None
 if not HAS_GRACE:
-    print("PyTorch or Lightning is not installed: section 4 skips the run_grace "
-          'example (pip install "causalts[grace]").')
+    print("PyTorch is not installed: section 4 skips the run_grace "
+          'example (pip install "causalts[torch]").')
 
 # %matplotlib inline
 
@@ -769,7 +768,7 @@ for name, test in tests.items():
 # <dt><strong>discrete_cols</strong> : <em>list[str] or None, default=None</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Discrete column names (auto-detected if None). Pass <code>[]</code> to opt out.</dd>
 # <dt><strong>background_knowledge</strong> : <em>BackgroundKnowledge or None</em></dt>
-# <dd style="margin-left: 24px; margin-bottom: 8px;">Forbidden / required edges (causal-learn <code>BackgroundKnowledge</code>, e.g. from <code>make_background_knowledge</code>).</dd>
+# <dd style="margin-left: 24px; margin-bottom: 8px;">Forbidden / required edges (a <code>BackgroundKnowledge</code> over CDNOTS window nodes, e.g. from <code>make_background_knowledge</code>; causal-learn's own class is accepted too).</dd>
 # <dt><strong>knowledge</strong> : <em>CausalKnowledge or None</em></dt>
 # <dd style="margin-left: 24px; margin-bottom: 8px;">Edge constraints (<code>forbid_edge</code> / <code>require_edge</code>, over lag ranges) plus ancestral (path) constraints, built with <code>causalts.CausalKnowledge</code>. Lag-range constraints cannot be combined with <code>background_knowledge</code>; for plain edge knowledge an explicit <code>background_knowledge</code> takes precedence.</dd>
 # <dt><strong>return_pvals</strong> : <em>bool, default=False</em></dt>

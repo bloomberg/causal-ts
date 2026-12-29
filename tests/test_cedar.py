@@ -148,28 +148,6 @@ def test_cedar_result_has_lag_info(small_df, ci_test):
     assert result.selected_lags.shape == (3, 3)
 
 
-# --- Integration tests ---
-
-
-def test_old_sypi_still_works(small_df, tmp_path):
-    """Old SYPI class is still importable and functional."""
-    from causalts.cedar import SYPI
-
-    ci = ParCorr(np.zeros((2, 2)), device=DEVICE)
-    sypi = SYPI(
-        data=small_df,
-        ci_test=ci,
-        max_lag=1,
-        lag_sel_algo="dcor",
-        p_cond1=0.05,
-        p_cond2=0.05,
-        make_log=False,
-        cache_dir=str(tmp_path / "cache"),
-    )
-    sypi.run_ts_causality()
-    assert sypi.graph is not None
-
-
 # --- partial_dcor regression tests ---
 # These guard against silent degradation of the partial_dcor implementation.
 # History: ae859ff accidentally dropped _residualize_targets and
@@ -680,9 +658,9 @@ def test_lasso_permutation_reruns_lasso_cv_per_shuffle(small_df, monkeypatch):
     calls = []
     real = ls._lasso_pair
 
-    def counting(sources, target, n_lags):
+    def counting(sources, target, n_lags, *rest):
         calls.append(n_lags)
-        return real(sources, target, n_lags)
+        return real(sources, target, n_lags, *rest)
 
     monkeypatch.setattr(ls, "_lasso_pair", counting)
     p = compute_lag_pvalues(
@@ -700,7 +678,7 @@ def test_lag_pvalues_without_lag_method_keep_legacy():
     """without lag_method, compute_lag_pvalues keeps its
     legacy behaviour and warns: the permutation tests rank the biased dcor
     of the raw columns (lag_importance only selects the lags to test)."""
-    import dcor
+    from causalts.utils import _dcor as dcor
 
     rng = np.random.default_rng(0)
     T = 300
@@ -717,16 +695,140 @@ def test_lag_pvalues_without_lag_method_keep_legacy():
     src, tgt = x[:-1], y[1:]
     perm_rng = np.random.default_rng(42)
     perms = [perm_rng.permutation(T - 1) for _ in range(49)]
-    observed = dcor.distance_correlation(src, tgt, method="avl")
-    count = sum(
-        dcor.distance_correlation(src, tgt[idx], method="avl") >= observed
-        for idx in perms
-    )
+    observed = dcor.distance_correlation(src, tgt)
+    count = sum(dcor.distance_correlation(src, tgt[idx]) >= observed for idx in perms)
     assert p[0, 1, 1] == (count + 1) / 50
     assert p[0, 1, 1] == pytest.approx(0.02)  # dcor sees y = x(t-1)^2
     for method in ("circular_shift", "t_test"):
         with pytest.warns(DeprecationWarning, match="lag_method"):
             compute_lag_pvalues(data, imp, 1, method=method, n_permutations=9)
+
+
+@pytest.mark.parametrize("seed", [0, 12])
+def test_permutation_pvalues_ignore_binary_coding(seed):
+    """A binary panel coded {0, 1} or {0.1, 0.2} has the same dcor scores in
+    exact arithmetic, so the circular-shift p-values must match; rounding once
+    broke the ties between shifted and observed scores differently (p moved
+    by up to 0.11)."""
+    rng = np.random.default_rng(seed)
+    b = (rng.random((120, 2)) < 0.5).astype(float)
+    out = []
+    for coded in (b, 0.1 + 0.1 * b):
+        imp = compute_lag_importance(coded, 2, method="dcor")
+        out.append(
+            compute_lag_pvalues(
+                coded,
+                imp,
+                2,
+                method="circular_shift",
+                n_permutations=199,
+                lag_method="dcor",
+                seed=seed,
+            )
+        )
+    np.testing.assert_array_equal(out[0], out[1])
+
+
+@pytest.mark.parametrize("method", ["permutation", "circular_shift", "t_test"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_unresolved_dcor_abstains(monkeypatch, method, legacy):
+    """An unresolved (nan) distance correlation, which finite data can give,
+    must never read as evidence: the lag gets importance 0 and p = 1 on every
+    p-value path. The legacy permutation tests once gave it the smallest p."""
+    from causalts.cedar import lag_selection as ls
+
+    monkeypatch.setattr(ls.dcor, "u_distance_correlation_sqr", lambda x, y: np.nan)
+    monkeypatch.setattr(ls.dcor, "distance_correlation", lambda x, y: np.nan)
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal(200)
+    data = np.column_stack([x, np.r_[0.0, x[:-1]] + 0.1 * rng.standard_normal(200)])
+    imp = compute_lag_importance(data, 2, method="dcor")
+    assert np.all(imp[:, :, 1:] == 0)  # lag 0 diagonal is a fixed 1
+    if legacy:  # lag_method=None keeps the earlier tests; force a tested cell
+        if method == "t_test":
+            pytest.skip("t_test has no legacy variant to reach here")
+        imp[0, 1, 1] = np.nan
+        with pytest.warns(DeprecationWarning, match="lag_method"):
+            p = compute_lag_pvalues(data, imp, 2, method=method, n_permutations=19)
+    else:
+        p = compute_lag_pvalues(
+            data, imp, 2, method=method, n_permutations=19, lag_method="dcor"
+        )
+    assert np.all(p == 1.0)
+    # the legacy observed score itself resolved but the biased one unresolved
+    if legacy:
+        imp[0, 1, 1] = 0.3
+        with pytest.warns(DeprecationWarning, match="lag_method"):
+            p = compute_lag_pvalues(data, imp, 2, method=method, n_permutations=19)
+        assert p[0, 1, 1] == 1.0
+
+
+@pytest.mark.parametrize("lag_method", ["dcor", "partial_dcor"])
+def test_unresolved_null_draws_count_against_the_observed(monkeypatch, lag_method):
+    """A finite observed score whose permutation draws are all unresolved
+    (nan) gets p = 1: a failed null evaluation is not evidence against the
+    null. It once gave the smallest p, 0.01."""
+    from causalts.cedar import lag_selection as ls
+
+    rng = np.random.default_rng(1)
+    x = rng.standard_normal(200)
+    data = np.column_stack([x, np.r_[0.0, x[:-1]] + 0.5 * rng.standard_normal(200)])
+    imp = compute_lag_importance(data, 2, method=lag_method)
+    assert imp[0, 1, 1] > 0.1
+    monkeypatch.setattr(ls.dcor, "u_distance_correlation_sqr", lambda a, b: np.nan)
+    p = compute_lag_pvalues(
+        data, imp, 2, method="circular_shift", n_permutations=99, lag_method=lag_method
+    )
+    assert p[0, 1, 1] == 1.0
+
+
+@pytest.mark.parametrize("lag_method", ["dcor", "lasso"])
+def test_null_draws_with_too_few_rows_abstain(lag_method):
+    """Every circular shift of this pair leaves at most 9 complete rows, so no
+    permutation draw can be scored: each must count as unresolved, giving
+    p = 1. Skipped draws once scored 0 and gave the smallest p, 0.01."""
+    data = np.full((21, 2), np.nan)
+    data[:10, 0] = np.arange(10.0)
+    data[1:11, 1] = np.arange(10.0)
+    imp = compute_lag_importance(data, max_lag=1, method=lag_method)
+    assert imp[0, 1, 1] > 0  # the observed score itself is computed
+    p = compute_lag_pvalues(
+        data,
+        imp,
+        max_lag=1,
+        method="circular_shift",
+        n_permutations=99,
+        lag_method=lag_method,
+    )
+    assert p[0, 1, 1] == 1.0
+
+
+def test_tie_floor_scale_free_for_callable_scores():
+    """A callable (or lasso) score can live on any scale: scaling it by 1e-15
+    must not change its permutation p-values (an absolute tie margin once made
+    every shuffle count, p = 1)."""
+    rng = np.random.default_rng(3)
+    x = rng.standard_normal(300)
+    data = np.column_stack([x, np.r_[0.0, x[:-1]] + rng.standard_normal(300)])
+    out = []
+    for scale in (1.0, 1e-15):
+
+        def metric(a, b, scale=scale):
+            return scale * abs(np.corrcoef(a, b)[0, 1])
+
+        imp = compute_lag_importance(data, 2, method=metric)
+        out.append(
+            compute_lag_pvalues(
+                data,
+                imp,
+                2,
+                method="circular_shift",
+                n_permutations=99,
+                lag_method=metric,
+            )
+        )
+    np.testing.assert_array_equal(out[0], out[1])
+    assert out[0][0, 1, 1] < 0.05
 
 
 def test_cedar_rejects_callable_t_test_at_construction(small_df, ci_test):
@@ -818,9 +920,9 @@ def test_lag_permutation_scores_only_tested_lags(small_df, monkeypatch):
     sizes = []
     real = ls._compute_one_pair
 
-    def counting(sources, target, n_lags, method):
+    def counting(sources, target, n_lags, method, *rest):
         sizes.append(n_lags)
-        return real(sources, target, n_lags, method)
+        return real(sources, target, n_lags, method, *rest)
 
     monkeypatch.setattr(ls, "_compute_one_pair", counting)
     p = compute_lag_pvalues(

@@ -31,7 +31,8 @@ caller re-orients from the refined skeleton).
 from __future__ import annotations
 
 import numpy as np
-from causallearn.graph.Endpoint import Endpoint
+
+from causalts._graph.Endpoint import Endpoint
 
 from ..ci_tests.abstain import outcome_kind
 from .meek import reaches

@@ -15,8 +15,8 @@ columns, a forbidden C -> X edge, lag verification and feature selection.
 import numpy as np
 import pandas as pd
 import pytest
-from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
 
+from causalts._graph.BackgroundKnowledge import BackgroundKnowledge
 from causalts.cdnots.ancestral import CausalKnowledge
 from causalts.cdnots.phase3_utils import (
     cdnots_discovery,

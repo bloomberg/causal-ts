@@ -35,7 +35,6 @@ def run_grace_on_lorenz(
     bundle, device="mps", model_seed=42, alpha=0.05, skeleton=None, skeleton_runtime=0.0
 ):
     """Run CDNOTS-Gated on a Lorenz-96 bundle."""
-    import pytorch_lightning as pl
     from torch.utils.data import DataLoader
 
     from causalts.cdnots.phase3_utils import cdnots_discovery
@@ -44,9 +43,10 @@ def run_grace_on_lorenz(
         _cdnots_graph_to_binary,
         _detect_accelerator,
         _get_parcorr_class,
-        _silence_lightning,
         compute_lambda,
+        fit_model,
         prepare_data,
+        seed_everything,
     )
 
     df = bundle["df"]
@@ -89,7 +89,7 @@ def run_grace_on_lorenz(
     steps_per_epoch = math.ceil(N / batch_size)
 
     if model_seed is not None:
-        pl.seed_everything(model_seed, workers=True)
+        seed_everything(model_seed)
 
     model = GatedCausalDiscovery(
         num_vars=num_vars,
@@ -106,20 +106,15 @@ def run_grace_on_lorenz(
         _detect_accelerator() if device is None or device == "auto" else device
     )
 
-    _silence_lightning()
-    trainer = pl.Trainer(
+    fit_model(
+        model,
+        loader,
         max_epochs=150,
         accelerator=accelerator,
-        deterministic="warn" if model_seed is not None else False,
-        callbacks=[
-            pl.callbacks.EarlyStopping(monitor="train_loss", patience=20, mode="min")
-        ],
-        enable_progress_bar=False,
-        enable_model_summary=False,
-        logger=False,
-        enable_checkpointing=False,
+        monitor="train_loss",
+        patience=20,
+        deterministic=model_seed is not None,
     )
-    trainer.fit(model, train_dataloaders=loader)
 
     G_hat, gate_values = model.get_estimated_graph(threshold=0.5)
     runtime = time.time() - t0

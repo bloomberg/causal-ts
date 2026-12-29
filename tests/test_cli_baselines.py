@@ -28,6 +28,19 @@ from causalts.synthetic_data.synthetic_datasets import load_dataset
 
 ALGOS = ["lges", "tges", "ges", "lasso-var", "granger", "varlingam"]
 LAG0_ALGOS = {"lges", "tges", "ges", "varlingam"}
+# granger and varlingam wrap causal-learn (the causal-learn extra).
+CL_ALGOS = {"granger", "varlingam"}
+
+
+def _cl(params):
+    """``params`` with the causal-learn algorithms marked ``causallearn``."""
+    out = []
+    for p in params:
+        values = p if isinstance(p, tuple) else (p,)
+        if values[0] in CL_ALGOS:
+            p = pytest.param(*values, marks=pytest.mark.causallearn)
+        out.append(p)
+    return out
 
 
 @pytest.fixture(scope="module")
@@ -89,7 +102,7 @@ def test_registered_as_builtins():
     assert set(ALGOS) <= set(_BUILTIN_ALGORITHMS)
 
 
-@pytest.mark.parametrize("algo", ALGOS)
+@pytest.mark.parametrize("algo", _cl(ALGOS))
 def test_cli_json_edges(tmp_path, ex2_csv, algo):
     s = _summary(_discover(tmp_path, ex2_csv, "-a", algo, "--max-lag", "2", "--json"))
     assert s["algorithm"] == algo
@@ -115,7 +128,7 @@ def test_cli_json_edges(tmp_path, ex2_csv, algo):
         assert (outdir / "edge_marks.npy").exists()
 
 
-@pytest.mark.parametrize("algo", ALGOS)
+@pytest.mark.parametrize("algo", _cl(ALGOS))
 def test_cli_lag0_edges(tmp_path, lag0_df, algo):
     csv = tmp_path / "lag0.csv"
     lag0_df.to_csv(csv, index=False)
@@ -191,14 +204,14 @@ def test_score_methods_run_at_max_lag_0(tmp_path, ex2_csv, algo):
 
 @pytest.mark.parametrize(
     "algo,args,kw",
-    [
+    _cl([
         ("lges", ["--lambda-value", "20", "--lges-mode", "lges-safe"],
          {"lambda_value": 20.0, "mode": "lges-safe"}),
         ("ges", ["--lambda-value", "20"], {"lambda_value": 20.0}),
         ("lasso-var", ["--cv-folds", "3"], {"cv_folds": 3}),
         ("varlingam", ["--coef-threshold", "0.3"], {"threshold": 0.3}),
         ("granger", ["--coef-threshold", "0.3"], {"threshold": 0.3}),
-    ],
+    ]),
 )  # fmt: skip
 def test_cli_method_options_pass_through(tmp_path, ex2_csv, ex2, algo, args, kw):
     s = _summary(
@@ -247,6 +260,7 @@ def test_cli_validate_ground_truth_and_evaluate(tmp_path, ex2_csv):
     assert ev.exit_code == 0, ev.output
 
 
+@pytest.mark.causallearn
 def test_cli_saves_plot(tmp_path, ex2_csv):
     res = CliRunner().invoke(
         main,
@@ -259,13 +273,15 @@ def test_cli_saves_plot(tmp_path, ex2_csv):
 
 @pytest.mark.parametrize(
     "algo,fn,n_out",
-    [
-        ("lges", lges_discovery, 2),
-        ("tges", tges_discovery, 2),
-        ("lasso-var", lasso_var_discovery, 3),
-        ("granger", granger_discovery, 3),
-        ("varlingam", varlingam_discovery, 3),
-    ],
+    _cl(
+        [
+            ("lges", lges_discovery, 2),
+            ("tges", tges_discovery, 2),
+            ("lasso-var", lasso_var_discovery, 3),
+            ("granger", granger_discovery, 3),
+            ("varlingam", varlingam_discovery, 3),
+        ]
+    ),
 )
 def test_discover_df_matches_library(ex2, algo, fn, n_out):
     df = ex2[0]
@@ -312,6 +328,12 @@ def test_run_algorithm_rejects_ci_test(ex2):
     ci = create_ci_test("parcorr", ex2[0].values)
     with pytest.raises(ValueError, match="takes no CI test"):
         run_algorithm("granger", ex2[0], ci, 1)
+
+
+@pytest.mark.causallearn
+def test_run_algorithm_runs_a_no_ci_baseline(ex2):
+    from causalts.algorithms import run_algorithm
+
     assert isinstance(run_algorithm("granger", ex2[0], None, 1), BaselineResult)
 
 
@@ -324,6 +346,10 @@ def test_result_surface(lag0_df):
     assert fig is not None
     wrapped = res._bridge()
     assert np.array_equal(wrapped.cg_tig, res.cg_tig)
+
+
+@pytest.mark.causallearn
+def test_varlingam_result_marks(lag0_df):
     vl = run_baseline("varlingam", lag0_df, 1)
     assert vl.to_marks()[0, 1, 0] == "-->" and vl.info["causal_order"]
 
@@ -618,6 +644,7 @@ def test_cli_rejects_bad_allowed_lags(tmp_path, ex2_csv, lags):
     assert res.exit_code == 2 and "--allowed-lags" in res.output
 
 
+@pytest.mark.causallearn
 def test_varlingam_warns_when_bic_fits_fewer_lags():
     import warnings
 

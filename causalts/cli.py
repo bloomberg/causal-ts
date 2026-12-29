@@ -963,7 +963,7 @@ def _check_explain_names(specs, columns, include_c, c_preset):
         return
     known = list(columns)
     if include_c:
-        from .cdnots.phase3_utils import _C_PRESET_LABELS
+        from .cdnots._prep import _C_PRESET_LABELS
 
         known += list(_C_PRESET_LABELS.get(c_preset or "linear", []))
     for spec, src, tgt, lag in specs:
@@ -1030,8 +1030,8 @@ def _json_only_stdout(ctx):
 
 def _grace_attr(name, neural=True):
     """A GRACE entry point; for the neural paths (``neural``) without
-    torch/Lightning a clean CLI error, not a traceback (the ImportError already
-    says what to install). REAP (``neural=False``) needs neither."""
+    torch a clean CLI error, not a traceback (the ImportError already says
+    what to install). REAP (``neural=False``) does not need it."""
     try:
         import causalts.grace as grace
 
@@ -1064,7 +1064,13 @@ def _seed_all(seed):
     type=click.Path(),
     help="Base output directory.",
 )
-@click.option("-s", "--seed", type=int, default=None, help="Random seed.")
+@click.option(
+    "-s",
+    "--seed",
+    type=click.IntRange(0, 2**32 - 1),
+    default=None,
+    help="Random seed (0 to 2**32 - 1).",
+)
 @click.option(
     "-d",
     "--device",

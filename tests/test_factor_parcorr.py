@@ -90,6 +90,7 @@ def test_null_calibration():
     assert fac < 0.15
 
 
+@pytest.mark.statsmodels
 def test_lagged_test_uses_only_past_factor_scores():
     # Current factor scores are sums of current series (the cause's children), so a
     # lagged test conditions only on scores at the cause's time: the p-value equals

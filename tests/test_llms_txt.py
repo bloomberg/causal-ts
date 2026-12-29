@@ -30,13 +30,10 @@ FORBIDDEN = ["CD-NOTS", "SigKCI", "sigkci"]
 GLOBAL_VALUE_OPTS = {"-o", "--output-dir", "-s", "--seed", "-d", "--device"}
 
 # Top-level modules provided by the optional extras in pyproject.toml (torch,
-# grace, dowhy, tigramite, utlvce, parquet). A name that needs one of these is
+# dowhy, tigramite, utlvce, parquet). A name that needs one of these is
 # skipped when it is missing; any other missing module fails the test.
 OPTIONAL_EXTRA_MODULES = {
     "torch",
-    "pytorch_lightning",
-    "lightning",
-    "lightning_fabric",
     "dowhy",
     "tigramite",
     "utlvce",

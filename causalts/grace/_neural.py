@@ -2,66 +2,36 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """The neural half of GRACE: the gated model, its training helpers and the
-stability selector. Needs PyTorch and PyTorch Lightning.
+stability selector. Needs PyTorch.
 
 Split from :mod:`causalts.grace.gated_discovery` so that REAP (``refine="shrink"``)
 runs without torch. The names are re-exported there, the public import path.
 """
 
-import logging
+import inspect
 import math
-import os
 import warnings
 from typing import List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
 
-from ..utils._optional import require_lightning, require_torch
+from ..utils._optional import require_torch
 
 # Fail on import with what to install, not a bare ModuleNotFoundError.
-require_torch("GRACE", extra="grace")
-require_lightning("GRACE")
+require_torch("GRACE")
 
-# Trainer, EarlyStopping and DataLoader are used through gated_discovery (see
-# _facade), which binds them from here.
+# fit_model and DataLoader are used through gated_discovery (see _facade), which
+# binds them from here.
 import torch  # noqa: E402
 import torch.nn as nn  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
-from pytorch_lightning import LightningModule, Trainer  # noqa: E402, F401
-from pytorch_lightning.callbacks import EarlyStopping  # noqa: E402, F401
 from torch.utils.data import DataLoader, TensorDataset  # noqa: E402, F401
 
+from ._train import fit as fit_model  # noqa: E402, F401
+from ._train import seed_everything  # noqa: E402
+
 EPS = 1e-6
-
-_lightning_silenced = False
-
-
-def _silence_lightning():
-    """Suppress Lightning's repeated GPU/TPU/Tip messages. Called once."""
-    global _lightning_silenced
-    if _lightning_silenced:
-        return
-    _lightning_silenced = True
-    for name in [
-        "pytorch_lightning",  # noqa: E402
-        "pytorch_lightning.utilities.rank_zero",  # noqa: E402
-        "pytorch_lightning.accelerators.cuda",  # noqa: E402
-        "pytorch_lightning.accelerators.mps",  # noqa: E402
-        "lightning.pytorch",
-        "lightning.fabric",
-        "litlogger",
-    ]:
-        logging.getLogger(name).setLevel(logging.WARNING)
-    warnings.filterwarnings("ignore", ".*GPU available.*")
-    warnings.filterwarnings("ignore", ".*TPU available.*")
-    warnings.filterwarnings("ignore", ".*litlogger.*")
-    warnings.filterwarnings("ignore", ".*validation_step.*")
-    warnings.filterwarnings("ignore", ".*LeafSpec.*")
-    warnings.filterwarnings("ignore", ".*num_workers.*")
-    warnings.filterwarnings("ignore", ".*CUBLAS_WORKSPACE_CONFIG.*")
-    # Set CUBLAS workspace config for deterministic mode on CUDA >= 10.2
-    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
 
 def _detect_accelerator() -> str:
@@ -75,9 +45,9 @@ def _detect_accelerator() -> str:
 
 def _facade():
     """``causalts.grace.gated_discovery``, through which the training loops below
-    look up their collaborators (model, trainer, loaders, accelerator) at call
+    look up their collaborators (model, fit_model, loaders, accelerator) at call
     time. Those names used to be defined there, so patching them on that module
-    (``patch.object(gd, "Trainer", ...)``) must keep reaching these loops."""
+    (``patch.object(gd, "fit_model", ...)``) must keep reaching these loops."""
     from . import gated_discovery
 
     return gated_discovery
@@ -177,26 +147,20 @@ def compute_lambda_cv(
             run_epochs = max_epochs
 
         if model_seed is not None:
-            from pytorch_lightning import seed_everything  # noqa: E402
+            seed_everything(model_seed)
 
-            seed_everything(model_seed, workers=True)
-
-        gd._silence_lightning()
-        trainer = gd.Trainer(
+        fitted = gd.fit_model(
+            model,
+            train_loader,
+            val_loader,
             max_epochs=run_epochs,
             accelerator=accelerator,
-            deterministic="warn" if model_seed is not None else False,
-            callbacks=[
-                gd.EarlyStopping(monitor="val_loss", patience=patience, mode="min")
-            ],
-            enable_progress_bar=False,
-            enable_model_summary=False,
-            logger=False,
-            enable_checkpointing=False,
+            monitor="val_loss",
+            patience=patience,
+            deterministic=model_seed is not None,
         )
-        trainer.fit(model, train_dataloaders=train_loader, val_dataloaders=val_loader)
 
-        val_loss = float(trainer.callback_metrics.get("val_loss", float("inf")))
+        val_loss = fitted.metrics.get("val_loss", float("inf"))
         n_edges = int((model.get_gate_values() > 0.5).sum())
 
         if verbose:
@@ -297,6 +261,27 @@ class _MLPDecoder(nn.Module):
         return self.net(x)
 
 
+class HParams(dict):
+    """The constructor arguments of a :class:`GatedCausalDiscovery`: a dict whose
+    keys also read as attributes (``model.hparams.lr``), like Lightning's
+    ``AttributeDict``."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+    def __setattr__(self, name, value):
+        self[name] = value
+
+    def __delattr__(self, name):
+        try:
+            del self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
 class _NonlinearEncoder(nn.Module):
     """Shared MLP encoder conditioned on per-(cause, lag) embeddings.
 
@@ -339,11 +324,26 @@ class _NonlinearEncoder(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# GatedCausalDiscovery — LightningModule
+# GatedCausalDiscovery
 # ---------------------------------------------------------------------------
 
 
-class GatedCausalDiscovery(LightningModule):
+def _caller_outside_torch() -> int:
+    """``stacklevel`` of the first frame outside causalts and torch: the user's
+    ``load_state_dict`` call, however deeply torch recursed into submodules."""
+    import os
+    import sys
+
+    skip = tuple(
+        os.path.dirname(m.__file__) + os.sep for m in (sys.modules["causalts"], torch)
+    )
+    frame, level = sys._getframe(1), 1
+    while frame is not None and frame.f_code.co_filename.startswith(skip):
+        frame, level = frame.f_back, level + 1
+    return level
+
+
+class GatedCausalDiscovery(nn.Module):
     """Causal discovery with Hard Concrete gated inputs and L0 regularization.
 
     Architecture (per effect variable e)::
@@ -410,8 +410,14 @@ class GatedCausalDiscovery(LightningModule):
             )
         if ar_exog_cols and not ar_path:
             raise ValueError("ar_exog_cols only applies with ar_path=True")
-        # Saved as passed (None when unset), so a checkpoint reloads.
-        self.save_hyperparameters(ignore=["max_lags_per_pair"])
+        # The arguments as passed (None when unset), so that
+        # ``GatedCausalDiscovery(**model.hparams)`` rebuilds the model.
+        passed = locals()
+        self.hparams = HParams(
+            (name, passed[name])
+            for name in inspect.signature(GatedCausalDiscovery.__init__).parameters
+            if name not in ("self", "kwargs")
+        )
         ar_hidden = 16 if ar_hidden is None else ar_hidden
         from .gated_discovery import _check_ar_hidden
 
@@ -723,25 +729,21 @@ class GatedCausalDiscovery(LightningModule):
 
         return nll, rmse
 
-    # -- Lightning hooks --------------------------------------------------------
+    # -- Training hooks (called by causalts.grace._train.fit) ---------------------
 
     def training_step(self, batch, batch_idx):
-        """Compute training loss and log metrics."""
+        """Training loss, and the metrics averaged over the epoch."""
         (x,) = batch
         mu, sig = self.forward(x)
         loss, rmse = self.get_loss(mu, sig, x)
-        self.log("train_loss", loss, on_epoch=True, prog_bar=True)
-        self.log("train_rmse", rmse, on_epoch=True, prog_bar=True)
-        return loss
+        return loss, {"train_loss": loss, "train_rmse": rmse}
 
     def validation_step(self, batch, batch_idx):
-        """Compute validation loss and log metrics."""
+        """Validation loss, and the metrics averaged over the epoch."""
         (x,) = batch
         mu, sig = self.forward(x)
         loss, rmse = self.get_loss(mu, sig, x)
-        self.log("val_loss", loss, on_epoch=True, prog_bar=True)
-        self.log("val_rmse", rmse, on_epoch=True, prog_bar=True)
-        return loss
+        return loss, {"val_loss": loss, "val_rmse": rmse}
 
     def configure_optimizers(self):  # noqa: D102
         """Return Adam optimizer with configured lr and weight decay."""
@@ -882,6 +884,90 @@ class GatedCausalDiscovery(LightningModule):
         # internal own-lag order is lag L..1 (x[:, :, :-1])
         keep = ~diag[:, 1:][:, ::-1].astype(bool)  # [d, L]
         self._ar_keep = None if keep.all() else torch.tensor(keep, dtype=torch.float32)
+
+    # -- Runtime state (masks set after construction) ---------------------------
+
+    #: Keys of :meth:`runtime_state`, each an attribute ``_<key>``.
+    RUNTIME_STATE_KEYS = ("skeleton_mask", "pinned_mask", "ar_keep")
+
+    def runtime_state(self) -> dict:
+        """The masks set after construction, which change what the model computes
+        but are not parameters: ``skeleton_mask`` and ``pinned_mask`` (boolean
+        ``[cause, lag(L..0), effect]``, from :meth:`set_skeleton_mask` /
+        :meth:`set_pinned_mask`) and ``ar_keep`` (float ``[target, lag(L..1)]``,
+        from :meth:`set_ar_forbidden`); None when unset.
+
+        They are also saved in :meth:`state_dict` (as its ``_extra_state``, a
+        dict of tensors or None rather than a tensor) and restored by
+        :meth:`load_state_dict`. A state dict saved without them (by
+        the class before GRACE dropped Lightning) leaves the model's masks as they
+        are, with a warning: restore them with :meth:`load_runtime_state`.
+        """
+        out = {}
+        for key in self.RUNTIME_STATE_KEYS:
+            value = getattr(self, "_" + key)
+            out[key] = None if value is None else value.detach().cpu().clone()
+        return out
+
+    def load_runtime_state(self, state: dict) -> None:
+        """Set the masks from a :meth:`runtime_state` dict. For a model saved by
+        the class before GRACE dropped Lightning, the dict is
+        ``{"skeleton_mask": old._skeleton_mask, "pinned_mask": old._pinned_mask,
+        "ar_keep": old._ar_keep}``."""
+        keys = set(self.RUNTIME_STATE_KEYS)
+        if set(state) != keys:
+            raise ValueError(
+                f"runtime state needs exactly the keys {sorted(keys)}, "
+                f"got {sorted(state)}"
+            )
+        m, Lp1 = self.num_vars, self.max_lag + 1
+        shapes = {
+            "skeleton_mask": ((m, Lp1, m), torch.bool),
+            "pinned_mask": ((m, Lp1, m), torch.bool),
+            "ar_keep": ((m, Lp1 - 1), torch.float32),
+        }
+        new = {}
+        for key, (shape, dtype) in shapes.items():
+            value = state[key]
+            if value is not None:
+                value = torch.as_tensor(value).detach().cpu().clone().to(dtype)
+                if tuple(value.shape) != shape:
+                    raise ValueError(
+                        f"runtime state {key!r} has shape {tuple(value.shape)}, "
+                        f"expected {shape}"
+                    )
+            new[key] = value
+        if new["ar_keep"] is not None and not self.ar_path:
+            raise ValueError("runtime state 'ar_keep' needs ar_path=True")
+        for key, value in new.items():
+            setattr(self, "_" + key, value)
+
+    def get_extra_state(self):  # noqa: D102 - saved in state_dict()
+        return {"runtime_state": self.runtime_state()}
+
+    def set_extra_state(self, state):  # noqa: D102 - restored by load_state_dict()
+        self.load_runtime_state(state["runtime_state"])
+
+    def _load_from_state_dict(
+        self, state_dict, prefix, local_metadata, strict, missing_keys, *args
+    ):
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, *args
+        )
+        # Keyed on the state dict, not missing_keys: torch only lists a missing
+        # extra state when _load_from_state_dict gets strict=True (load_state_dict
+        # always passes True, other callers need not).
+        key = prefix + "_extra_state"
+        if key not in state_dict:  # saved before the masks were part of the state
+            if key in missing_keys:
+                missing_keys.remove(key)
+            warnings.warn(
+                "the state dict holds no skeleton / pinned / AR masks (saved by the "
+                "Lightning-based GatedCausalDiscovery?), so the model keeps the masks "
+                "it has now; restore the saved model's masks with load_runtime_state",
+                UserWarning,
+                stacklevel=_caller_outside_torch(),
+            )
 
     def _pin(self, log_alpha: torch.Tensor) -> None:
         """Open the pinned gates of ``log_alpha`` in place (after the masks)."""
@@ -1034,9 +1120,7 @@ class StabilitySelector:
         self._lambda_values = []
 
         if self.seed is not None:
-            from pytorch_lightning import seed_everything  # noqa: E402
-
-            seed_everything(self.seed, workers=True)
+            seed_everything(self.seed)
 
         full_data = dataset.tensors[0]
         N = full_data.shape[0]
@@ -1120,25 +1204,15 @@ class StabilitySelector:
                 if is_warm and self.warm_start_epochs is not None:
                     run_epochs = self.warm_start_epochs
 
-                # Train (suppress Lightning's per-model log spam)
-                gd._silence_lightning()
-                trainer = gd.Trainer(
+                gd.fit_model(
+                    model,
+                    loader,
                     max_epochs=run_epochs,
                     accelerator=accelerator,
-                    deterministic="warn" if self.seed is not None else False,
-                    callbacks=[
-                        gd.EarlyStopping(
-                            monitor="train_loss",
-                            patience=patience,
-                            mode="min",
-                        )
-                    ],
-                    enable_progress_bar=False,
-                    enable_model_summary=False,
-                    logger=False,
-                    enable_checkpointing=False,
+                    monitor="train_loss",
+                    patience=patience,
+                    deterministic=self.seed is not None,
                 )
-                trainer.fit(model, train_dataloaders=loader)
 
                 # Record active gates
                 gates = model.get_gate_values()  # [cause, lag, effect]

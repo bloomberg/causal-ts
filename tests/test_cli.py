@@ -2097,8 +2097,6 @@ def test_ci_execution_and_ci_backend_reach_the_test_that_ran(
         pytest.importorskip("tigramite")
     if backend == "torch" or algorithm in ("grace", "grace-ss"):
         pytest.importorskip("torch")
-    if algorithm in ("grace", "grace-ss"):
-        pytest.importorskip("pytorch_lightning")
     from causalts.ci_tests.parcorr import ParCorr
 
     backends = []

@@ -476,7 +476,7 @@ class Cedar:
         self._mi_data = None
         self._mi_ci = None
         if impute == "mi":
-            from ..cdnots.phase3_utils import _mi_check, _mi_settings
+            from ..cdnots._prep import _mi_check, _mi_settings
 
             self._mi_kw = _mi_settings(self.impute_kwargs, max_lag)
             _mi_check(ci_test, self._mi_kw)
@@ -834,7 +834,7 @@ class Cedar:
         c_names: list[str] = []
         n_c = 0
         if self.include_C:
-            from ..cdnots.phase3_utils import _C_PRESET_LABELS, make_c_array
+            from ..cdnots._prep import _C_PRESET_LABELS, make_c_array
 
             T = df_work.shape[0]
             C_data = (
@@ -846,7 +846,7 @@ class Cedar:
                 C_data = C_data.reshape(-1, 1)
             n_c = C_data.shape[1]
             if self.c_array is not None:
-                from ..cdnots.phase3_utils import _check_c_array_length
+                from ..cdnots._prep import _check_c_array_length
 
                 _check_c_array_length(C_data.shape[0], T)
                 # Custom array: use preset labels where available, fall back to C1/C2/...
@@ -871,7 +871,7 @@ class Cedar:
             df_work = pd.concat([df_work.reset_index(drop=True), C_df], axis=1)
         mi_frames = None
         if run_mi:
-            from ..cdnots.phase3_utils import _mi_imputer_kwargs
+            from ..cdnots._prep import _mi_imputer_kwargs
             from ..imputation import mi_impute
 
             # Lag selection keeps the observed data (as impute=None does);
@@ -1336,7 +1336,7 @@ class Cedar:
 
     def _attach_impute_info(self, result, mi_frames):
         """``result.impute_info`` / ``result.untested_queries`` (see CDNOTS)."""
-        from ..cdnots.phase3_utils import _impute_info
+        from ..cdnots._prep import _impute_info
 
         untested = getattr(self, "_untested", {})
         names = result.var_names

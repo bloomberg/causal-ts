@@ -98,7 +98,7 @@ def var_em_impute(
     Notes
     -----
     Missing values start as the column means of the observed values. Each
-    iteration fits a VAR(``p``) with a constant term (statsmodels) to the
+    iteration fits a VAR(``p``) with a constant term by least squares to the
     filled frame and replaces every missing cell with its fitted value.
     Observed cells are never changed.
 
@@ -108,8 +108,8 @@ def var_em_impute(
     A column whose observed values are all equal (including a column with a
     single observed value) is filled with that value and left out of the VAR,
     which is fitted on the other columns only. Such a column carries no
-    information beyond the constant term, and statsmodels refuses to fit a VAR
-    with a constant term to it.
+    information beyond the constant term and would make the VAR design
+    collinear with the constant.
 
     Reaching ``max_iter`` without convergence does not raise a warning; use
     ``verbose=True`` to see whether ``delta`` fell below ``tol``.
@@ -203,7 +203,7 @@ def _var_em(df, p, max_iter, tol, verbose):
         )
         return _initial_fill(df)
 
-    from statsmodels.tsa.vector_ar.var_model import VAR  # lazy import
+    from ..utils._tsa import var_fit
 
     nan_mask_arr = nan_mask.values
     original_vals = df.values.copy()
@@ -211,20 +211,19 @@ def _var_em(df, p, max_iter, tol, verbose):
     df_filled = _initial_fill(df)
     filled_arr = df_filled.values.copy()
     if filled_arr.dtype == object:
-        # statsmodels' VAR refuses an object array with a ValueError ("Pandas
-        # data cast to numpy dtype of object"), which is what nullable columns
-        # give; same error type, with the column names and the fix.
+        # The VAR fit needs a float array; nullable columns give an object one.
+        # Name the columns and the fix.
         ext = [c for c in df.columns if not isinstance(df[c].dtype, np.dtype)]
         raise ValueError(
             f"var_em_impute: column(s) {ext} have pandas extension dtypes, "
-            "which the VAR fit (statsmodels) cannot read. " + _NULLABLE_HINT
+            "which the VAR fit cannot read. " + _NULLABLE_HINT
         )
 
     prev_imputed = filled_arr[nan_mask_arr].copy()
 
     for iteration in range(max_iter):
         try:
-            results = VAR(df_filled).fit(maxlags=p, ic=None, trend="c", verbose=False)
+            results = var_fit(df_filled.to_numpy(dtype=float), p)
         except np.linalg.LinAlgError:
             warnings.warn(
                 "var_em_impute: VAR fitting failed (singular matrix); stopping early.",
@@ -233,7 +232,7 @@ def _var_em(df, p, max_iter, tol, verbose):
             )
             break
 
-        fv = results.fittedvalues.values  # shape (T-p, K)
+        fv = results.fittedvalues  # shape (T-p, K)
         # fv[i] corresponds to original row i+p
         for t_fv in range(fv.shape[0]):
             t_orig = t_fv + p

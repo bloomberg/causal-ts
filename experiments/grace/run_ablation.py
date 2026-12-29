@@ -60,7 +60,6 @@ def run_ablation_variant(
     skeleton_runtime=0.0,
 ):
     """Run a single ablation variant on a data bundle."""
-    import pytorch_lightning as pl
     from torch.utils.data import DataLoader
 
     from causalts.cdnots.phase3_utils import cdnots_discovery
@@ -69,9 +68,10 @@ def run_ablation_variant(
         _cdnots_graph_to_binary,
         _detect_accelerator,
         _get_parcorr_class,
-        _silence_lightning,
         compute_lambda,
+        fit_model,
         prepare_data,
+        seed_everything,
     )
 
     config = dict(ABLATION_VARIANTS[variant_name])
@@ -133,7 +133,7 @@ def run_ablation_variant(
     steps_per_epoch = math.ceil(N / batch_size)
 
     if model_seed is not None:
-        pl.seed_everything(model_seed, workers=True)
+        seed_everything(model_seed)
 
     model_kwargs.setdefault("lambda_lag_group", 0.0)
 
@@ -152,20 +152,15 @@ def run_ablation_variant(
         _detect_accelerator() if device is None or device == "auto" else device
     )
 
-    _silence_lightning()
-    trainer = pl.Trainer(
+    fit_model(
+        model,
+        loader,
         max_epochs=150,
         accelerator=accelerator,
-        deterministic="warn" if model_seed is not None else False,
-        callbacks=[
-            pl.callbacks.EarlyStopping(monitor="train_loss", patience=20, mode="min")
-        ],
-        enable_progress_bar=False,
-        enable_model_summary=False,
-        logger=False,
-        enable_checkpointing=False,
+        monitor="train_loss",
+        patience=20,
+        deterministic=model_seed is not None,
     )
-    trainer.fit(model, train_dataloaders=loader)
 
     G_hat, gate_values = model.get_estimated_graph(threshold=0.5)
     runtime = time.time() - t0

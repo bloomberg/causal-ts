@@ -799,6 +799,9 @@ def to_causallearn(
         An ``x`` endpoint (``"x-x"``, ``"x->"``) raises, or with ``"arrow"`` is
         written as ``ARROW``.
     """
+    from causalts._graph.compat import require_causallearn
+
+    require_causallearn("to_causallearn")
     from causallearn.graph.Edge import Edge
     from causallearn.graph.GeneralGraph import GeneralGraph
     from causallearn.graph.GraphNode import GraphNode

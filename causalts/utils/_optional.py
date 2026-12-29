@@ -5,7 +5,7 @@
 
 ``import causalts`` and the CDNOTS / CDNOTS+ / Cedar paths run without PyTorch
 (the CI tests fall back to their NumPy backend). The neural methods need it:
-the ``torch`` extra installs PyTorch, the ``grace`` extra PyTorch Lightning too.
+the ``torch`` extra installs PyTorch (``grace`` is an alias of it).
 """
 
 import importlib
@@ -49,19 +49,3 @@ def require_torch(feature, extra="torch"):
         f"{feature} needs PyTorch, which is installed but failed to import "
         f"({type(err).__name__}: {err})"
     ) from err
-
-
-def require_lightning(feature, extra="grace"):
-    """``pytorch_lightning``, or an ``ImportError`` naming the package to install
-    (or the error it raised, if installed but broken)."""
-    try:
-        return importlib.import_module("pytorch_lightning")
-    except Exception as err:  # noqa: BLE001 - e.g. an OSError from its torch import
-        if not _installed("pytorch_lightning"):
-            raise ImportError(
-                f'{feature} needs PyTorch Lightning: pip install "causalts[{extra}]"'
-            ) from err
-        raise ImportError(
-            f"{feature} needs PyTorch Lightning, which is installed but failed to "
-            f"import ({type(err).__name__}: {err})"
-        ) from err

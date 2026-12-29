@@ -83,6 +83,7 @@ def test_lag0_collider_not_reversed(collider_df):
     assert _edges(G_hat, list("XYZ")) == {("X", 0, "Z"), ("Y", 0, "Z")}
 
 
+@pytest.mark.causallearn
 @pytest.mark.parametrize("lam", [None, 0.5, 2.0])
 def test_engines_agree_at_max_lag_zero(collider_df, lam):
     """At max_lag=0 there is no temporal ordering to protect, so the two
@@ -118,6 +119,7 @@ def test_unknown_engine_rejected(lagged_df):
         ges_discovery(lagged_df, max_lag=1, engine="nope")
 
 
+@pytest.mark.causallearn
 def test_non_bic_score_falls_back_to_causal_learn(collider_df):
     """The fast engine only implements BIC, so other scores must still work
     (at max_lag=0, where the causal-learn engine is actually usable).

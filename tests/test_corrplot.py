@@ -94,7 +94,7 @@ def test_compute_association_matrix_rejects_non_callable_metric():
 
 
 def test_compute_association_matrix_dcor_pairwise_deletes_nans():
-    import dcor
+    from causalts.utils import _dcor as dcor
 
     rng = np.random.default_rng(0)
     df = pd.DataFrame(rng.normal(size=(50, 3)), columns=["x", "y", "z"])
@@ -124,7 +124,7 @@ def test_compute_association_matrix_callable_matches_pearson_with_nans():
 
 
 def test_compute_association_matrix_two_rows_preserved():
-    import dcor
+    from causalts.utils import _dcor as dcor
 
     df = pd.DataFrame({"x": [1.0, 2.0], "y": [3.0, 5.0]})
     m_dcor = compute_association_matrix(df, metric="dcor")

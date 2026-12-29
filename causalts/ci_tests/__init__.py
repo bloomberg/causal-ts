@@ -239,7 +239,7 @@ def _default_discrete_cols(data):
     import numpy as np
     import pandas as pd
 
-    from ..cdnots.phase3_utils import _detect_discrete_cols
+    from ..cdnots._prep import _detect_discrete_cols
 
     arr = np.asarray(data)
     # Too few rows to tell discrete from continuous (e.g. a placeholder that a

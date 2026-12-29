@@ -23,23 +23,23 @@ jobs:
       matrix:
         include:
           - python-version: "3.10"
-            install-target: ".[dev,dowhy,tigramite,grace]"
+            install-target: ".[dev,recommended,torch]"
             profile: all-extras
           - python-version: "3.11"
-            install-target: ".[dev,dowhy,tigramite,grace]"
+            install-target: ".[dev,recommended,torch]"
             profile: all-extras
           - python-version: "3.12"
-            install-target: ".[dev,dowhy,tigramite,grace]"
+            install-target: ".[dev,recommended,torch]"
             profile: all-extras
           - python-version: "3.13"
-            install-target: ".[dev,dowhy,tigramite,grace]"
+            install-target: ".[dev,recommended,torch]"
             profile: all-extras
-          # dowhy declares Python < 3.14, so 3.14+ test every other extra.
+          # recommended leaves DoWhy out on 3.14+ (DoWhy declares Python < 3.14).
           - python-version: "3.14"
-            install-target: ".[dev,tigramite,grace]"
+            install-target: ".[dev,recommended,torch]"
             profile: no-dowhy
           - python-version: "3.15"
-            install-target: ".[dev,tigramite,grace]"
+            install-target: ".[dev,recommended,torch]"
             profile: no-dowhy
     steps:
       - name: harden runner
@@ -62,6 +62,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e "${{ matrix.install-target }}"
+          # statsmodels is no causalts dependency, only the reference the
+          # parity tests compare against.
+          python -m pip install "statsmodels>=0.14"
 
       - name: run tests
         run: python -m pytest tests/ -v --tb=short

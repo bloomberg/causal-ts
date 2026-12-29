@@ -72,6 +72,9 @@ def register_all():
     Safe to call more than once; later calls just re-register the same
     classes under the same names.
     """
+    from causalts._graph.compat import require_causallearn
+
+    require_causallearn("causalts.ci_tests.causal_learn_bridge")
     from causallearn.utils.cit import register_ci_test
 
     for name, cls in _REGISTRY.items():

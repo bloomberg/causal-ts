@@ -135,14 +135,14 @@ def run_cdnots_skeleton(bundle, alpha=0.05, no_batch=False, max_degree=None):
 
 def run_grace_with_lambda(bundle, skeleton, lambda_l0, device="mps", model_seed=42):
     """Run GRACE gated model with a specific λ, reusing a pre-computed skeleton."""
-    import pytorch_lightning as pl
     from torch.utils.data import DataLoader
 
     from causalts.grace.gated_discovery import (
         GatedCausalDiscovery,
         _detect_accelerator,
-        _silence_lightning,
+        fit_model,
         prepare_data,
+        seed_everything,
     )
 
     df = bundle["df"]
@@ -158,7 +158,7 @@ def run_grace_with_lambda(bundle, skeleton, lambda_l0, device="mps", model_seed=
     steps_per_epoch = math.ceil(N / batch_size)
 
     if model_seed is not None:
-        pl.seed_everything(model_seed, workers=True)
+        seed_everything(model_seed)
 
     model = GatedCausalDiscovery(
         num_vars=num_vars,
@@ -172,20 +172,15 @@ def run_grace_with_lambda(bundle, skeleton, lambda_l0, device="mps", model_seed=
     model.set_skeleton_mask(skeleton)
 
     accelerator = device if device not in (None, "auto") else _detect_accelerator()
-    _silence_lightning()
-    trainer = pl.Trainer(
+    fit_model(
+        model,
+        loader,
         max_epochs=150,
         accelerator=accelerator,
-        deterministic="warn" if model_seed is not None else False,
-        callbacks=[
-            pl.callbacks.EarlyStopping(monitor="train_loss", patience=20, mode="min")
-        ],
-        enable_progress_bar=False,
-        enable_model_summary=False,
-        logger=False,
-        enable_checkpointing=False,
+        monitor="train_loss",
+        patience=20,
+        deterministic=model_seed is not None,
     )
-    trainer.fit(model, train_dataloaders=loader)
 
     G_hat, gate_values = model.get_estimated_graph(threshold=0.5)
     runtime = time.time() - t0

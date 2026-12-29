@@ -11,9 +11,9 @@ triples, keeping the heaviest subset that leaves no cycle.
 import networkx as nx
 import numpy as np
 import pytest
-from causallearn.graph.Edge import Edge
-from causallearn.graph.Endpoint import Endpoint
 
+from causalts._graph.Edge import Edge
+from causalts._graph.Endpoint import Endpoint
 from causalts.cdnots.meek import meek
 from causalts.cdnots.phase3_utils import run_cdnots, run_cdnots_plus
 from causalts.cdnots.skeleton_discovery import initialize_graph

@@ -12,11 +12,11 @@
 
 import numpy as np
 import pytest
-from causallearn.graph.GraphNode import GraphNode
-from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
 
 import causalts.cdnots.ancestral as ancestral
 import causalts.cdnots.phase3_utils as P
+from causalts._graph.BackgroundKnowledge import BackgroundKnowledge
+from causalts._graph.GraphNode import GraphNode
 from causalts.cdnots.ancestral import CausalKnowledge, apply_ancestral_constraints
 from causalts.cdnots.meek import meek, reaches, rebuild_dpath
 from causalts.cdnots.skeleton_discovery import initialize_graph

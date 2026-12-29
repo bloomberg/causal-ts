@@ -12,16 +12,17 @@ from collections import defaultdict
 from typing import TYPE_CHECKING
 
 import numpy as np
-from causallearn.graph.Edge import Edge  # type: ignore
-from causallearn.graph.Endpoint import Endpoint
+
+from causalts._graph.Edge import Edge  # type: ignore
+from causalts._graph.Endpoint import Endpoint
 
 from ._graph_copy import copy_graph
 from .trace import own_record
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only
     # GraphClass imports matplotlib and scikit-learn; keep it off the import path.
-    from causallearn.graph.GraphClass import CausalGraph
-    from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
+    from causalts._graph.BackgroundKnowledge import BackgroundKnowledge
+    from causalts._graph.GraphClass import CausalGraph
 
 
 def _build_adj_dict(cg):

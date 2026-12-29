@@ -112,7 +112,14 @@ def test_discover_df_unsupported_knowledge_raises_not_implemented(df, algorithm)
         discover_df(df, algorithm=algorithm, max_lag=1, knowledge=kn)
 
 
-@pytest.mark.parametrize("algorithm", ["granger", "lasso-var", "varlingam"])
+@pytest.mark.parametrize(
+    "algorithm",
+    [
+        pytest.param("granger", marks=pytest.mark.causallearn),
+        "lasso-var",
+        pytest.param("varlingam", marks=pytest.mark.causallearn),
+    ],
+)
 def test_baselines_without_knowledge_support(df, algorithm):
     from causalts.algorithms import run_algorithm
     from causalts.baselines import run_baseline

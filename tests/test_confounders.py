@@ -383,7 +383,6 @@ def test_keep_undirected_is_a_no_op_on_the_naive_base():
 @pytest.fixture(scope="module")
 def grace_result():
     pytest.importorskip("torch")
-    pytest.importorskip("pytorch_lightning")
     gen = SCPGraphGenerator(n_vars=6, max_lag=1)
     data = gen.sample(seed=1, T=400)
     return run_cdnots_gated(

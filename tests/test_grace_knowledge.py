@@ -53,7 +53,7 @@ def _reap(df, kn=None, **kw):
         return run_reap(df, 1, knowledge=kn, verbose=False, **kw)
 
 
-# GRACE's cases need torch and Lightning (skipped without them); REAP's do not.
+# GRACE's cases need torch (skipped without it); REAP's do not.
 _RUNS = [pytest.param(_grace, id="grace", marks=pytest.mark.grace), _reap]
 _RUN_FNS = [pytest.param(run_grace, id="grace", marks=pytest.mark.grace), run_reap]
 

@@ -16,9 +16,6 @@ functions:
 
 from __future__ import annotations
 
-import inspect
-import warnings
-
 import numpy as np
 import pandas as pd
 
@@ -69,15 +66,7 @@ def check_stationarity_observed(data, alpha=0.05):
     ValueError
         If ``data`` is not 1-D or 2-D of shape ``(T, N)``.
     """
-    from statsmodels.tsa.stattools import adfuller, kpss
-
-    # statsmodels >= 0.15 warns that adfuller will return a result object;
-    # ask for the plain tuple where supported (older versions lack the flag).
-    adf_kw = (
-        {"result_object": False}
-        if "result_object" in inspect.signature(adfuller).parameters
-        else {}
-    )
+    from ._tsa import adfuller_pvalue, kpss_pvalue
 
     arr, cols = _to_2d(data)
     T, N = arr.shape
@@ -90,15 +79,12 @@ def check_stationarity_observed(data, alpha=0.05):
         kpss_p = np.nan
         if len(x) >= 12 and np.std(x) > 0:
             try:
-                adf_p = adfuller(x, autolag="AIC", **adf_kw)[1]
+                adf_p = adfuller_pvalue(x)
             except Exception:
                 adf_p = np.nan
             try:
-                with warnings.catch_warnings():
-                    # KPSS emits InterpolationWarning when the stat is outside
-                    # the lookup table; the p-value is still usable (clipped).
-                    warnings.simplefilter("ignore")
-                    kpss_p = kpss(x, regression="c", nlags="auto")[1]
+                # Clipped to [0.01, 0.1] outside the lookup table; still usable.
+                kpss_p = kpss_pvalue(x)
             except Exception:
                 kpss_p = np.nan
 

@@ -169,31 +169,47 @@ def test_check_tetrads_var_order_from_graph_and_prewhiten_flag():
 
 
 def test_check_tetrads_scans_var_residuals():
-    from statsmodels.tsa.api import VAR
+    from causalts.utils._tsa import var_fit
 
     rng = np.random.default_rng(5)
     T = 600
     X = np.zeros((T, 4))
     for t in range(1, T):
         X[t] = 0.9 * X[t - 1] + rng.standard_normal(4)
-    resid = VAR(X).fit(maxlags=1, ic=None, trend="c").resid
+    resid = var_fit(X, 1).resid
     res = check_tetrads(X, alpha=0.2)
     direct = detect_confounded_clusters(resid, alpha=0.2)
     assert res["vanishing_quartets"] == direct["vanishing_quartets"]
     assert res["var_order"] == 1
 
 
+@pytest.mark.parametrize("p", [1, 2])
+@pytest.mark.parametrize("data", ["ar", "factor"])
+def test_check_tetrads_matches_statsmodels_var_residuals(data, p):
+    # Independent reference: the residuals come from statsmodels' VAR, not the
+    # native var_fit that check_tetrads uses.
+    VAR = pytest.importorskip("statsmodels.tsa.api").VAR
+    rng = np.random.default_rng(5)
+    T = 600
+    X = np.zeros((T, 5))
+    F = np.zeros(T)
+    lam = [1.0, 1.5, 2.0, 0.8, 0.0] if data == "factor" else [0.0] * 5
+    for t in range(1, T):
+        F[t] = 0.7 * F[t - 1] + rng.standard_normal()
+        X[t] = 0.6 * X[t - 1] + np.multiply(lam, F[t]) + rng.standard_normal(5)
+    resid = VAR(X).fit(maxlags=p, ic=None, trend="c").resid
+    res = check_tetrads(X, graph=np.zeros((5, 5, p + 1)), alpha=0.2)
+    direct = detect_confounded_clusters(resid, alpha=0.2)
+    assert res == {**direct, "prewhitened": True, "var_order": p}
+
+
 def test_check_tetrads_falls_back_to_raw_data_when_var_fit_fails(monkeypatch):
-    import statsmodels.tsa.api as tsa_api
+    from causalts.utils import _tsa
 
-    class _Failing:
-        def __init__(self, data):
-            pass
+    def _failing(data, p):
+        raise np.linalg.LinAlgError("singular")
 
-        def fit(self, **kwargs):
-            raise np.linalg.LinAlgError("singular")
-
-    monkeypatch.setattr(tsa_api, "VAR", _Failing)
+    monkeypatch.setattr(_tsa, "var_fit", _failing)
     X = _one_factor(800, [1.0, 1.5, 2.0, 0.8], seed=6)
     res = check_tetrads(X, alpha=0.01)
     direct = detect_confounded_clusters(X, alpha=0.01)

@@ -42,6 +42,9 @@ def varlingam_discovery(df, max_lag=1, threshold=0.05):
     info : dict
         ``causal_order``, ``p_values`` (from error independence test).
     """
+    from causalts._graph.compat import require_causallearn
+
+    require_causallearn("varlingam_discovery")
     from causallearn.search.FCMBased.lingam.var_lingam import VARLiNGAM
 
     data = df.values if isinstance(df, pd.DataFrame) else np.asarray(df)
@@ -109,6 +112,9 @@ def granger_discovery(df, max_lag=1, threshold=None):
     info : dict
         Metadata including method name.
     """
+    from causalts._graph.compat import require_causallearn
+
+    require_causallearn("granger_discovery")
     from causallearn.search.Granger.Granger import Granger
 
     data = df.values if isinstance(df, pd.DataFrame) else np.asarray(df)
@@ -402,6 +408,14 @@ def ges_discovery(
             "default) instead, or call with max_lag=0."
         )
 
+    from causalts._graph.compat import require_causallearn
+
+    # engine="fast" reaches here too, with a score other than local_score_BIC
+    require_causallearn(
+        "ges_discovery(engine='causal-learn')"
+        if engine == "causal-learn"
+        else f"ges_discovery(score_func={score_func!r})"
+    )
     from causallearn.search.ScoreBased.GES import ges
 
     _patch_ges_numpy2()

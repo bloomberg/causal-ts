@@ -1423,7 +1423,7 @@ class CausalKnowledge:
         ).as_lag_constraints()
 
     # ------------------------------------------------------------------
-    # Edge constraints (→ skeleton phase via causal-learn BackgroundKnowledge)
+    # Edge constraints (→ skeleton phase via BackgroundKnowledge)
     # ------------------------------------------------------------------
 
     def add_forbidden_edge(
@@ -1556,7 +1556,7 @@ class CausalKnowledge:
     def to_background_knowledge(
         self, var_names, num_lags, include_C=False, num_c_cols=None
     ):
-        """Convert edge constraints to a causal-learn BackgroundKnowledge object.
+        """Convert edge constraints to a BackgroundKnowledge (causalts._graph).
 
         Used internally by run_cdnots / run_cdnots_plus for the skeleton phase.
         ``forbid_edge()`` and ``require_edge(quantifier="all")`` constraints become forbidden
@@ -2122,8 +2122,8 @@ def apply_ancestral_constraints(
     """
     import warnings
 
-    from causallearn.graph.Edge import Edge
-    from causallearn.graph.Endpoint import Endpoint
+    from causalts._graph.Edge import Edge
+    from causalts._graph.Endpoint import Endpoint
 
     from .meek import meek, reaches
 

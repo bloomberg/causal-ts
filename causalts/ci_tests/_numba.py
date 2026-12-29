@@ -208,11 +208,17 @@ def thread_budget():
 
 
 class Kernel:
-    """A lazily compiled numba kernel with a plain-Python fallback signal."""
+    """A lazily compiled numba kernel with a plain-Python fallback signal.
 
-    def __init__(self, name, builder):
+    ``serial=True`` marks a kernel with no parallel loop (an inherently
+    sequential scan): it always runs its serial build, so it never takes the
+    launch lock or touches the threading layer.
+    """
+
+    def __init__(self, name, builder, serial=False):
         self.name = name
         self._builder = builder
+        self._serial = bool(serial)
         self._compiled = {}  # parallel flag -> dispatcher, or None if failed
         self._cached = {}
 
@@ -238,14 +244,15 @@ class Kernel:
         except ImportError:
             _warn_once(
                 "missing",
-                "numba is not installed; the NumPy-backend CI tests use their "
-                "slower NumPy/SciPy paths",
+                "numba is not installed; the NumPy-backend CI tests and distance "
+                "correlation use their slower NumPy/SciPy paths",
             )
         except Exception as exc:  # noqa: BLE001 - e.g. a broken llvmlite (OSError)
             _warn_once(
                 "broken",
                 f"numba failed to import ({type(exc).__name__}: {exc}); the "
-                "NumPy-backend CI tests use their slower NumPy/SciPy paths",
+                "NumPy-backend CI tests and distance correlation use their slower "
+                "NumPy/SciPy paths",
             )
         else:
             # Both modes are cached under salted names (see _compile); a cache
@@ -266,8 +273,9 @@ class Kernel:
         _warn_once(
             "fail",
             f"numba kernel {self.name!r} is unavailable "
-            f"({type(exc).__name__}: {exc}); the NumPy-backend CI tests use their "
-            "NumPy/SciPy paths where a kernel fails (warned once)",
+            f"({type(exc).__name__}: {exc}); the NumPy-backend CI tests and "
+            "distance correlation use their NumPy/SciPy paths where a kernel "
+            "fails (warned once)",
         )
 
     @staticmethod
@@ -295,10 +303,11 @@ class Kernel:
             _warn_once(
                 "fork",
                 "this process was forked while numba was compiling; its NumPy-"
-                "backend CI tests use the plain NumPy/SciPy paths",
+                "backend CI tests and distance correlation use the plain "
+                "NumPy/SciPy paths",
             )
             return False
-        parallel = parallel_enabled() and _THREADS.get() != 1
+        parallel = not self._serial and parallel_enabled() and _THREADS.get() != 1
         with _LOCK:
             disp = self._get(parallel)
             if disp is None:

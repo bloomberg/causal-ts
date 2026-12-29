@@ -592,7 +592,7 @@ class CdnotsResult(CausalResult):
         identify the preset here (they do not for CEDAR, which labels a custom
         ``c_array`` like a preset).
         """
-        from .phase3_utils import _C_PRESET_LABELS
+        from ._prep import _C_PRESET_LABELS
 
         if self.c_node_names is None:
             return None

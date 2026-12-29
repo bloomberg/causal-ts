@@ -68,13 +68,10 @@ import warnings
 
 import numpy as np
 import pandas as pd
-import statsmodels.api as sm
-from sklearn.cluster import KMeans
-from sklearn.linear_model import LassoLarsIC
 
 from .._warnings import external_stacklevel
-from ..cdnots.phase3_utils import run_cdnots, run_cdnots_plus
 from ..ci_tests.parcorr import ParCorr
+from ..utils._tsa import add_constant, ljung_box, ols_hac_pvalues
 from ..utils.tetrad import apply_tetrad_lag0_filter
 from .result import LucidResult
 
@@ -242,13 +239,10 @@ def _vol_clustering_pvalue(X, lags=10):
     clustering (GARCH-like); large p => no clustering (e.g. a scale-free hub factor).
     Returns None on failure."""
     try:
-        from statsmodels.stats.diagnostic import acorr_ljungbox
-
         resid = _var1_residuals(X)
         totvol = np.mean(resid**2, axis=1)
         totvol = totvol - totvol.mean()
-        lb = acorr_ljungbox(totvol, lags=[min(lags, len(totvol) // 5)], return_df=True)
-        return float(lb["lb_pvalue"].iloc[-1])
+        return ljung_box(totvol, min(lags, len(totvol) // 5))[1]
     except Exception:
         return None
 
@@ -338,6 +332,8 @@ def _lagged_design(X, max_lag):
 
 
 def _select_controls(Zc, target):
+    from sklearn.linear_model import LassoLarsIC
+
     if Zc.shape[1] == 0:
         return []
     mu, sd = Zc.mean(0), Zc.std(0) + 1e-8
@@ -352,10 +348,7 @@ def _pds_test(y, x, Zc, alpha):
     sel = list(set(_select_controls(Zc, y)) | set(_select_controls(Zc, x)))[:_MAX_SEL]
     Xd = np.column_stack([x, Zc[:, sel]]) if sel else x.reshape(-1, 1)
     try:
-        model = sm.OLS(y, sm.add_constant(Xd)).fit(
-            cov_type="HAC", cov_kwds={"maxlags": _HAC_LAGS}
-        )
-        pval = model.pvalues[1]
+        pval = ols_hac_pvalues(y, add_constant(Xd), _HAC_LAGS)[1]
     except Exception:
         return True  # abstain (keep) on numerical failure
     return True if np.isnan(pval) else pval < alpha
@@ -460,6 +453,8 @@ def llcca_filter(df_obs, g_est, max_lag, threshold=_LLCCA_THRESHOLD):
 def _volatility_environments(X, max_lag):
     """0/1 low/high shared-volatility label per row of Y=X[max_lag:], from the mean
     squared VAR(1) innovation across all variables (a common latent-vol proxy)."""
+    from sklearn.cluster import KMeans
+
     T, d = X.shape
     resid = _var1_residuals(X)
     logvol = np.log(np.mean(resid**2, axis=1) + 1e-12)
@@ -480,10 +475,9 @@ def _volatility_environments(X, max_lag):
 def _vol_invariance_test(y, x_edge, env, alpha):
     if int(np.sum(env == 0)) < _MIN_ENV_SIZE or int(np.sum(env == 1)) < _MIN_ENV_SIZE:
         return True  # abstain
-    design = sm.add_constant(np.column_stack([x_edge, env, x_edge * env]))
+    design = add_constant(np.column_stack([x_edge, env, x_edge * env]))
     try:
-        model = sm.OLS(y, design).fit(cov_type="HAC", cov_kwds={"maxlags": _HAC_LAGS})
-        pval = model.pvalues[-1]
+        pval = ols_hac_pvalues(y, design, _HAC_LAGS)[-1]
     except Exception:
         return True
     return True if np.isnan(pval) else pval >= alpha
@@ -1226,10 +1220,7 @@ def factor_pds_filter(df_obs, g_est, max_lag, alpha=0.01, k=None):
                     x_edge = Z_full[:, idx_map[key]]
                 Xd = np.column_stack([x_edge, S])
                 try:
-                    model = sm.OLS(y, sm.add_constant(Xd)).fit(
-                        cov_type="HAC", cov_kwds={"maxlags": _HAC_LAGS}
-                    )
-                    pval = model.pvalues[1]
+                    pval = ols_hac_pvalues(y, add_constant(Xd), _HAC_LAGS)[1]
                 except Exception:
                     continue  # abstain (keep) on numerical failure
                 if not np.isnan(pval) and pval >= alpha:
@@ -1255,6 +1246,8 @@ def _discover(
     routed regime, so an already-discovered graph can be reused (see ``run_lucid``'s
     ``discovery=`` argument).
     """
+    from ..cdnots.phase3_utils import run_cdnots, run_cdnots_plus
+
     fn = run_cdnots_plus if tetrad else run_cdnots
     kw = dict(
         num_lags=max_lag, include_C=True, c_preset="linear", alpha=alpha, verbose=False

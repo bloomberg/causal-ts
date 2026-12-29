@@ -1,12 +1,13 @@
 # Copyright 2026 Bloomberg Finance L.P.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""causal-learn ``BackgroundKnowledge`` with set lookups for exact node names."""
+"""``BackgroundKnowledge`` (copied from causal-learn) with set lookups for exact
+node names."""
 
 import re
 
-from causallearn.graph.Node import Node
-from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
+from causalts._graph.BackgroundKnowledge import BackgroundKnowledge
+from causalts._graph.Node import Node
 
 # "^X12$": a pattern that matches one node name and nothing else (no regex
 # metacharacters between the anchors).

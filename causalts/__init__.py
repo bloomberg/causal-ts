@@ -23,7 +23,6 @@ if TYPE_CHECKING:  # pragma: no cover - import for type checkers only
     )
     from .cdnots.result import CdnotsResult  # noqa: F401
     from .cedar.discovery import Cedar, run_cedar  # noqa: F401
-    from .cedar.legacy import SYPI  # noqa: F401
     from .cedar.result import CedarResult  # noqa: F401
     from .confounders import (  # noqa: F401
         LucidResult,
@@ -51,14 +50,14 @@ if TYPE_CHECKING:  # pragma: no cover - import for type checkers only
     )
 
 # Served on demand so that ``import causalts`` stays cheap.  The discovery
-# implementations pull in torch, causal-learn and tigramite, ``inspection``
+# implementations pull in torch and tigramite, ``inspection``
 # imports the CDNOTS utilities, and ``feature_selection`` pulls in scipy.stats;
 # none of them is on the informational-command path.  Maps attribute name ->
 # module that defines it.
 _LAZY_ATTRS = {
     "AncestralKnowledge": "causalts.cdnots.ancestral",
     "CausalKnowledge": "causalts.cdnots.ancestral",
-    "make_c_array": "causalts.cdnots.phase3_utils",
+    "make_c_array": "causalts.cdnots._prep",
     "run_cdnots": "causalts.cdnots.phase3_utils",
     "run_cdnots_plus": "causalts.cdnots.phase3_utils",
     "cdnots_discovery": "causalts.cdnots.phase3_utils",
@@ -76,7 +75,6 @@ _LAZY_ATTRS = {
     "run_pcmci": "causalts.tigramite_discovery",
     "run_pcmciplus": "causalts.tigramite_discovery",
     "run_tigramite": "causalts.tigramite_discovery",
-    "SYPI": "causalts.cedar.legacy",
     "LucidResult": "causalts.confounders",
     "deconfound": "causalts.confounders",
     "routed_deconfound": "causalts.confounders",
@@ -105,6 +103,34 @@ _LAZY_SUBMODULES = (
     "utils",
 )
 
+# A removed name that gets a pointer.
+_SYPI_REMOVED = (
+    "SYPI was removed after causalts 0.29.0; use run_cedar() or Cedar, or pin "
+    "causalts<=0.29.0 to reproduce old SYPI results."
+)
+
+
+def _sypi_removed():
+    """The error a module ``__getattr__`` raises for ``SYPI``.
+
+    An AttributeError keeps ``hasattr`` / ``getattr(..., default)`` working,
+    but on ``from causalts import SYPI``, the usual form, Python replaces it
+    with a generic "cannot import name"; an ImportError passes through. So the
+    caller's current opcode picks the type (the caller of ``__getattr__`` is
+    two frames up). Anything unexpected falls back to AttributeError.
+    """
+    import dis
+    import sys
+
+    try:
+        frame = sys._getframe(2)
+        op = dis.opname[frame.f_code.co_code[frame.f_lasti]]
+    except Exception:  # pragma: no cover - other interpreters
+        op = None
+    if op == "IMPORT_FROM":
+        return ImportError(_SYPI_REMOVED, name="SYPI")
+    return AttributeError(_SYPI_REMOVED)
+
 
 def __getattr__(name):
     """Import a lazily-exposed attribute or subpackage on first access (PEP 562)."""
@@ -119,6 +145,8 @@ def __getattr__(name):
         value = importlib.import_module(f"{__name__}.{name}")
     elif name in _LAZY_ATTRS:
         value = getattr(importlib.import_module(_LAZY_ATTRS[name]), name)
+    elif name == "SYPI":
+        raise _sypi_removed()
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     globals()[name] = value  # cache so __getattr__ only runs once per name
@@ -147,10 +175,10 @@ _NOT_EXPORTED = {
     "version",
     "tigramite_discovery",
 }
-# GRACE's neural entry points need torch and Lightning. When either is missing,
-# or installed but fails to import, they are left out of ``__all__``; explicit
-# access still works and a call raises the "GRACE needs PyTorch" ImportError.
-# REAP, ``run_cdnots_gated(refine="shrink")`` and ``causalts.grace`` need neither.
+# GRACE's neural entry points need torch. When it is missing, or installed but
+# fails to import, they are left out of ``__all__``; explicit access still
+# works and a call raises the "GRACE needs PyTorch" ImportError. REAP,
+# ``run_cdnots_gated(refine="shrink")`` and ``causalts.grace`` do not need it.
 _TORCH_ONLY = {
     "run_stability_selection",
     "run_grace",
@@ -160,7 +188,7 @@ _TORCH_ONLY = {
 def _grace_installed():
     from .utils._optional import _installed  # stdlib-only: no torch import
 
-    return _installed("torch") and _installed("pytorch_lightning")
+    return _installed("torch")
 
 
 # Snapshot at import time: submodules imported later bind as globals and must
@@ -176,18 +204,11 @@ _EXPORT_BASE = frozenset(
 
 
 def _export_names(check_import):
-    """Public names; GRACE's only when torch and Lightning are installed and,
-    with ``check_import``, both actually import (torch's attempt is cached)."""
+    """Public names; GRACE's only when torch is installed and, with
+    ``check_import``, actually imports (the attempt is cached)."""
     ok = _grace_installed()
     if ok and check_import:
-        import importlib
-
         from .ci_tests._backend import _import_torch
 
         ok = _import_torch() is None
-        if ok:
-            try:  # e.g. a torch / Lightning version mismatch
-                importlib.import_module("pytorch_lightning")
-            except Exception:  # noqa: BLE001 - installed but broken
-                ok = False
     return sorted(_EXPORT_BASE if ok else _EXPORT_BASE - _TORCH_ONLY)

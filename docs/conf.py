@@ -82,12 +82,10 @@ autoapi_member_order = "groupwise"
 autoapi_add_toctree_entry = False
 # Deprecated shim that re-defines CIT_Base; documenting it makes every
 # ``CIT_Base`` type reference ambiguous.
-# ``cedar/legacy.py`` keeps the deprecated SYPI entry point for backward
-# compatibility only. Private modules (leading underscore) are left in the
-# build on purpose; they are not listed in the navigation (no
-# ``private-members`` option). Names a public module only re-exports (e.g.
+# Private modules (leading underscore) are left in the build on purpose; they
+# are not listed in the navigation (no ``private-members`` option). Names a public module only re-exports (e.g.
 # ``plot_graph``) are not indexed without AutoAPI's ``imported-members``.
-autoapi_ignore = ["*migrations*", "*/ci_tests/cit_base.py", "*/cedar/legacy.py"]
+autoapi_ignore = ["*migrations*", "*/ci_tests/cit_base.py"]
 # ``design.card_legacy``: the index cards use the ``^^^``/``+++`` separators,
 # which sphinx-design >= 0.8 deprecates in favour of ``card-header`` /
 # ``card-footer``. Those directives don't exist before 0.8, and 0.8 needs

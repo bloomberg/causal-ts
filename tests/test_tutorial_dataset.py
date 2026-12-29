@@ -6,9 +6,9 @@ matches the equations that generate the data."""
 
 import numpy as np
 import pytest
-from statsmodels.tsa.stattools import adfuller
 
 from causalts.synthetic_data.synthetic_datasets import load_dataset, tutorial_system
+from causalts.utils._tsa import adfuller_pvalue
 
 
 def test_bundle_layout():
@@ -87,12 +87,11 @@ def test_ground_truth_matches_the_equations():
         assert abs(beta[-1]) < 0.05, (j, k)
 
 
-@pytest.mark.filterwarnings("ignore::FutureWarning")  # adfuller return type
 def test_parts_without_the_trend_are_stationary():
     b = tutorial_system(seed=5, trend=0.0)
     assert b["c_targets"] == []
     for col in b["df"]:
-        assert adfuller(b["df"][col], regression="c")[1] < 0.01, col
+        assert adfuller_pvalue(b["df"][col].to_numpy()) < 0.01, col
 
 
 def test_trend_shifts_the_mean_of_x4():

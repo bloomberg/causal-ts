@@ -114,8 +114,8 @@ class AnyLagGroups:
     def _restore(self, cg, ci, ei, slot):
         """Add the lag copy back, with its shifts (the skeleton removes
         an edge together with its shifted copies)."""
-        from causallearn.graph.Edge import Edge
-        from causallearn.graph.Endpoint import Endpoint
+        from causalts._graph.Edge import Edge
+        from causalts._graph.Endpoint import Endpoint
 
         nodes = cg.G.nodes
         for i in range(len(self.lags) - slot):

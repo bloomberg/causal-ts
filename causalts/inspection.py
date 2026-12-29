@@ -33,7 +33,7 @@ import numpy as np
 import pandas as pd
 
 from ._warnings import external_stacklevel
-from .cdnots.phase3_utils import _detect_discrete_cols
+from .cdnots._prep import _detect_discrete_cols
 from .utils.helpers import normalize_nullable_numeric
 from .utils.heteroskedasticity import check_variance_dependence
 from .utils.linearity import check_linearity
@@ -122,7 +122,7 @@ def _suggested_max_lag(arr, cap=5, default=3):
     it reflects each series' own-lag structure, not cross-variable lags — the
     value is a starting point and is overridable via ``max_lag``.
     """
-    from statsmodels.tsa.stattools import pacf
+    from .utils._tsa import pacf
 
     T, N = arr.shape
     if T < 20:

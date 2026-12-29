@@ -34,6 +34,42 @@ causal-learn
 
   All modifications made by Mohammad Fesanghary (July 28, 2025).
 
+  Copied files (graph classes, from causal-learn 0.1.4.9):
+    - causalts/_graph/BackgroundKnowledge.py
+    - causalts/_graph/Edge.py
+    - causalts/_graph/Edges.py
+    - causalts/_graph/Endpoint.py
+    - causalts/_graph/GeneralGraph.py
+    - causalts/_graph/Graph.py
+    - causalts/_graph/GraphClass.py
+    - causalts/_graph/GraphNode.py
+    - causalts/_graph/GraphUtils.py
+    - causalts/_graph/Helper.py
+    - causalts/_graph/Node.py
+    - causalts/_graph/NodeType.py
+    - causalts/_graph/NodeVariableType.py
+
+  Changes (2026): import paths; drawing, pydot and graph-comparison code
+  removed or made lazy; GraphUtils and Helper trimmed to the parts used.
+  compat.py is original code. causalts/ci_tests/causallearn_tests.py computes
+  causal-learn's FisherZ and Chisq_or_Gsq p-values the same way, in its own code.
+
+statsmodels
+-----------
+  Authors: the statsmodels developers
+  License: BSD-3-Clause
+  URL: https://github.com/statsmodels/statsmodels
+
+  Adapted code (from statsmodels 0.14 / 0.15):
+    - causalts/utils/_tsa.py: the MacKinnon (1994) response-surface
+      coefficients for the ADF p-value (regression "c", one series) and the
+      Kwiatkowski et al. (1992) KPSS critical values, as statsmodels tabulates
+      them, and the computations of adfuller, kpss, pacf (Yule-Walker),
+      acorr_ljungbox, OLS with HAC covariance and VAR, reimplemented
+      to give the same results.
+
+  Adapted by Mohammad Fesanghary (2026).
+
 lges
 ----
   Authors: Juan L. Gamella, Adiba Ejaz, Elias Bareinboim
@@ -69,6 +105,6 @@ Licensing Note
 --------------
 Because this project includes modified GPL-3.0 code from tigramite, the
 combined work is distributed under GPL-3.0-or-later. The MIT-licensed
-components from causal-learn and the BSD-3-Clause code from lges are
-compatible with this license. Original Bloomberg code is also distributed
+components from causal-learn, the BSD-3-Clause code from statsmodels and lges
+are compatible with this license. Original Bloomberg code is also distributed
 under GPL-3.0-or-later.

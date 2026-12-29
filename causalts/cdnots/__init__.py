@@ -3,8 +3,8 @@
 
 """CDNOTS discovery and its public result and knowledge types.
 
-``phase3_utils`` imports torch and causal-learn, so its names are served on
-demand: importing the package must not pay for the discovery engine.
+``phase3_utils`` imports the discovery engine (and torch when installed), so
+its names are served on demand: importing the package must not pay for it.
 """
 
 from typing import TYPE_CHECKING
@@ -23,10 +23,10 @@ if TYPE_CHECKING:  # pragma: no cover - import for type checkers only
     )
 
 _LAZY_ATTRS = {
-    "build_pvalue_matrix": "causalts.cdnots.phase3_utils",
+    "build_pvalue_matrix": "causalts.cdnots._prep",
     "cdnots_discovery": "causalts.cdnots.phase3_utils",
     "make_background_knowledge": "causalts.cdnots.phase3_utils",
-    "make_c_array": "causalts.cdnots.phase3_utils",
+    "make_c_array": "causalts.cdnots._prep",
     "run_cdnots": "causalts.cdnots.phase3_utils",
     "run_cdnots_plus": "causalts.cdnots.phase3_utils",
 }

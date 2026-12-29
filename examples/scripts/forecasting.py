@@ -104,7 +104,7 @@ for var, r2 in sorted(scores.items()):
 #
 # When discovery misses a self-loop, or a variable has no parents in the graph, the `exog_fallback` activates. Here we simulate this by removing X0's self-loop.
 #
-# The fallback fits AR(1), AR(2), AR(3) and several ETS configurations (no trend, additive trend, damped trend, plus a seasonal model when a period is detected) on the training series minus its last few points, forecasts that held-out tail, and keeps the candidate with the lowest multi-step MSE. AIC is not used because statsmodels reports AR and ETS likelihoods on different scales. The winner is refit on the full training series. For X0, a stationary AR process, the fallback's 30-step forecast error is close to that of the AR(1) model given by the true self-loop.
+# The fallback fits AR(1), AR(2), AR(3) and several ETS configurations (no trend, additive trend, damped trend, plus a seasonal model when a period is detected) on the training series minus its last few points, forecasts that held-out tail, and keeps the candidate with the lowest multi-step MSE. AIC is not used because the AR and ETS likelihoods are not on a comparable scale. The winner is refit on the full training series. For X0, a stationary AR process, the fallback's 30-step forecast error is close to that of the AR(1) model given by the true self-loop.
 
 # %%
 # Remove X0's self-loop to simulate a discovery miss

@@ -221,8 +221,7 @@ def test_untested_required_neighbours_rank_first_as_separators(stable, oracle_cl
     # 0 -> 1 and 0 -> 2 required (so never tested); 1 and 2 are separated by
     # {0} alone and 3 is a distractor. With one set per size, {0} must be the
     # depth-1 set tried for 1 - 2, as in CDNOTS+.
-    from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
-
+    from causalts._graph.BackgroundKnowledge import BackgroundKnowledge
     from causalts.cdnots.skeleton_discovery import skeleton_discovery
 
     cg = initialize_graph(np.zeros((20, 4)), None)

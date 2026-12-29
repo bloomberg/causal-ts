@@ -578,7 +578,7 @@ def test_cli_report_data_health_describes_input_before_var_em(tmp_path):
     df.iloc[10:30, 1] = np.nan
     csv = tmp_path / "data.csv"
     df.to_csv(csv, index=False)
-    _, p = _discover(tmp_path, csv, "--algorithm", "granger", "--impute", "var_em")
+    _, p = _discover(tmp_path, csv, "--algorithm", "lasso-var", "--impute", "var_em")
     settings = {r[0]: r[1] for r in p.rows if len(r) == 2}
     assert settings["impute"] == "var_em"
     assert settings["Missing values by column"] == "y: 10.0%"

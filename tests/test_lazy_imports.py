@@ -2,15 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Guard the lazy-import surface.
 
-``causalts.cedar.legacy`` (dcor, statsmodels), ``causalts.grace``
-(pytorch-lightning) and the CDNOTS/CEDAR/Tigramite discovery implementations
-(torch, causal-learn) are imported on demand to keep ``import causalts`` and
-the CLI's informational commands fast.  These tests pin both halves of that
-contract: the heavy modules stay unimported, and every public name still
-resolves through every import form.
+``causalts.grace`` (torch) and the CDNOTS/CEDAR/Tigramite discovery
+implementations (torch, causal-learn) are imported on demand to keep ``import
+causalts`` and the CLI's informational commands fast.  These tests pin both
+halves of that contract: the heavy modules stay unimported, and every public
+name still resolves through every import form.
 
 Laziness assertions must run in a fresh interpreter -- sibling test modules
-import grace/legacy, which would pollute ``sys.modules`` in-process.
+import grace, which would pollute ``sys.modules`` in-process.
 """
 
 import atexit
@@ -37,22 +36,19 @@ atexit.register(shutil.rmtree, _EMPTY_CWD, True)
 HEAVY = [
     "torch",
     "causallearn",
-    "dcor",
-    "pytorch_lightning",
     "scipy.stats",
     "statsmodels",
 ]
 LAZY_MODULES = [
     "causalts.cdnots.phase3_utils",
     "causalts.cedar.discovery",
-    "causalts.cedar.legacy",
     "causalts.feature_selection",
     "causalts.grace",
     "causalts.inspection",
     "causalts.tigramite_discovery",
 ]
-LAZY_NAMES = ["SYPI", "run_cdnots_gated", "run_stability_selection", "GraceResult"]
-# GRACE's neural entry points leave ``__all__`` / ``dir()`` without torch and Lightning.
+LAZY_NAMES = ["run_cdnots_gated", "run_stability_selection", "GraceResult"]
+# GRACE's neural entry points leave ``__all__`` / ``dir()`` without torch.
 _NEURAL_EXPORTS = {"run_grace", "run_stability_selection"}
 
 # Public names that ``causalts/__init__`` exports lazily.
@@ -132,9 +128,7 @@ CHEAP_PATH_FORBIDDEN = [
     "torch",
     "matplotlib",
     "sklearn",
-    "pytorch_lightning",
     "statsmodels",
-    "dcor",
 ]
 _CLI_HELP = (
     "from causalts.cli import main\n"
@@ -242,19 +236,18 @@ def test_discovery_names_exported_by_star_import():
     assert _run(code) == "ok"
 
 
-@pytest.mark.parametrize("mod", ["dcor", "numba"])
-def test_plotting_import_does_not_load_numba(mod):
+def test_plotting_import_does_not_load_numba():
     """``import causalts.plotting`` must not compile numba code: parallel Sphinx
     workers import it for autodoc and crashed racing on numba's cache."""
-    loaded = _run(f"import sys, causalts.plotting; print({mod!r} in sys.modules)")
-    assert loaded == "False", f"{mod} was imported by `import causalts.plotting`"
+    loaded = _run("import sys, causalts.plotting; print('numba' in sys.modules)")
+    assert loaded == "False", "numba was imported by `import causalts.plotting`"
     # Introspection of the module (doctest, autodoc :members:) must not load it.
     code = (
         "import sys, inspect, causalts.plotting._lag_adjust as m; "
         "inspect.getmembers(m); [inspect.unwrap(v) for _, v in inspect.getmembers(m)]; "
-        f"print({mod!r} in sys.modules)"
+        "print('numba' in sys.modules)"
     )
-    assert _run(code) == "False", f"introspecting _lag_adjust imported {mod}"
+    assert _run(code) == "False", "introspecting _lag_adjust imported numba"
 
 
 @pytest.mark.parametrize("name", LAZY_NAMES)
@@ -299,11 +292,22 @@ def test_submodule_attribute_access(sub):
     assert _run(f"import causalts; print(causalts.{sub}.__name__)") == f"causalts.{sub}"
 
 
-def test_cedar_legacy_attribute_access():
-    assert (
-        _run("import causalts; print(causalts.cedar.legacy.__name__)")
-        == "causalts.cedar.legacy"
-    )
+@pytest.mark.parametrize("owner", ["causalts", "causalts.cedar"])
+def test_removed_sypi_points_to_cedar(owner):
+    import importlib
+
+    hint = r"run_cedar\(\).*causalts<=0\.29\.0"
+    module = importlib.import_module(owner)
+    with pytest.raises(AttributeError, match=hint):
+        getattr(module, "SYPI")
+    assert not hasattr(module, "SYPI")
+    assert getattr(module, "SYPI", None) is None
+    # Python would swap an AttributeError for a generic message here.
+    with pytest.raises(ImportError, match=hint):
+        exec(f"from {owner} import SYPI", {})
+    assert "SYPI" not in dir(importlib.import_module(owner))
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("causalts.cedar.legacy")
 
 
 def test_direct_submodule_import_still_works():
@@ -318,13 +322,13 @@ def test_import_submodule_before_package():
     )
 
 
-def test_grace_registered_without_importing_lightning():
+def test_grace_registered_without_importing_torch():
     """The registry lists grace lazily; listing must not pay the import cost."""
     out = _run(
         "import sys; from causalts.algorithms import list_algorithms; "
         "names = list_algorithms(); "
         "print(('grace' in names) and ('grace-ss' in names), "
-        "'pytorch_lightning' in sys.modules)"
+        "'torch' in sys.modules)"
     )
     assert out == "True False"
 
@@ -365,5 +369,5 @@ def test_all_keeps_the_eager_surface():
         "'ci_tests' in causalts.__all__, 'utils' in causalts.__all__, "
         "'tigramite_discovery' in causalts.__all__)"
     )
-    n = 47 if causalts._grace_installed() else 47 - len(_NEURAL_EXPORTS)
+    n = 46 if causalts._grace_installed() else 46 - len(_NEURAL_EXPORTS)
     assert out == f"{n} True True False"

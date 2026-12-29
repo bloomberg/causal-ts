@@ -75,7 +75,7 @@ jobs:
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
           # docs/constraints.txt pins the Sphinx toolchain for the -W build.
           python -m pip install -c docs/constraints.txt -r docs/requirements.txt \
-            -e ".[dowhy,grace]"
+            -e ".[dowhy,torch,causal-learn]" "statsmodels>=0.14"
 
       - name: check the docs version matches the package
         run: python docs/scripts/check_version.py
@@ -135,7 +135,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-          python -m pip install -e ".[dev,dowhy,grace,tigramite]"
+          # statsmodels: an example notebook uses it in its own code (causalts
+          # does not need it).
+          python -m pip install -e ".[dev,dowhy,torch,tigramite,causal-learn]" "statsmodels>=0.14"
 
       - name: list executed and skipped notebooks
         # NOTEBOOK_ARGS holds several flags, split on purpose.

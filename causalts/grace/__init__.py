@@ -19,8 +19,8 @@ register_algorithm("grace")(run_cdnots_gated)
 register_algorithm("grace-ss")(run_stability_selection)
 register_algorithm("reap")(run_reap)
 
-# Need torch and Lightning: bound when they import, else resolved on access (and
-# raising the install hint), so REAP imports without them.
+# Need torch: bound when it imports, else resolved on access (and
+# raising the install hint), so REAP imports without it.
 _NEURAL = (
     "GatedCausalDiscovery",
     "StabilitySelector",

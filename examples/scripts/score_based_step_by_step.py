@@ -90,7 +90,7 @@
 # # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
 # import sys
 # if "google.colab" in sys.modules:
-#     %pip install -q "causalts @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
+#     %pip install -q "causalts[causal-learn] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import warnings

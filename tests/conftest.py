@@ -25,14 +25,26 @@ import pytest  # noqa: E402
 
 DEVICE = "cpu"
 
-# torch and Lightning are optional (the ``torch`` / ``grace`` extras). Tests that
-# need them carry ``@pytest.mark.torch`` or ``@pytest.mark.grace`` and are skipped
-# when they are not installed; a module that imports torch at the top uses
+# torch is optional (the ``torch`` extra; ``grace`` is an alias). Tests that need
+# it carry ``@pytest.mark.torch`` or ``@pytest.mark.grace`` and are skipped when
+# it is not installed; a module that imports torch at the top uses
 # ``pytest.importorskip("torch")`` instead.
 _HAS_TORCH = importlib.util.find_spec("torch") is not None
-_HAS_GRACE = _HAS_TORCH and importlib.util.find_spec("pytorch_lightning") is not None
+_HAS_GRACE = _HAS_TORCH
 # tigramite is optional too (PCMCI, PCMCI+, LPCMCI): ``@pytest.mark.tigramite``.
 _HAS_TIGRAMITE = importlib.util.find_spec("tigramite") is not None
+# causal-learn too (its bridge, to_causallearn, the VARLiNGAM / Granger baselines,
+# GES with engine="causal-learn"): ``@pytest.mark.causallearn``.
+try:
+    _HAS_CAUSALLEARN = importlib.util.find_spec("causallearn") is not None
+except ImportError:  # an import hook refusing it counts as missing
+    _HAS_CAUSALLEARN = False
+# statsmodels too (only as the reference some tests compare against):
+# ``@pytest.mark.statsmodels``.
+try:
+    _HAS_STATSMODELS = importlib.util.find_spec("statsmodels") is not None
+except ImportError:
+    _HAS_STATSMODELS = False
 
 
 def pytest_configure(config):
@@ -64,9 +76,17 @@ def pytest_collection_modifyitems(config, items):
             None if _HAS_TORCH else 'needs PyTorch (pip install "causalts[torch]")'
         ),
         "grace": (
+            None if _HAS_GRACE else 'needs PyTorch (pip install "causalts[torch]")'
+        ),
+        "causallearn": (
             None
-            if _HAS_GRACE
-            else 'needs PyTorch and Lightning (pip install "causalts[grace]")'
+            if _HAS_CAUSALLEARN
+            else 'needs causal-learn (pip install "causalts[causal-learn]")'
+        ),
+        "statsmodels": (
+            None
+            if _HAS_STATSMODELS
+            else "compares against statsmodels (pip install statsmodels; test-only)"
         ),
     }
     for item in items:

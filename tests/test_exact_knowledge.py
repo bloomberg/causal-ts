@@ -1,7 +1,8 @@
 # Copyright 2026 Bloomberg Finance L.P.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""ExactPairKnowledge: set lookups give causal-learn's regex answers."""
+"""ExactPairKnowledge: set lookups give the regex answers of the
+``BackgroundKnowledge`` it extends (copied from causal-learn)."""
 
 import copy
 import time
@@ -9,9 +10,9 @@ import time
 import numpy as np
 import pandas as pd
 import pytest
-from causallearn.graph.GraphNode import GraphNode
-from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
 
+from causalts._graph.BackgroundKnowledge import BackgroundKnowledge
+from causalts._graph.GraphNode import GraphNode
 from causalts.cdnots import exact_knowledge
 from causalts.cdnots.ancestral import CausalKnowledge
 from causalts.cdnots.exact_knowledge import ExactPairKnowledge

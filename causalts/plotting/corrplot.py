@@ -100,9 +100,9 @@ def compute_association_matrix(data, metric="pearson"):
         if metric in ("pearson", "spearman", "kendall"):
             return data.corr(method=metric)
         elif metric == "dcor":
-            import dcor
+            from ..utils._dcor import distance_correlation
 
-            return _compute_pairwise_matrix(data, dcor.distance_correlation)
+            return _compute_pairwise_matrix(data, distance_correlation)
         else:
             raise ValueError(
                 f"Unknown metric preset '{metric}'. "

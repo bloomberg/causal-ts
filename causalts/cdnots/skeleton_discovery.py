@@ -15,26 +15,20 @@ from typing import TYPE_CHECKING, List
 
 import numpy as np
 from numpy import ndarray
-from tqdm.auto import tqdm
 
+try:
+    from tqdm.auto import tqdm
+except ImportError:  # tqdm is optional: no progress bar without it
+    tqdm = None
+
+from .._graph.Helper import append_value
 from ..ci_tests.abstain import last_outcome
 from ._graph_copy import copy_graph
 from .lag_groups import AnyLagGroups
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only
-    from causallearn.graph.GraphClass import CausalGraph
-    from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
-
-
-def append_value(array, i, j, value):
-    """causal-learn's ``Helper.append_value``, imported on first use.
-
-    causal-learn's ``GraphClass`` and ``PCUtils.Helper`` import matplotlib and
-    scikit-learn at module level, so they stay off the ``import causalts`` path.
-    """
-    from causallearn.utils.PCUtils.Helper import append_value as impl
-
-    impl(array, i, j, value)
+    from causalts._graph.BackgroundKnowledge import BackgroundKnowledge
+    from causalts._graph.GraphClass import CausalGraph
 
 
 def _check_alpha(alpha):
@@ -180,7 +174,7 @@ def initialize_graph(
     if node_names is None:
         node_names = [f"X{i}" for i in range(no_of_var)]
 
-    from causallearn.graph.GraphClass import CausalGraph
+    from causalts._graph.GraphClass import CausalGraph
 
     cg = CausalGraph(no_of_var, node_names)
     # cg.set_ind_test(indep_test)
@@ -640,6 +634,7 @@ def skeleton_discovery(
     completer = _SepsetCompleter(ci_test, alpha) if lazy else None
 
     depth = -1
+    show_progress = show_progress and tqdm is not None  # no bar without tqdm
     pbar = tqdm(total=no_of_inst_var) if show_progress else None
     use_batch = (
         stable
@@ -1211,6 +1206,7 @@ def skeleton_discovery_pervar(
     cg = copy_graph(cg)
     is_required = _required_checker(background_knowledge, cg, num_lags)
     kn_record = _KnowledgeRecord(no_of_inst_var)
+    show_progress = show_progress and tqdm is not None  # no bar without tqdm
     pbar = tqdm(total=no_of_inst_var) if show_progress else None
     pvals = []
 
@@ -1488,6 +1484,7 @@ def mci_skeleton(
     cg = copy_graph(cg)
     is_required = _required_checker(background_knowledge, cg, num_lags)
     kn_record = _KnowledgeRecord(no_of_inst_var)
+    show_progress = show_progress and tqdm is not None  # no bar without tqdm
     pbar = tqdm(total=no_of_inst_var) if show_progress else None
     pvals = []
 

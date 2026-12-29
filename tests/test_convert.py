@@ -120,6 +120,17 @@ def lag3_result():
 # Round trips
 # ----------------------------------------------------------------------
 
+# The causal-learn format needs the causal-learn extra (skipped without it).
+_CL = pytest.param("causallearn", marks=pytest.mark.causallearn)
+_ROUND_TRIP_FORMATS = ["tigramite", _CL, "edges", "json"]
+_ALL_FORMATS = [_CL if f == "causallearn" else f for f in cv.FORMATS]
+try:
+    import causallearn  # noqa: F401
+
+    _HAS_CAUSALLEARN = True
+except ImportError:
+    _HAS_CAUSALLEARN = False
+
 _IMPORTERS = {
     "tigramite": lambda out, r, **kw: cv.from_tigramite(out, _names(r, kw), **kw),
     "causallearn": lambda out, r, **kw: cv.from_causallearn(out, **kw),
@@ -139,7 +150,7 @@ def _round_trip(result, fmt, include_c=False, names=None, to_kw=None, **from_kw)
     return _IMPORTERS[fmt](out, result, **from_kw)
 
 
-@pytest.mark.parametrize("fmt", ["tigramite", "causallearn", "edges", "json"])
+@pytest.mark.parametrize("fmt", _ROUND_TRIP_FORMATS)
 def test_round_trip_cdnots_lag0_undirected(cdnots_oo, fmt):
     names = list(cdnots_oo.var_names)
     back = _round_trip(cdnots_oo, fmt, names=names, undirected="bidirected")
@@ -151,7 +162,7 @@ def test_round_trip_cdnots_lag0_undirected(cdnots_oo, fmt):
     assert var_names == names
 
 
-@pytest.mark.parametrize("fmt", ["tigramite", "causallearn", "edges", "json"])
+@pytest.mark.parametrize("fmt", _ROUND_TRIP_FORMATS)
 def test_round_trip_cdnots_plus_drops_oo_in_cg(cdnots_plus_oo, fmt):
     back = _round_trip(
         cdnots_plus_oo, fmt, names=list(cdnots_plus_oo.var_names), undirected="drop"
@@ -167,6 +178,7 @@ def test_round_trip_conflicts(conflict_result, fmt):
     np.testing.assert_array_equal(back.cg_tig, conflict_result.cg_tig)
 
 
+@pytest.mark.causallearn
 def test_round_trip_conflicts_causallearn(conflict_result):
     with pytest.raises(ValueError, match="conflict"):
         conflict_result.to("causallearn")
@@ -178,7 +190,7 @@ def test_round_trip_conflicts_causallearn(conflict_result):
     assert (cv.from_causallearn(g).marks[:, :, 0] == "<->").sum() == 2
 
 
-@pytest.mark.parametrize("fmt", ["tigramite", "causallearn", "edges", "json"])
+@pytest.mark.parametrize("fmt", _ROUND_TRIP_FORMATS)
 @pytest.mark.parametrize("which", ["lag0_only_result", "lag3_result"])
 def test_round_trip_max_lag(request, which, fmt):
     res = request.getfixturevalue(which)
@@ -188,7 +200,7 @@ def test_round_trip_max_lag(request, which, fmt):
     assert back.cg_tig.shape == res.cg_tig.shape
 
 
-@pytest.mark.parametrize("fmt", ["tigramite", "causallearn", "edges", "json"])
+@pytest.mark.parametrize("fmt", _ROUND_TRIP_FORMATS)
 def test_round_trip_c_node(cdnots_c, fmt):
     names = list(cdnots_c.var_names) + list(cdnots_c._c_names_of(cdnots_c.cg_tig))
     back = _round_trip(cdnots_c, fmt, include_c=True, names=names)
@@ -403,6 +415,7 @@ def test_unknown_format(conflict_result):
 
 
 def test_causallearn_unoriented_endpoints(cdnots_oo):
+    pytest.importorskip("causallearn")
     from causallearn.graph.Endpoint import Endpoint
 
     def oo_endpoints(g):
@@ -501,6 +514,8 @@ def test_dot_parses_with_pydot_if_available(tiny):
 def test_empty_graph_round_trips():
     g = np.zeros((2, 2, 2), dtype=int)
     for fmt in cv.FORMATS:
+        if fmt == "causallearn" and not _HAS_CAUSALLEARN:
+            continue
         cv.to_format(g, fmt, var_names=["a", "b"])
     back = cv.from_json(cv.to_json(g, ["a", "b"]))
     assert back.var_names == ["a", "b"]
@@ -548,6 +563,7 @@ def test_from_edges_tail_tail_follows_undirected():
 
 
 def test_from_causallearn_tail_circle_edge():
+    pytest.importorskip("causallearn")
     from causallearn.graph.Edge import Edge
     from causallearn.graph.Endpoint import Endpoint
     from causallearn.graph.GeneralGraph import GeneralGraph
@@ -572,6 +588,7 @@ def test_unknown_marks_raise():
         cv.from_edges([{"cause": "A", "effect": "B", "lag": 1, "mark": "abc"}])
 
 
+@pytest.mark.causallearn
 def test_causallearn_keeps_refused_endpoint_orders():
     # Lagged o-- is CIRCLE-TAIL, which GeneralGraph.add_edge refuses in that
     # order: it is written from the other end, not lost.
@@ -582,6 +599,7 @@ def test_causallearn_keeps_refused_endpoint_orders():
     np.testing.assert_array_equal(cv.from_causallearn(g).marks, marks)
 
 
+@pytest.mark.causallearn
 @pytest.mark.parametrize("mark", ["<--", "<-o", "x--"])
 def test_causallearn_refuses_lagged_back_in_time_arrowheads(mark):
     # An arrowhead on the earlier node only would point back in time in
@@ -598,6 +616,7 @@ def test_causallearn_refuses_lagged_back_in_time_arrowheads(mark):
 
 
 def _cl(edges, names):
+    pytest.importorskip("causallearn")
     from causallearn.graph.Edge import Edge
     from causallearn.graph.Endpoint import Endpoint
     from causallearn.graph.GeneralGraph import GeneralGraph
@@ -798,6 +817,7 @@ def test_importers_refuse_nodes_that_merge_as_strings():
         cv.from_networkx(nx.DiGraph([(1, "B"), ("1", "C")]))
     with pytest.raises(ValueError, match="same time-indexed variable"):
         cv.from_edges([{"cause": 1, "effect": "B"}, {"cause": "1", "effect": "C"}])
+    pytest.importorskip("causallearn")
     from causallearn.graph.GeneralGraph import GeneralGraph
     from causallearn.graph.GraphNode import GraphNode
 
@@ -866,6 +886,7 @@ def test_from_edges_fills_missing_lag_and_mark_per_row():
     assert out.cg_tig[0, 1, 1] == 1 and out.cg_tig.sum() == 1  # o-o dropped
 
 
+@pytest.mark.causallearn
 def test_multiline_variable_names_round_trip():
     g = np.zeros((2, 2, 2), dtype=int)
     g[0, 1, 1] = 1
@@ -887,7 +908,7 @@ def test_multiline_variable_names_round_trip():
 # ---------------------------------------------------- non-binary numeric input
 
 
-@pytest.mark.parametrize("fmt", cv.FORMATS)
+@pytest.mark.parametrize("fmt", _ALL_FORMATS)
 @pytest.mark.parametrize("bad", [2, -1, 0.5, np.nan])
 def test_non_binary_numeric_graph_is_rejected(fmt, bad):
     g = np.zeros((2, 2, 2))
@@ -898,7 +919,7 @@ def test_non_binary_numeric_graph_is_rejected(fmt, bad):
         cv.from_tigramite(g)
 
 
-@pytest.mark.parametrize("fmt", cv.FORMATS)
+@pytest.mark.parametrize("fmt", _ALL_FORMATS)
 def test_bool_and_object_binary_graphs_match_int(fmt):
     g = np.zeros((2, 2, 2), dtype=int)
     g[0, 1, 1] = 1

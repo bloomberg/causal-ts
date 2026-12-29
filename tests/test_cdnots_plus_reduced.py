@@ -12,9 +12,9 @@ collider vote. Statuses are those of the latest call.
 import numpy as np
 import pandas as pd
 import pytest
-from causallearn.graph.Edge import Edge
-from causallearn.graph.Endpoint import Endpoint
 
+from causalts._graph.Edge import Edge
+from causalts._graph.Endpoint import Endpoint
 from causalts.cdnots import phase3_utils as P3
 from causalts.cdnots.lag_refine import refine_lagged
 from causalts.cdnots.phase3_utils import run_cdnots_plus

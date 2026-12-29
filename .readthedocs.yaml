@@ -15,7 +15,7 @@ build:
       - python -m pip install --upgrade pip
       - >-
         python -m pip install -c docs/constraints.txt -r docs/requirements.txt
-        ".[dowhy,grace]"
+        ".[dowhy,torch,causal-learn]" "statsmodels>=0.14"
 
 sphinx:
   configuration: docs/conf.py

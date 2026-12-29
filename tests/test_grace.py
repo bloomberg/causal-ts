@@ -8,7 +8,6 @@ import pandas as pd
 import pytest
 
 torch = pytest.importorskip("torch")
-pytest.importorskip("pytorch_lightning")
 
 from causalts.grace.gated_discovery import (
     GatedCausalDiscovery,
@@ -606,7 +605,7 @@ def _raiser(*args, **kwargs):
 
 
 @pytest.mark.parametrize(
-    "name", ["GatedCausalDiscovery", "Trainer", "DataLoader", "_detect_accelerator"]
+    "name", ["GatedCausalDiscovery", "fit_model", "DataLoader", "_detect_accelerator"]
 )
 def test_patching_gated_discovery_reaches_compute_lambda_cv(small_df, name):
     """These names used to be defined in gated_discovery, so patching them there
@@ -632,7 +631,7 @@ def test_patching_gated_discovery_reaches_compute_lambda_cv(small_df, name):
 
 
 @pytest.mark.parametrize(
-    "name", ["GatedCausalDiscovery", "Trainer", "DataLoader", "_detect_accelerator"]
+    "name", ["GatedCausalDiscovery", "fit_model", "DataLoader", "_detect_accelerator"]
 )
 def test_patching_gated_discovery_reaches_stability_selector(small_df, name):
     from unittest.mock import patch

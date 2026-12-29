@@ -34,13 +34,13 @@
 #
 # **Caution:** the river graph ships as a Python pickle, and `pickle.load` can execute arbitrary code. Only load the file from the official CausalRivers release, and do not point `CAUSALRIVERS_DIR` at a copy from an untrusted source.
 #
-# Needs the `grace` extra (PyTorch and Lightning): `pip install "causalts[grace]"`.
+# Needs PyTorch (the `torch` extra): `pip install "causalts[torch]"`.
 
 # %% active="ipynb"
 # # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
 # import sys
 # if "google.colab" in sys.modules:
-#     %pip install -q "causalts[grace] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
+#     %pip install -q "causalts[torch] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import os

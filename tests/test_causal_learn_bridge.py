@@ -3,6 +3,8 @@
 
 import numpy as np
 import pytest
+
+pytest.importorskip("causallearn")
 from causallearn.utils.cit import CIT
 
 import causalts.ci_tests.causal_learn_bridge as bridge
@@ -46,6 +48,7 @@ def test_unknown_method_still_raises():
 
 
 def test_pc_algorithm_runs_with_registered_test():
+    pytest.importorskip("causallearn")
     from causallearn.search.ConstraintBased.PC import pc
 
     rng = np.random.default_rng(0)

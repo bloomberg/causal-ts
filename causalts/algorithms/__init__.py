@@ -57,8 +57,8 @@ _entry_points_loaded = False
 # plugin may pull in torch, and --help has to stay cheap.
 _ENTRY_POINT_REGISTRY: dict[str, object] = {}
 
-# Algorithms whose module is expensive to import (GRACE pulls in
-# pytorch-lightning, CDNOTS and CEDAR pull in torch/causal-learn) are
+# Algorithms whose module is expensive to import (GRACE, CDNOTS and CEDAR
+# pull in torch) are
 # registered lazily: name -> (module path, function).  The implementations
 # self-register when imported; registering here keeps the names listed without
 # paying for the import.  Mirrors the _LAZY_REGISTRY pattern in

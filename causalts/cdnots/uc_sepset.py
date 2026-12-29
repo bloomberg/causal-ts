@@ -13,11 +13,12 @@ from itertools import combinations
 from typing import TYPE_CHECKING
 
 import numpy as np
-from causallearn.graph.Edge import Edge
-from causallearn.graph.Endpoint import Endpoint
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
+from causalts._graph.Edge import Edge
+from causalts._graph.Endpoint import Endpoint
+from causalts._graph.Helper import sort_dict_ascending
 from causalts.cdnots.meek import (
     _build_adj_dict,
     _find_unshielded_triples_fast,
@@ -30,15 +31,8 @@ from ._graph_copy import copy_graph
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only
     # GraphClass imports matplotlib and scikit-learn; keep it off the import path.
-    from causallearn.graph.GraphClass import CausalGraph
-    from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
-
-
-def sort_dict_ascending(d, descending=False):
-    """causal-learn's ``Helper.sort_dict_ascending``, imported on first use."""
-    from causallearn.utils.PCUtils.Helper import sort_dict_ascending as impl
-
-    return impl(d, descending)
+    from causalts._graph.BackgroundKnowledge import BackgroundKnowledge
+    from causalts._graph.GraphClass import CausalGraph
 
 
 def validate_priority(priority: int) -> None:

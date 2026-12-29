@@ -105,7 +105,7 @@ required check. To run its steps locally:
 
 ```bash
 # CI pins the Sphinx toolchain (Python 3.13+); drop `-c docs/constraints.txt` on older Pythons
-pip install -c docs/constraints.txt -r docs/requirements.txt -e ".[dev,dowhy,grace,tigramite]"
+pip install -c docs/constraints.txt -r docs/requirements.txt -e ".[dev,dowhy,torch,tigramite]" "statsmodels>=0.14"
 python docs/scripts/check_version.py              # docs version == causalts.__version__
 sphinx-build -b html -W --keep-going docs docs/_build/html   # warnings are errors
 python docs/scripts/check_version.py --html docs/_build/html # footer version

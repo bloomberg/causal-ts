@@ -40,13 +40,13 @@
 # 7. GRACE and REAP (Example 11)
 # 8. When lag-0 knowledge removes an adjacency (Example 12)
 #
-# The GRACE comparison needs the `grace` extra (PyTorch and Lightning): `pip install "causalts[grace]"`; everything else runs on a plain install.
+# The GRACE comparison needs PyTorch (the `torch` extra): `pip install "causalts[torch]"`; everything else runs on a plain install.
 
 # %% active="ipynb"
 # # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
 # import sys
 # if "google.colab" in sys.modules:
-#     %pip install -q "causalts[grace,tigramite] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
+#     %pip install -q "causalts[torch,tigramite] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import importlib.util
@@ -67,12 +67,11 @@ from causalts.plotting.compare import compare_graphs
 from causalts.synthetic_data.synthetic_datasets import load_dataset
 from causalts.utils import evaluate_graph
 
-# GRACE (Part 7) needs the grace extra: PyTorch and Lightning
-HAS_GRACE = all(importlib.util.find_spec(m) is not None
-                for m in ("torch", "pytorch_lightning"))
+# GRACE (Part 7) needs PyTorch (the torch extra)
+HAS_GRACE = importlib.util.find_spec("torch") is not None
 if not HAS_GRACE:
-    print("PyTorch or Lightning is not installed: Part 7 skips GRACE and runs "
-          'REAP only (pip install "causalts[grace]" to run GRACE).')
+    print("PyTorch is not installed: Part 7 skips GRACE and runs "
+          'REAP only (pip install "causalts[torch]" to run GRACE).')
 
 # %% [markdown]
 # ## Algorithm support
@@ -799,10 +798,7 @@ print(check_cedar.summary())
 # positive, require the missed edge, then audit.
 
 # %%
-import logging
 from causalts.grace import run_grace, run_reap
-
-logging.getLogger("lightning_fabric.utilities.seed").setLevel(logging.WARNING)
 
 data_g = load_dataset("ex2", seed=4, T=200)
 df_g, gt_g = data_g["df"], data_g["ground_truth"]

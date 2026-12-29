@@ -76,6 +76,8 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import SplineTransformer, StandardScaler
 
+from . import _folds_ridge
+from ._folds_ridge import _loo_ridge, blocked_folds  # also old import paths
 from ._lru import _LRU, _budget_mb
 from ._numba import pool_signature
 from .cit_test import CIT_Base, CIUntestableError, stable_seed
@@ -99,46 +101,6 @@ __all__ = [
 # ---------------------------------------------------------------------------
 # Blocked cross-fitting
 # ---------------------------------------------------------------------------
-
-
-def blocked_folds(n, n_splits=5, gap=0):
-    """Yield ``(train_idx, eval_idx)`` pairs of contiguous blocks with embargo.
-
-    The evaluation blocks partition ``range(n)``. The training set for a block
-    is everything outside it, minus ``gap`` rows on each side.
-
-    Parameters
-    ----------
-    n : int
-        Number of (time-ordered) rows.
-    n_splits : int
-        Number of contiguous evaluation blocks.
-    gap : int
-        Embargo width. Rows within ``gap`` positions of an evaluation block are
-        withheld from that block's training set.
-
-    Yields
-    ------
-    (np.ndarray, np.ndarray)
-        Training and evaluation index arrays.
-    """
-    if n_splits < 2:
-        raise ValueError("n_splits must be at least 2.")
-    if gap < 0:
-        raise ValueError("gap must be non-negative.")
-
-    bounds = np.linspace(0, n, n_splits + 1).astype(int)
-    all_idx = np.arange(n)
-    for k in range(n_splits):
-        lo, hi = bounds[k], bounds[k + 1]
-        if lo == hi:
-            continue
-        eval_idx = all_idx[lo:hi]
-        embargo_lo = max(0, lo - gap)
-        embargo_hi = min(n, hi + gap)
-        train_mask = np.ones(n, dtype=bool)
-        train_mask[embargo_lo:embargo_hi] = False
-        yield all_idx[train_mask], eval_idx
 
 
 def _ridge():
@@ -165,10 +127,6 @@ def _tree():
     )
 
 
-#: Ridge penalties searched by :class:`SplineSelectRidge` (efficient leave-one-out).
-_LOO_ALPHAS = np.logspace(-3, 3, 13)
-
-
 def _cubic_bspline_basis(x, lo, hi, n_knots):
     """Uniform-knot cubic B-spline basis of ``x`` on ``[lo, hi]``.
 
@@ -193,49 +151,6 @@ def _cubic_bspline_basis(x, lo, hi, n_knots):
     m = (u >= 3) & (u < 4)
     B[m] = (4 - u[m]) ** 3 / 6.0
     return B[:, :-1]
-
-
-def _loo_ridge(X, Y):
-    """Ridge with an unpenalized intercept, one penalty per column of ``Y`` by LOO.
-
-    One eigendecomposition of the centred design's Gram matrix gives the exact
-    leave-one-out error of every penalty in :data:`_LOO_ALPHAS` in closed form
-    (hat-matrix diagonal), without dividing by small singular values. ``Y`` is
-    ``(n, k)``; each column picks its own penalty. Returns
-    ``(loo_mse (k,), coef (p, k), x_mean, y_mean)``.
-    """
-    n, p = X.shape
-    k = Y.shape[1]
-    x_mean, y_mean = X.mean(0), Y.mean(0)
-    Xc, Yc = X - x_mean, Y - y_mean
-    if p > n:
-        # Wide design (a spline basis on several columns at small T): the n x n
-        # dual Gram gives the same hat matrix and coefficients more cheaply.
-        eig, U = np.linalg.eigh(Xc @ Xc.T)
-        eig = np.clip(eig, 0.0, None)
-        Uty = U.T @ Yc  # (n, k)
-        inv = 1.0 / (eig[None, :] + _LOO_ALPHAS[:, None])  # (A, n)
-        shrink = eig[None, :] * inv  # (A, n)
-        lev = (U**2) @ shrink.T + 1.0 / n  # (n, A)
-        W = (shrink[:, :, None] * Uty[None]).transpose(1, 0, 2).reshape(n, -1)
-        fit = (U @ W).reshape(n, len(_LOO_ALPHAS), k)
-        loo = np.mean(((Yc[:, None, :] - fit) / (1.0 - lev)[:, :, None]) ** 2, axis=0)
-        best = np.argmin(loo, axis=0)
-        coef = Xc.T @ (U @ (inv[best].T * Uty))  # (p, k)
-        return loo[best, np.arange(k)], coef, x_mean, y_mean
-    eig, V = np.linalg.eigh(Xc.T @ Xc)
-    eig = np.clip(eig, 0.0, None)
-    P = Xc @ V  # (n, p): principal-axis scores
-    Pty = P.T @ Yc  # (p, k)
-    inv = 1.0 / (eig[None, :] + _LOO_ALPHAS[:, None])  # (A, p)
-    lev = (P**2) @ inv.T + 1.0 / n  # (n, A)
-    W = (inv[:, :, None] * Pty[None]).transpose(1, 0, 2).reshape(p, -1)  # (p, A*k)
-    fit = (P @ W).reshape(n, len(_LOO_ALPHAS), k)
-    resid = Yc[:, None, :] - fit
-    loo = np.mean((resid / (1.0 - lev)[:, :, None]) ** 2, axis=0)  # (A, k)
-    best = np.argmin(loo, axis=0)  # first minimum, as a strict-< scan would pick
-    coef = V @ (inv[best].T * Pty)  # (p, k)
-    return loo[best, np.arange(k)], coef, x_mean, y_mean
 
 
 class SplineSelectRidge:
@@ -1056,7 +971,7 @@ class ResidualScoreCIT(CIT_Base):
         * user mutation or monkeypatching of private attributes of an
           individual CI-test or fitter instance, other than shadowing ``_fit_residuals`` or a fitter method
           (those bypass the cache);
-        * in-place mutation of this module's private arrays (``_LOO_ALPHAS``);
+        * in-place mutation of private arrays (``_folds_ridge._LOO_ALPHAS``);
         * the numerical environment fixed when the process starts that
           threadpoolctl cannot see (e.g. ``VECLIB_MAXIMUM_THREADS``);
         * side effects of custom warning hooks beyond their identity (a replaced
@@ -1254,7 +1169,6 @@ _FIT_GLOBALS = (
     "blocked_folds",
     "_cubic_bspline_basis",
     "_loo_ridge",
-    "_LOO_ALPHAS",
     "make_regressor",
     "BlockCrossFitter",
     "SplineSelectRidge",
@@ -1266,6 +1180,9 @@ _FIT_GLOBALS = (
     "ExtraTreesRegressor",
     "np",
 )
+#: Globals of :mod:`._folds_ridge` that ``blocked_folds`` and ``_loo_ridge``
+#: resolve at call time.
+_FOLDS_GLOBALS = ("blocked_folds", "_loo_ridge", "_LOO_ALPHAS", "np")
 #: Classes whose methods compute a cached residual.
 _FIT_CLASSES = (BlockCrossFitter, SplineSelectRidge)
 
@@ -1279,11 +1196,15 @@ def _class_attrs(cls):
 def _code_snapshot():
     """Identities of everything in this module a cached residual is computed by:
     the fitting classes' attributes (methods, properties), the module globals
-    they and the built-in factories resolve (``_FIT_GLOBALS``), plus :meth:`ResidualScoreCIT._fit_residuals`.
+    they and the built-in factories resolve (``_FIT_GLOBALS``), the globals of
+    :mod:`._folds_ridge` its helpers resolve (``_FOLDS_GLOBALS``), plus
+    :meth:`ResidualScoreCIT._fit_residuals`.
     """
+    folds = vars(_folds_ridge)
     return (
         tuple((cls, _class_attrs(cls)) for cls in _FIT_CLASSES),
         {name: globals()[name] for name in _FIT_GLOBALS},
+        {name: folds[name] for name in _FOLDS_GLOBALS},
         ResidualScoreCIT._fit_residuals,
     )
 
@@ -1296,7 +1217,7 @@ def _code_unchanged(ci):
     identity), ``ci``'s class does not override ``_fit_residuals``, and
     neither ``ci`` nor its fitter shadows a snapshotted method with an
     instance attribute of the same name."""
-    classes, functions, fit_residuals = _CODE_SNAPSHOT
+    classes, functions, folds, fit_residuals = _CODE_SNAPSHOT
     if type(ci)._fit_residuals is not fit_residuals:
         return False
     if "_fit_residuals" in getattr(ci, "__dict__", {}):
@@ -1309,6 +1230,9 @@ def _code_unchanged(ci):
             return False
     g = globals()
     if any(g.get(name) is not obj for name, obj in functions.items()):
+        return False
+    f = vars(_folds_ridge)
+    if any(f.get(name) is not obj for name, obj in folds.items()):
         return False
     for cls, attrs in classes:
         now = _class_attrs(cls)

@@ -115,7 +115,7 @@ Causal Edge Discovery for Autoregressive processes. Per-pair minimum-lag selecti
 
 **Hybrid · grow-shrink refinement**
 ^^^
-Refine the lagged edges of a directed candidate graph (CDNOTS by default, or any method's graph): a shrink step prunes, then grow rounds add missed lagged parents. **GRACE** prunes with neural L0 gates and can keep parents that change only a target's noise scale; **REAP** prunes by regression (partial F-tests), with no training. GRACE needs the `grace` extra (PyTorch + Lightning); REAP needs none.
+Refine the lagged edges of a directed candidate graph (CDNOTS by default, or any method's graph): a shrink step prunes, then grow rounds add missed lagged parents. **GRACE** prunes with neural L0 gates and can keep parents that change only a target's noise scale; **REAP** prunes by regression (partial F-tests), with no training. GRACE needs the `torch` extra (PyTorch); REAP needs none.
 
 +++
 {bdg-light}`any candidate graph` {bdg-primary-line}`gates (GRACE)` {bdg-secondary-line}`regression (REAP)`

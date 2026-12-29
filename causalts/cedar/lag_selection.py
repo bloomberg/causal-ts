@@ -22,6 +22,7 @@ import numpy as np
 from scipy.stats import t as t_dist
 
 from .._warnings import external_stacklevel
+from ..utils import _dcor as dcor
 
 try:
     from joblib import Parallel, delayed
@@ -42,16 +43,12 @@ def _dcor_pair_unbiased(source_col: np.ndarray, target_col: np.ndarray) -> float
     Returns the unbiased R_U^2, which can be negative under independence
     (centered at 0 regardless of sample size).
     """
-    import dcor
-
     return float(dcor.u_distance_correlation_sqr(source_col, target_col))
 
 
 def _dcor_pair_biased(source_col: np.ndarray, target_col: np.ndarray) -> float:
-    """Standard (biased) distance correlation using AVL method."""
-    import dcor
-
-    return dcor.distance_correlation(source_col, target_col, method="avl")
+    """Standard (biased) distance correlation."""
+    return dcor.distance_correlation(source_col, target_col)
 
 
 def _pearson_pair(source_col: np.ndarray, target_col: np.ndarray) -> float:
@@ -64,6 +61,7 @@ def _lasso_pair(
     sources: np.ndarray,
     target_col: np.ndarray,
     n_lags: int,
+    unresolved: float = 0.0,
 ) -> np.ndarray:
     """Lag importance via LassoCV: fit all lags simultaneously as design matrix.
 
@@ -80,6 +78,10 @@ def _lasso_pair(
         Target variable aligned to the lag window.
     n_lags : int
         Number of lags.
+    unresolved : float
+        Score when there are too few complete rows or the fit fails: 0 for
+        the importance, ``nan`` for a permutation draw (which then counts
+        against the observed score).
 
     Returns
     -------
@@ -97,7 +99,7 @@ def _lasso_pair(
         valid &= ~np.isnan(sources[lag_idx])
 
     if valid.sum() < max(10, n_lags + 1):
-        return np.zeros(n_lags)
+        return np.full(n_lags, unresolved)
 
     X_v = StandardScaler().fit_transform(X[valid])
     y_v = y[valid]
@@ -106,7 +108,7 @@ def _lasso_pair(
         reg = LassoCV(cv=5, max_iter=5000, random_state=42).fit(X_v, y_v)
         return np.abs(reg.coef_)
     except Exception:
-        return np.zeros(n_lags)
+        return np.full(n_lags, unresolved)
 
 
 def _compute_one_pair(
@@ -114,8 +116,14 @@ def _compute_one_pair(
     target_col: np.ndarray,
     n_lags: int,
     method: str,
+    unresolved: float = 0.0,
 ) -> np.ndarray:
     """Compute lag importance for one (cause, effect) pair across all lags.
+
+    An unresolved (``nan``) dcor score, a lag with fewer than 10 complete
+    rows, or a failed lasso fit becomes ``unresolved``: 0 for the importance
+    (the lag is then untested), ``nan`` for a permutation draw (which then
+    counts against the observed score).
 
     Parameters
     ----------
@@ -136,7 +144,7 @@ def _compute_one_pair(
     if callable(method):
         func = method
     elif method == "lasso":
-        return _lasso_pair(sources, target_col, n_lags)
+        return _lasso_pair(sources, target_col, n_lags, unresolved)
     elif method == "dcor":
         func = _dcor_pair_unbiased
     elif method == "dcor_biased":
@@ -149,13 +157,17 @@ def _compute_one_pair(
             f"Choose one of {LAG_METHODS} or a callable."
         )
 
-    scores = np.zeros(n_lags)
+    # A lag skipped for too few complete rows is unresolved too.
+    scores = np.full(n_lags, unresolved)
     for lag in range(n_lags):
         src = sources[lag]
         valid = ~(np.isnan(src) | np.isnan(target_col))
         if valid.sum() < 10:
             continue
-        scores[lag] = func(src[valid], target_col[valid])
+        score = func(src[valid], target_col[valid])
+        if method in ("dcor", "dcor_biased") and not np.isfinite(score):
+            score = unresolved
+        scores[lag] = score
     return scores
 
 
@@ -188,6 +200,7 @@ def _compute_one_pair_partial_dcor(
     source_lags: np.ndarray,
     resid_target: np.ndarray,
     n_lags: int,
+    unresolved: float = 0.0,
 ) -> np.ndarray:
     """Partial dcor lag importance: u_dcor(X_i(t-k), X_j(t) - β·X_j(t-1)).
 
@@ -196,23 +209,24 @@ def _compute_one_pair_partial_dcor(
     Does not condition on shorter lags of X_i, which avoids over-suppressing
     true lag-k signals when the source has strong AR.
     """
-    import dcor as _dcor
-
-    scores = np.zeros(n_lags)
+    # A lag skipped for too few complete rows is unresolved too.
+    scores = np.full(n_lags, unresolved)
     for lag_idx in range(n_lags):
         x_test = source_lags[lag_idx]
         valid = ~np.isnan(x_test) & ~np.isnan(resid_target)
         if valid.sum() < 10:
             continue
         score = float(
-            _dcor.u_distance_correlation_sqr(x_test[valid], resid_target[valid])
+            dcor.u_distance_correlation_sqr(x_test[valid], resid_target[valid])
         )
-        scores[lag_idx] = score if np.isfinite(score) else 0.0
+        scores[lag_idx] = score if np.isfinite(score) else unresolved
     return scores
 
 
 # Named lag-importance methods of compute_lag_importance (it also takes a callable)
 LAG_METHODS = ("partial_dcor", "dcor", "dcor_biased", "pearson", "lasso")
+# Those whose scores have a fixed scale (dcor family in [-1, 1], |r| in [0, 1]).
+_FIXED_SCALE = ("partial_dcor", "dcor", "dcor_biased", "pearson")
 
 
 def compute_lag_importance(
@@ -499,18 +513,13 @@ def _lagged_sources(data: np.ndarray, max_lag: int, start_lag: int) -> np.ndarra
 def _dcor_t_pvalue(r_u_sq: float, n: int) -> float:
     """dcor t-test (Székely & Rizzo 2013) of the unbiased squared dcor.
 
-    T_n = sqrt(v-1) * R_U^2 / sqrt(1 - R_U^4)
-    where v = n(n-3)/2, df = v-1.
-    Under H0: T_n ~ Student-t(df).
+    The statistic is ``dcor.u_distance_correlation_t_statistic``; a score at
+    or below 0, or too few points (``n(n-3)/2 <= 1``), reads as 1.0.
     """
-    if not np.isfinite(r_u_sq) or r_u_sq <= 0:
+    if not np.isfinite(r_u_sq) or r_u_sq <= 0 or n * (n - 3) / 2 <= 1:
         return 1.0
-    v = n * (n - 3) / 2
-    if v <= 1:
-        return 1.0
-    denom = 1 - r_u_sq**2
-    t_stat = np.inf if denom <= 0 else np.sqrt(v - 1) * r_u_sq / np.sqrt(denom)
-    return float(t_dist.sf(t_stat, df=v - 1))
+    t_stat, df = dcor.u_distance_correlation_t_statistic(r_u_sq, n)
+    return float(t_dist.sf(t_stat, df=df))
 
 
 def _pearson_t_pvalue(abs_r: float, n: int) -> float:
@@ -628,7 +637,7 @@ def _pvalues_permutation(
             # the full design and reads the tested lags off its coefficients.
 
             def score(y):
-                return _lasso_pair(src, y, n_lags)[lags]
+                return _lasso_pair(src, y, n_lags, np.nan)[lags]
 
         else:
             # Every other score is per lag: score only the tested lags.
@@ -637,18 +646,23 @@ def _pvalues_permutation(
             if lag_method == "partial_dcor":
 
                 def score(y):
-                    return _compute_one_pair_partial_dcor(src_t, y, k)
+                    return _compute_one_pair_partial_dcor(src_t, y, k, np.nan)
 
             else:
 
                 def score(y):
-                    return _compute_one_pair(src_t, y, k, lag_method)
+                    return _compute_one_pair(src_t, y, k, lag_method, np.nan)
 
+        # dcor and Pearson scores live on a fixed scale, so the tie floor's
+        # absolute margin applies; lasso coefficients and callable scores
+        # have any scale, so only the relative one does.
+        floor = dcor.tie_floor(observed, absolute=lag_method in _FIXED_SCALE)
         count_ge = np.zeros(lags.size)
         for idx in shuffles:
             shuffled = np.roll(tgt, idx) if circular else tgt[idx]
-            null = np.nan_to_num(score(shuffled), nan=-np.inf)
-            count_ge += null >= observed
+            # An unresolved (nan) draw counts against the observed score: a
+            # failed null evaluation is never evidence against the null.
+            count_ge += ~(np.asarray(score(shuffled), dtype=float) < floor)
         p = np.ones(n_lags)
         p[lags] = (count_ge + 1) / (n_permutations + 1)
         return p
@@ -684,8 +698,6 @@ def _legacy_pvalues_circular_shift(
     Shifts the target by a random offset (1..n-1), preserving its
     autocorrelation structure while breaking the cross-dependence with source.
     """
-    import dcor
-
     T, d = data.shape
     start_lag = 0 if include_lag0 else 1
     n_lags = max_lag + 1 - start_lag
@@ -714,25 +726,23 @@ def _legacy_pvalues_circular_shift(
         for lag_idx in range(n_lags):
             lag = start_lag + lag_idx
             observed = lag_importance[c_idx, e_idx, lag]
-            if observed <= 0:
+            if not observed > 0:  # also nan: p stays 1
                 continue
 
             source_col = sources[lag_idx, :, c_idx]
             target_col_data = targets[:, e_idx]
 
             # Biased dcor for comparison (observed was computed as unbiased)
-            observed_biased = dcor.distance_correlation(
-                source_col, target_col_data, method="avl"
-            )
+            observed_biased = dcor.distance_correlation(source_col, target_col_data)
+            if np.isnan(observed_biased):  # unresolved: abstain (p = 1)
+                continue
 
             count_ge = 0
             for _ in range(n_permutations):
                 shift = rng.integers(1, effective_T)
                 target_shifted = np.roll(target_col_data, shift)
-                perm_score = dcor.distance_correlation(
-                    source_col, target_shifted, method="avl"
-                )
-                if perm_score >= observed_biased:
+                perm_score = dcor.distance_correlation(source_col, target_shifted)
+                if not perm_score < dcor.tie_floor(observed_biased):
                     count_ge += 1
 
             pvalues[c_idx, e_idx, lag] = (count_ge + 1) / (n_permutations + 1)
@@ -753,8 +763,6 @@ def _legacy_pvalues_random_permutation(
 
     Ranks the biased dcor of the raw columns, as in earlier releases.
     """
-    import dcor
-
     T, d = data.shape
     start_lag = 0 if include_lag0 else 1
     n_lags = max_lag + 1 - start_lag
@@ -787,21 +795,19 @@ def _legacy_pvalues_random_permutation(
         for lag_idx in range(n_lags):
             lag = start_lag + lag_idx
             observed = lag_importance[c_idx, e_idx, lag]
-            if observed <= 0:
+            if not observed > 0:  # also nan: p stays 1
                 continue
 
             source_col = sources[lag_idx, :, c_idx]
-            observed_biased = dcor.distance_correlation(
-                source_col, targets[:, e_idx], method="avl"
-            )
+            observed_biased = dcor.distance_correlation(source_col, targets[:, e_idx])
+            if np.isnan(observed_biased):  # unresolved: abstain (p = 1)
+                continue
 
             count_ge = 0
             for perm_i in range(n_permutations):
                 target_perm = targets[perm_indices[perm_i], e_idx]
-                perm_score = dcor.distance_correlation(
-                    source_col, target_perm, method="avl"
-                )
-                if perm_score >= observed_biased:
+                perm_score = dcor.distance_correlation(source_col, target_perm)
+                if not perm_score < dcor.tie_floor(observed_biased):
                     count_ge += 1
 
             pvalues[c_idx, e_idx, lag] = (count_ge + 1) / (n_permutations + 1)

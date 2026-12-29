@@ -483,10 +483,129 @@ def test_pair_pvalue_fast_route_matches_fallback(monkeypatch):
     assert fast == pytest.approx(slow) and fast < 0.05
 
 
-def test_pair_pvalue_matches_independent_oracle():
-    import dcor
-
+def test_routes_agree_on_an_outlier_sample(monkeypatch):
+    """One point 1e14 away in the source and another in the target: the
+    per-candidate route scored every statistic 0 (p = 1) where the stacked
+    route found p = 0.02, so one duplicate lag more flipped the marker. Both
+    routes now centre accurately and agree, for the pair test and the
+    parent-selection max test."""
     from causalts.plotting import _lag_adjust as la
+
+    rng = np.random.default_rng(1)
+    x = rng.standard_normal(200)
+    y = x + 0.1 * rng.standard_normal(200)
+    x[0] = y[1] = 1e14
+    out = []
+    for limit in (la._MAX_STACK_ENTRIES, 0):
+        monkeypatch.setattr(la, "_MAX_STACK_ENTRIES", limit)
+        p = la._pair_pvalue(np.column_stack([x, x]), y, 49, np.random.default_rng(3))
+        rej = la._block_max_rejects(x, [x, x], y, 49, np.random.default_rng(3), 0.05)
+        out.append((p, rej))
+    assert out[0] == out[1]
+    assert out[0][0] < 0.05
+
+
+def test_stacked_route_scores_accurately():
+    """The stacked route's centred matrices give the same score as the
+    accurate per-call dcor (float64 centring was 4e-7 off here) and leave
+    well-conditioned samples untouched."""
+    from causalts.plotting import _lag_adjust as la
+    from causalts.utils import _dcor as dcor
+
+    rng = np.random.default_rng(1)
+    x = rng.standard_normal(300)
+    y = x + 0.1 * rng.standard_normal(300)
+    for u, v in ((x.copy(), y.copy()), (x, y)):
+        if u is not x:
+            u[0] = v[1] = 1e14
+        (A, ra), (B, rb) = la._u_centered(u), la._u_centered(v)
+        got = np.sum(A * B) / np.sqrt(np.sum(A * A) * np.sum(B * B))
+        assert ra + rb < 1e-10
+        assert got == pytest.approx(dcor.u_distance_correlation_sqr(u, v), abs=1e-10)
+    xs = dcor._pow2_scale(x)  # exact, scale free
+    D = np.abs(xs[:, None] - xs[None, :])
+    r = D.sum(1)
+    U = D - r[:, None] / 298 - r[None, :] / 298 + r.sum() / (299 * 298)
+    np.fill_diagonal(U, 0.0)
+    assert np.array_equal(la._u_centered(x)[0], U)
+
+
+@pytest.mark.parametrize("kind", ["subnormal", "near-overflow"])
+def test_routes_agree_at_float64_extremes(monkeypatch, kind):
+    """Finite samples at the ends of float64: subnormal multiples of 5e-324,
+    and opposite-signed values near 1.7e308 whose differences overflow. The
+    stacked route once abstained on both (p nan, no rejection) where the
+    per-candidate route rejected; both are now rescaled exactly first."""
+    from causalts.plotting import _lag_adjust as la
+
+    rng = np.random.default_rng(0)
+    base = rng.standard_normal(80)
+    y = base + 0.3 * rng.standard_normal(80)
+    if kind == "subnormal":
+        x = np.round(base * 40) * 5e-324
+    else:
+        x = base / np.abs(base).max() * 1.7e308
+    out = []
+    for limit in (la._MAX_STACK_ENTRIES, 0):
+        monkeypatch.setattr(la, "_MAX_STACK_ENTRIES", limit)
+        p = la._pair_pvalue(np.column_stack([x, x]), y, 49, np.random.default_rng(3))
+        rej = la._block_max_rejects(x, [x, x], y, 49, np.random.default_rng(3), 0.05)
+        out.append((p, rej))
+    assert out[0] == out[1] == (0.02, True)
+
+
+def test_permutation_pvalues_ignore_binary_coding():
+    """dcor is shift and scale invariant, so a binary pair coded {0, 1} or
+    {0.1, 0.2} must get the same permutation p-value; rounding once broke
+    exact ties differently in 16 of 20 such pairs."""
+    from causalts.plotting import _lag_adjust as la
+
+    for s in range(20):
+        rng = np.random.default_rng(s)
+        x, y = (rng.random((2, 150)) < 0.5).astype(float)
+        p = [
+            la._lag_pvalue(a + b * x, a + b * y, 99, np.random.default_rng(1))
+            for a, b in ((0.0, 1.0), (0.1, 0.1))
+        ]
+        assert p[0] == p[1]
+
+
+def test_unresolved_scores_never_win_or_reject(monkeypatch):
+    """An unresolved (nan) score is never picked as a parent or a peak lag, and
+    the tests built on it abstain (nan p, no rejection) on both routes."""
+    from causalts.plotting import _lag_adjust as la
+
+    assert la._peak(np.array([np.nan, 0.2, 0.5, np.nan])) == 2
+    pv = la._pair_marker_pvalues(
+        np.array([np.nan, 0.1, 0.4]), np.array([0.5, 0.5, 0.5]), 0.01
+    )
+    assert pv[2] == 0.01 and pv[0] == 0.5
+    # every score unresolved: no lag is the peak, so none inherits pair_p
+    assert la._peak(np.full(3, np.nan)) is None
+    pv = la._pair_marker_pvalues(np.full(3, np.nan), np.full(3, np.nan), 0.01)
+    assert not np.any(pv < 0.05)
+    rng = np.random.default_rng(0)
+    X, y = rng.standard_normal((60, 2)), rng.standard_normal(60)
+    real = la.dcor.u_distance_correlation_sqr
+    monkeypatch.setattr(
+        la.dcor,
+        "u_distance_correlation_sqr",
+        lambda a, b: (
+            np.nan if a is X[:, 0] or np.shares_memory(a, X[:, 0]) else real(a, b)
+        ),
+    )
+    assert la._rank_key(X[:, 0], y) == -np.inf
+    monkeypatch.setattr(la, "_MAX_STACK_ENTRIES", 0)
+    assert np.isnan(la._pair_pvalue(X, y, 19, np.random.default_rng(1)))
+    monkeypatch.setattr(la.dcor, "distance_correlation", lambda a, b: np.nan)
+    assert not la._block_max_rejects(X[:, 0], [X[:, 0]], y, 19, rng, 0.1)
+    assert np.isnan(la._lag_pvalue(X[:, 0], y, 19, rng))
+    assert np.isnan(la._block_pvalue(X[:, 0], y, 19, rng))
+
+
+def test_pair_pvalue_matches_independent_oracle():
+    from causalts.plotting import _lag_adjust as la
+    from causalts.utils import _dcor as dcor
 
     rng = np.random.default_rng(4)
     X = rng.standard_normal((120, 3))

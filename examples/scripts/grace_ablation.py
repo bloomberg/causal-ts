@@ -26,13 +26,13 @@
 #
 # Lorenz-96 dynamics (indices cyclic): $\dfrac{dx_i}{dt} = (x_{i+1} - x_{i-2})\, x_{i-1} - x_i + F$
 #
-# Needs the `grace` extra (PyTorch and Lightning): `pip install "causalts[grace]"`.
+# Needs PyTorch (the `torch` extra): `pip install "causalts[torch]"`.
 
 # %% active="ipynb"
 # # Running in Google Colab? Install causal-ts from GitHub (about a minute); elsewhere this does nothing.
 # import sys
 # if "google.colab" in sys.modules:
-#     %pip install -q "causalts[grace] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
+#     %pip install -q "causalts[torch] @ https://github.com/bloomberg/causal-ts/archive/refs/heads/main.zip"
 
 # %%
 import time

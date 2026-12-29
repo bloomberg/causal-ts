@@ -1,7 +1,7 @@
 # Copyright 2025 Bloomberg Finance L.P.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""``require_torch`` / ``require_lightning`` messages for missing or broken installs."""
+"""``require_torch`` messages for missing or broken installs."""
 
 import os
 import subprocess
@@ -113,32 +113,8 @@ def test_require_torch_when_a_torch_submodule_is_missing():
     )
 
 
-def test_require_lightning_when_lightning_is_missing():
-    _run(
-        "pytorch_lightning",
-        "missing",
-        _CHECK.format(
-            fn="require_lightning",
-            want='Feature needs PyTorch Lightning: pip install "causalts[grace]"',
-            extra="",
-        ),
-    )
-
-
-def test_require_lightning_when_its_import_raises_an_oserror():
-    _run(
-        "pytorch_lightning",
-        "broken",
-        _CHECK.format(
-            fn="require_lightning",
-            want="PyTorch Lightning, which is installed but failed to import",
-            extra="assert isinstance(err.__cause__, (OSError, RuntimeError))",
-        ),
-    )
-
-
 def test_require_torch_names_the_extra_it_is_given():
-    """GRACE asks for the ``grace`` extra (torch and Lightning), not ``torch``."""
+    """GRACE's hint names the ``grace`` extra (an alias of ``torch``)."""
     _run(
         "torch",
         "missing",

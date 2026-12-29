@@ -10,7 +10,6 @@ import pandas as pd
 import pytest
 
 torch = pytest.importorskip("torch")
-pytest.importorskip("pytorch_lightning")
 
 from causalts.grace.gated_discovery import (
     GatedCausalDiscovery,
@@ -541,6 +540,26 @@ def test_gated_model_hyperparameters_round_trip():
         m2 = GatedCausalDiscovery(**dict(m.hparams))
         assert m2.ar_path == m.ar_path
     assert GatedCausalDiscovery(num_vars=3, max_lag=1).hparams["ar_hidden"] is None
+
+
+def test_gated_model_hparams_read_as_items_attributes_and_kwargs():
+    # as Lightning's AttributeDict did
+    m = GatedCausalDiscovery(num_vars=3, max_lag=1, lr=0.01, ar_path=True)
+    assert m.hparams["lr"] == m.hparams.lr == 0.01
+    assert m.hparams.ar_hidden is None and m.hparams.ar_path is True
+    assert GatedCausalDiscovery(**m.hparams).hparams == m.hparams
+    assert isinstance(m.hparams, dict)
+    with pytest.raises(AttributeError):
+        m.hparams.not_an_argument
+    assert not hasattr(m.hparams, "not_an_argument")
+    # max_lags_per_pair is kept, so the rebuilt model has the same penalty.
+    m3 = GatedCausalDiscovery(num_vars=3, max_lag=2, max_lags_per_pair=2)
+    r3 = GatedCausalDiscovery(**m3.hparams)
+    assert r3._max_lags_scalar == m3._max_lags_scalar == 2.0
+    arr = np.full((3, 3), 2)
+    ma = GatedCausalDiscovery(num_vars=3, max_lag=2, max_lags_per_pair=arr)
+    ra = GatedCausalDiscovery(**ma.hparams)
+    ra.load_state_dict(ma.state_dict())  # strict: the buffer exists in both
 
 
 def test_self_loop_test_conditions_on_contemporaneous_parents():

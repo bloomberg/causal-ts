@@ -1565,7 +1565,10 @@ _AUTO_FALLBACK_MAX_NODES = 500
 
 def _graphviz_fallback(H, name, layout_kwargs, seed):
     """Positions when Graphviz layout *name* is unavailable."""
-    install = "Install pygraphviz or pydot with Graphviz installed and on PATH."
+    install = (
+        'Install pydot (pip install "causalts[graphviz]") or pygraphviz, with '
+        "Graphviz installed and on PATH."
+    )
     if H.number_of_nodes() > _AUTO_FALLBACK_MAX_NODES:
         warnings.warn(
             f"Graphviz layout {name!r} unavailable; falling back to circular "

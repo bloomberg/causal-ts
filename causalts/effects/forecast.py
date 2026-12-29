@@ -9,8 +9,6 @@ import warnings
 
 import numpy as np
 import pandas as pd
-from sklearn.base import clone
-from sklearn.linear_model import LinearRegression
 
 
 def get_causal_parents(
@@ -57,7 +55,7 @@ def get_causal_parents(
 
 
 class _ARWrapper:
-    """Wraps AutoReg result to match the ETS interface (fittedvalues, forecast)."""
+    """Wraps an AR fit to match the ETS interface (fittedvalues, forecast)."""
 
     def __init__(self, result, T: int):
         self._result = result
@@ -71,7 +69,9 @@ class _ARWrapper:
         return out
 
     def forecast(self, steps: int) -> np.ndarray:
-        return np.asarray(self._result.forecast(steps))
+        from ..utils._ets import check_steps
+
+        return np.asarray(self._result.forecast(check_steps(steps)))
 
     @property
     def aic(self) -> float:
@@ -151,8 +151,20 @@ def _build_feature_matrix(
 def _detect_seasonal_period(
     y: np.ndarray, max_period: int = 200, threshold: float = 0.2
 ) -> int | None:
-    """Detect seasonality period from ACF on differenced series."""
-    from statsmodels.tsa.stattools import acf
+    """Detect seasonality period from ACF on differenced series.
+
+    The peak is the lag in ``2 .. min(T // 2, max_period)`` with the largest
+    autocorrelation of the differenced series. It is the period if its
+    autocorrelation is at least ``threshold`` and ``4 <= peak <= T // 3``;
+    otherwise there is no season (``None``). Lags within a relative ``1e-12``
+    of the largest autocorrelation count as numerically tied, and the smallest
+    tied lag in ``4 .. T // 3`` is the period (if its own autocorrelation
+    reaches ``threshold``), so rounding differences between ACF
+    implementations (direct sums vs FFT) cannot swap a period for a tied lag
+    outside that range (its multiple, or a lag below 4) in either direction.
+    With a single largest autocorrelation this is the rule above.
+    """
+    from ..utils._tsa import acf
 
     T = len(y)
     if T < 10:
@@ -160,37 +172,91 @@ def _detect_seasonal_period(
 
     diff = np.diff(y)
     nlags = min(T // 2, max_period)
-    ac = acf(diff, nlags=nlags, fft=True)
-    ac[:2] = 0
-
-    peak = int(np.argmax(ac))
-    if ac[peak] >= threshold and 4 <= peak <= T // 3:
-        return peak
+    ac = acf(diff, nlags=nlags)[2:]
+    if ac.size == 0:  # max_period < 2: no candidate lag
+        return None
+    best = float(np.max(ac))
+    if not np.isfinite(best):  # e.g. constant differences: the ACF is NaN
+        return None
+    tied = 2 + np.flatnonzero(ac >= best - 1e-12 * abs(best))
+    valid = tied[(tied >= 4) & (tied <= T // 3)]
+    # The returned lag's own autocorrelation must reach the threshold.
+    if valid.size and ac[valid[0] - 2] >= threshold:
+        return int(valid[0])
     return None
+
+
+def _ets_label(cfg: dict) -> str:
+    """Short name of an ETS candidate configuration, for warnings."""
+    parts = (
+        ["damped trend" if cfg.get("damped") else "trend"] if cfg.get("trend") else []
+    )
+    if cfg.get("seasonal_period"):
+        parts.append(f"season {cfg['seasonal_period']}")
+    return ", ".join(parts) or "level"
+
+
+def _log_rms_error(y_val: np.ndarray, pred) -> float:
+    """``log`` of the root-mean-square held-out error, the candidates' score.
+
+    Ranks like the mean squared error, but without overflow or underflow at any
+    scale: each candidate's errors are scaled by ``s = max(|y_val|, |pred|)``
+    (each operand before subtracting, so opposite-sign values near the float
+    limit do not overflow) and by their own largest value, and the logs added.
+    An exact forecast scores ``-inf``. Raises ``FloatingPointError`` for a
+    non-finite forecast (a candidate failure).
+    """
+    pred = np.asarray(pred, dtype=float)
+    if pred.shape != y_val.shape or not np.isfinite(pred).all():
+        raise FloatingPointError("held-out forecasts are not finite")
+    s = max(float(np.max(np.abs(y_val))), float(np.max(np.abs(pred))))
+    if s == 0.0:
+        return -np.inf
+    r = y_val / s - pred / s
+    rmax = float(np.max(np.abs(r)))
+    if rmax == 0.0:
+        return -np.inf
+    return float(np.log(s) + np.log(rmax) + 0.5 * np.log(np.mean((r / rmax) ** 2)))
+
+
+def _rms_from_log(log_rms: float) -> float:
+    """The RMS error for a score of :func:`_log_rms_error` (inf past the float
+    range), for messages."""
+    with np.errstate(over="ignore"):
+        return float(np.exp(log_rms))
 
 
 def _fit_auto_ets(y: np.ndarray, seasonal_period: int | None = None):
     """Fit the best model from AR and ETS candidates.
 
     Model selection uses held-out multi-step MSE on the last
-    ``min(30, max(5, T // 6))`` observations so that AR and ETS candidates are compared on the same metric.
-    AIC cannot be used directly because statsmodels AR and ETS report AIC
-    on different scales (incomparable log-likelihood normalizations).
+    ``min(30, max(5, T // 6))`` observations so that AR and ETS candidates are
+    compared on the same metric (their likelihoods are not on a comparable
+    scale, so AIC is not used).
 
     AR(1-3) candidates are included so that stationary autocorrelated
     series (e.g. pure AR processes) are not forced into SES, which would
-    forecast a flat line for all multi-step horizons.
+    forecast a flat line for all multi-step horizons. The ETS candidates are
+    additive Holt-Winters models (simple, additive trend, additive damped
+    trend and, when ``seasonal_period`` is given, additive trend plus additive
+    season) from :func:`causalts.utils._ets.fit_holt_winters`.
     """
-    from statsmodels.tsa.ar_model import AutoReg
-    from statsmodels.tsa.holtwinters import ExponentialSmoothing
+    from ..utils import _ets
+    from ..utils._tsa import ar_fit
 
+    y = np.asarray(y, dtype=float)
     T = len(y)
     val_size = min(30, max(5, T // 6))
     y_train = y[:-val_size]
     y_val = y[-val_size:]
 
-    best_mse = np.inf
-    best_model = None
+    def score(pred) -> float:
+        return _log_rms_error(y_val, pred)
+
+    # (score, order, label, refit on the full series); the winner is refitted
+    # after every candidate is scored, so a failed refit falls back to the
+    # runner-up with a warning instead of silently keeping an earlier best.
+    scored: list[tuple[float, int, str, object]] = []
     ar_attempted = 0
     ar_errors: list[Exception] = []
 
@@ -202,46 +268,95 @@ def _fit_auto_ets(y: np.ndarray, seasonal_period: int | None = None):
                 continue
             ar_attempted += 1
             try:
-                res = AutoReg(y_train, lags=p).fit()
-                pred = np.asarray(res.forecast(val_size))
-                mse = np.mean((y_val - pred) ** 2)
-                if mse < best_mse:
-                    res_full = AutoReg(y, lags=p).fit()
-                    best_model = _ARWrapper(res_full, T)
-                    best_mse = mse
+                res = ar_fit(y_train, p)
+                mse = score(res.forecast(val_size))
             except Exception as exc:
                 ar_errors.append(exc)
                 continue
-
-        configs: list[dict] = [
-            {"trend": None, "seasonal": None},
-            {"trend": "add", "seasonal": None, "damped_trend": False},
-            {"trend": "add", "seasonal": None, "damped_trend": True},
-        ]
-        if seasonal_period is not None:
-            configs.append(
-                {
-                    "trend": "add",
-                    "seasonal": "add",
-                    "seasonal_periods": seasonal_period,
-                    "damped_trend": False,
-                }
+            scored.append(
+                (
+                    mse,
+                    len(scored),
+                    f"AR({p})",
+                    lambda p=p: _ARWrapper(ar_fit(y, p), T),
+                )
             )
 
+        configs: list[dict] = [
+            {},
+            {"trend": True},
+            {"trend": True, "damped": True},
+        ]
+        if seasonal_period is not None:
+            configs.append({"trend": True, "seasonal_period": seasonal_period})
+
+        ets_attempted = 0
+        ets_errors: list[Exception] = []
         for cfg in configs:
             try:
-                m = ExponentialSmoothing(y_train, **cfg).fit(
-                    optimized=True, use_brute=False
-                )
-                pred = np.asarray(m.forecast(val_size))
-                mse = np.mean((y_val - pred) ** 2)
-                if mse < best_mse:
-                    best_model = ExponentialSmoothing(y, **cfg).fit(
-                        optimized=True, use_brute=False
-                    )
-                    best_mse = mse
-            except Exception:
+                m = _ets.fit_holt_winters(y_train, **cfg)
+            except _ets.SeriesTooShortError:
+                continue  # series too short for this config: expected
+            except Exception as exc:
+                ets_attempted += 1
+                ets_errors.append(exc)
                 continue
+            ets_attempted += 1
+            try:
+                mse = score(m.forecast(val_size))
+            except Exception as exc:
+                ets_errors.append(exc)
+                continue
+            scored.append(
+                (
+                    mse,
+                    len(scored),
+                    f"ETS({_ets_label(cfg)})",
+                    lambda cfg=cfg: _ets.fit_holt_winters(y, **cfg),
+                )
+            )
+
+        # Stable order on ties: the earlier candidate wins, as before.
+        scored.sort(key=lambda c: (c[0], c[1]))
+        best_model = None
+        best_label = None
+        refit_errors: list[tuple[str, float, Exception]] = []
+        for log_rms, _, label, refit in scored:
+            try:
+                best_model = refit()
+            except Exception as exc:
+                refit_errors.append((label, log_rms, exc))
+                continue
+            best_label = label
+            break
+
+    if refit_errors:
+        failed = "; ".join(
+            f"{label} (held-out RMSE {_rms_from_log(log_rms):.4g}): {exc!r}"
+            for label, log_rms, exc in refit_errors
+        )
+        n = len(refit_errors)
+        which = (
+            "best univariate candidate" if n == 1 else f"{n} best univariate candidates"
+        )
+        used = best_label
+        if best_model is None:
+            # Fit the fallback before announcing it: it may fail too (e.g. when
+            # AR(1) was one of the candidates whose refit just failed).
+            try:
+                best_model = _fit_ar1_fallback(ar_fit, y, T)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"every univariate candidate failed to refit on the full "
+                    f"series ({failed}), and so did the AR(1) fallback ({exc!r})"
+                ) from exc
+            used = "the univariate AR(1) fallback"
+        warnings.warn(
+            f"the {which}, {failed}, failed to refit on the full series; using "
+            f"{used} instead",
+            RuntimeWarning,
+            stacklevel=3,
+        )
 
     if ar_attempted and len(ar_errors) == ar_attempted:
         # Outside the suppressed block: a statsmodels API change once made every
@@ -252,13 +367,26 @@ def _fit_auto_ets(y: np.ndarray, seasonal_period: int | None = None):
             stacklevel=3,
         )
 
+    if ets_attempted and len(ets_errors) == ets_attempted:
+        # Outside the suppressed block: a broken ETS fit would otherwise turn the
+        # fallback into AR-only without notice.
+        warnings.warn(
+            f"every ETS candidate failed to fit; last error: {ets_errors[-1]!r}",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+
     if best_model is None:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            res = AutoReg(y, lags=1).fit()
-            best_model = _ARWrapper(res, T)
+        best_model = _fit_ar1_fallback(ar_fit, y, T)
 
     return best_model
+
+
+def _fit_ar1_fallback(ar_fit, y: np.ndarray, T: int) -> _ARWrapper:
+    """AR(1) on the full series: the fallback when no candidate could be used."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return _ARWrapper(ar_fit(y, 1), T)
 
 
 def _is_c_name(name):
@@ -280,10 +408,11 @@ class CausalForecaster:
     Variables with no causal parents fall back to a univariate model chosen
     among AR(1)-AR(3) and ETS candidates (simple, additive-trend, damped-trend,
     and additive-seasonal when a seasonal period is detected) by multistep MSE
-    on a held-out tail of the series; AIC is not used because statsmodels' AR
-    and ETS AICs are not on a comparable scale. This fallback is skipped when
-    ``exog`` is provided -- all variables then receive a regression model with
-    the exog features.
+    on a held-out tail of the series; AIC is not used because the AR and ETS
+    likelihoods are not on a comparable scale. The ETS candidates are additive
+    Holt-Winters models fitted in-house (no statsmodels needed). This fallback
+    is skipped when ``exog`` is provided -- all variables then receive a
+    regression model with the exog features.
 
     Parameters
     ----------
@@ -379,7 +508,11 @@ class CausalForecaster:
                 )
             self.var_names = names
         self.graph = graph
-        self.model_template = model if model is not None else LinearRegression()
+        if model is None:
+            from sklearn.linear_model import LinearRegression
+
+            model = LinearRegression()
+        self.model_template = model
         self.include_contemp = include_contemp
         self.exog_fallback = exog_fallback
         self.models_: dict[str, object] = {}
@@ -459,6 +592,8 @@ class CausalForecaster:
 
             self.parents_[target] = parents
             X, y = _build_feature_matrix(data_ext, parents, target, self.exog_cols_)
+            from sklearn.base import clone
+
             m = clone(self.model_template)
             m.fit(X, y)
             self.models_[target] = m
@@ -667,7 +802,15 @@ class CausalForecaster:
             ``RangeIndex`` (same step), otherwise positions
             ``0..horizon-1`` (with a warning for a ``DatetimeIndex``). The
             index name is kept.
+
+        Raises
+        ------
+        TypeError, ValueError
+            If ``horizon`` is not an integer of at least 1.
         """
+        from ..utils._ets import check_steps
+
+        horizon = check_steps(horizon, "horizon")
         contemp = sorted(
             f"{var} -> {target}"
             for target, parents in self.parents_.items()

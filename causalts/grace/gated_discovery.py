@@ -24,39 +24,36 @@ from .._warnings import external_stacklevel
 if TYPE_CHECKING:
     from ._neural import (  # bound at runtime by _require_neural()
         DataLoader,
-        EarlyStopping,
         GatedCausalDiscovery,
         StabilitySelector,
-        Trainer,
         _detect_accelerator,
-        _silence_lightning,
         compute_lambda_cv,
+        fit_model,
         prepare_data,
+        seed_everything,
     )
     from .result import GraceResult
 
 logger = logging.getLogger(__name__)
 
-# The neural model and its training helpers live in ``_neural`` (torch and
-# Lightning). This module imports without them so REAP (``refine="shrink"``) runs
+# The neural model and its training helpers live in ``_neural`` (torch). This
+# module imports without it so REAP (``refine="shrink"``) runs
 # torch-free; the names below are bound here when torch is installed (see the end
 # of the module) and are importable from here as before.
 _NEURAL_NAMES = (
     "DataLoader",
-    "EarlyStopping",
     "F",
     "GatedCausalDiscovery",
-    "LightningModule",
     "StabilitySelector",
     "TensorDataset",
-    "Trainer",
     "_MLPDecoder",  # model pickles made before the split refer to these here
     "_NonlinearEncoder",
     "_detect_accelerator",
-    "_silence_lightning",
     "compute_lambda_cv",
+    "fit_model",
     "nn",
     "prepare_data",
+    "seed_everything",
     "torch",
 )
 
@@ -67,14 +64,9 @@ def _require_neural():
     Called at the start of every gated path. A name already bound (e.g. by a
     test's monkeypatch) is left alone.
     """
-    from ..utils._optional import _installed, require_lightning, require_torch
+    from ..utils._optional import require_torch
 
-    if _installed("torch") and not _installed("pytorch_lightning"):
-        # Fail before importing torch (seconds) when Lightning is missing:
-        # with only the torch extra, REAP's import would pay for it for nothing.
-        require_lightning("GRACE")
-    require_torch("GRACE", extra="grace")
-    require_lightning("GRACE")
+    require_torch("GRACE")
     from . import _neural
 
     g = globals()
@@ -474,7 +466,7 @@ def run_ci_skeleton(
     # Add the C nonstationarity basis if requested
     num_c_cols = 0
     if include_C:
-        from ..cdnots.phase3_utils import _C_PRESET_LABELS, make_c_array
+        from ..cdnots._prep import _C_PRESET_LABELS, make_c_array
 
         C_data = make_c_array(df_input.shape[0], c_preset)
         num_c_cols = C_data.shape[1]
@@ -642,13 +634,17 @@ def run_stability_selection(
         True, batch_size is a pure compute knob; when False, legacy
         behaviour where batch size affects effective sparsity pressure.
     max_epochs : int
-        Maximum training epochs.
+        Maximum training epochs; -1 trains until early stopping ends the fit.
     batch_size : int or None
         Training batch size. Auto-selected if None.
     patience : int
         Early stopping patience.
     device : str or None
-        Accelerator device.
+        Accelerator ('cpu', 'cuda[:N]' / 'gpu', 'mps', or None / 'auto').
+        One device per fit: ``'cuda'`` / ``'gpu'`` and auto-detection use
+        ``cuda:0`` even when several GPUs are visible (pick another with
+        ``'cuda:N'``); there is no multi-GPU (DDP) training, and under a
+        ``torchrun`` launch every rank fits its own model.
     verbose : bool
         Print progress.
     ground_truth : numpy.ndarray or None
@@ -709,6 +705,15 @@ def run_stability_selection(
             "ar_path / ar_hidden / ar_exog_cols are supported by run_cdnots_gated only"
         )
     _require_neural()  # after the option checks
+    from ._train import check_device, check_epochs, check_seed
+
+    check_device(device)  # fail before the skeleton, not at the first fit
+    if model_seed is not None:
+        check_seed(model_seed)
+    for name, value in (("max_epochs", max_epochs),
+                        ("warm_start_epochs", warm_start_epochs)):  # fmt: skip
+        if value is not None:  # None warns at the fit
+            check_epochs(value, name)
     num_vars = df.shape[1]
 
     # ---- Pre-impute df so both skeleton and neural model use clean data ----
@@ -1298,13 +1303,17 @@ def run_cdnots_gated(
     normalize : bool
         Z-score normalize data.
     max_epochs : int
-        Training epochs.
+        Maximum training epochs; -1 trains until early stopping ends the fit.
     batch_size : int or None
         Training batch size (auto if None).
     patience : int
         Early stopping patience.
     device : str or None
-        Accelerator ('mps', 'cuda', 'cpu', or None for auto).
+        Accelerator ('cpu', 'cuda[:N]' / 'gpu', 'mps', or None / 'auto').
+        One device per fit: ``'cuda'`` / ``'gpu'`` and auto-detection use
+        ``cuda:0`` even when several GPUs are visible (pick another with
+        ``'cuda:N'``); there is no multi-GPU (DDP) training, and under a
+        ``torchrun`` launch every rank fits its own model.
     verbose : bool
         Print progress.
     ground_truth : numpy.ndarray or None
@@ -1839,7 +1848,7 @@ def run_cdnots_gated(
     if data_transform == "rank":
         from scipy.stats import norm, rankdata
 
-        from ..cdnots.phase3_utils import _detect_discrete_cols
+        from ..cdnots._prep import _detect_discrete_cols
 
         # Resolve discrete columns on the raw data: ranking would turn their
         # integer codes into Gaussian scores and hide them from CDNOTS's own
@@ -1886,6 +1895,13 @@ def run_cdnots_gated(
 
     if gates:
         _require_neural()  # after the option checks, before the skeleton
+        from ._train import check_device, check_epochs, check_seed
+
+        check_device(device)  # fail here, not at the first fit
+        if model_seed is not None:
+            check_seed(model_seed)
+        if max_epochs is not None:  # None warns at the fit
+            check_epochs(max_epochs)
 
     # ---- Step 1: CDNOTS Skeleton ----
     if skeleton is not None and refine == "gates":
@@ -2062,9 +2078,7 @@ def run_cdnots_gated(
             print(f"  lambda_L0={lambda_l0:.4f} ({lambda_src})")
 
         if model_seed is not None:
-            from pytorch_lightning import seed_everything  # noqa: E402
-
-            seed_everything(model_seed, workers=True)
+            seed_everything(model_seed)
 
         loader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
         model = GatedCausalDiscovery(
@@ -2083,24 +2097,15 @@ def run_cdnots_gated(
         if ar_forbidden is not None:
             model.set_ar_forbidden(ar_forbidden)
 
-        _silence_lightning()
-        trainer = Trainer(
+        fit_model(
+            model,
+            loader,
             max_epochs=max_epochs,
             accelerator=accelerator,
-            deterministic="warn" if model_seed is not None else False,
-            callbacks=[
-                EarlyStopping(
-                    monitor="train_loss",
-                    patience=patience,
-                    mode="min",
-                )
-            ],
-            enable_progress_bar=False,
-            enable_model_summary=False,
-            logger=False,
-            enable_checkpointing=False,
+            monitor="train_loss",
+            patience=patience,
+            deterministic=model_seed is not None,
         )
-        trainer.fit(model, train_dataloaders=loader)
 
         _, gate_values = model.get_estimated_graph(threshold=None)
         # Strip C columns if include_C_in_model — keep only the original d variables
@@ -2658,7 +2663,7 @@ def run_cdnots_gated(
     return result
 
 
-try:  # bind the neural names when torch and Lightning import (see _NEURAL_NAMES)
+try:  # bind the neural names when torch imports (see _NEURAL_NAMES)
     _require_neural()
 except ImportError:
     pass  # REAP still runs; the gated paths call _require_neural() and raise

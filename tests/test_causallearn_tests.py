@@ -1,7 +1,8 @@
 # Copyright 2025 Bloomberg Finance L.P.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""causal-learn adapters: the reported statistic matches the p-value."""
+"""fisherz / chisq / gsquared: causal-learn-compatible p-values, and a
+plug-in-CMI link-strength statistic shared by chisq and gsquared."""
 
 import math
 from collections import Counter
@@ -149,6 +150,7 @@ def _rows(table, z=None):
 
 
 def _direct_pvalue(cl_method, data, X, Y, Z):
+    pytest.importorskip("causallearn")
     from causallearn.utils.cit import Chisq_or_Gsq
 
     return float(Chisq_or_Gsq(data, cl_method)(X, Y, list(Z)))
@@ -344,21 +346,20 @@ def test_categorical_statistic_cache(method, cl_method, tmp_path, monkeypatch):
     def fail(*args, **kwargs):
         raise AssertionError("recomputed a cached result")
 
-    monkeypatch.setattr(causallearn_tests, "_plugin_cmi", fail)
-    test._cl_test = fail
+    monkeypatch.setattr(test, "_compute", fail)
     assert test(0, 1, [2]) == (pval, stat)
 
     test.flush_cache()
     rows = pd.read_csv(test.cache_file)
     assert list(rows.columns) == ["key", "param_hash", "pval", "stats"]
     assert rows.iloc[0].tolist() == old
-    new = rows[rows["param_hash"] == f"{method}-cmi"]
+    new = rows[rows["param_hash"] == f"{method}-cmi-native-v1"]
     assert len(new) == 1 and new["key"].iloc[0] == key
     assert new["pval"].iloc[0] == pytest.approx(pval, rel=1e-12, abs=1e-300)
     assert new["stats"].iloc[0] == pytest.approx(stat, rel=1e-12)
 
     reloaded = cls(data, cache_dir=str(tmp_path))
-    monkeypatch.setattr(reloaded, "_ensure_test", fail)
+    monkeypatch.setattr(reloaded, "_compute", fail)
     assert reloaded(0, 1, [2]) == pytest.approx((pval, stat), rel=1e-12, abs=1e-300)
 
 
@@ -371,3 +372,165 @@ def test_plugin_cmi_puts_repeated_nans_in_one_category():
     stat, df = _plugin_cmi(d, 0, 1, [])
     assert stat == pytest.approx(2 / 3 * np.log(2))
     assert df == 2
+
+
+@pytest.mark.parametrize("name", ["chisq", "gsquared", "fisherz"])
+@pytest.mark.parametrize("which", ["X", "Y"])
+def test_x_or_y_in_the_conditioning_set_is_refused(name, which):
+    # As in causal-learn: an overlapping query is a caller bug, not a
+    # (cached) independence result that would drop an edge.
+    rng = np.random.default_rng(0)
+    data = rng.integers(0, 3, (100, 3)).astype(float)
+    if name == "fisherz":
+        data = data + rng.standard_normal(data.shape)
+    ci = create_ci_test(name, data)
+    with pytest.raises(AssertionError, match="X, Y cannot be in condition_set"):
+        ci(0, 1, [2, 0 if which == "X" else 1])
+
+
+@pytest.mark.parametrize("name", ["chisq", "gsquared", "fisherz"])
+def test_pickled_tests_keep_answering(name):
+    import pickle
+
+    rng = np.random.default_rng(1)
+    data = rng.integers(0, 3, (120, 4)).astype(float)
+    if name == "fisherz":
+        data = data + rng.standard_normal(data.shape)
+    fresh = create_ci_test(name, data)
+    want = fresh(0, 1, [2])
+
+    unused = pickle.loads(pickle.dumps(create_ci_test(name, data)))
+    assert unused(0, 1, [2]) == want
+    used = pickle.loads(pickle.dumps(fresh))
+    assert used(0, 3, [2]) == create_ci_test(name, data)(0, 3, [2])
+
+    # An object pickled before the code / correlation caches existed.
+    old = create_ci_test(name, data)
+    for attr in ("_coded", "_corr"):
+        old.__dict__.pop(attr, None)
+    old = pickle.loads(pickle.dumps(old))
+    assert old(0, 1, [2]) == want
+
+    # causal-ts 0.29.0 kept causal-learn's test object; loading drops it, so
+    # a re-pickled object no longer needs causal-learn (a stand-in here).
+    old = create_ci_test(name, data)
+    old.__dict__.update(_cl_test={"stand-in": 1}, _cl_data_id=123)
+    old = pickle.loads(pickle.dumps(old))
+    assert not hasattr(old, "_cl_test") and not hasattr(old, "_cl_data_id")
+    assert old(0, 1, [2]) == want
+
+
+@pytest.mark.parametrize("name", ["chisq", "gsquared", "fisherz"])
+def test_a_generator_conditioning_set_is_not_used_up(name):
+    # The X/Y check must not consume a one-shot iterable, which would turn the
+    # conditional test into the unconditional one.
+    rng = np.random.default_rng(0)
+    d = rng.integers(0, 3, (300, 3)).astype(float)
+    d[:, 1] = (d[:, 0] + d[:, 2]) % 3
+    if name == "fisherz":
+        d = d + 0.1 * rng.standard_normal(d.shape)
+    want = create_ci_test(name, d)(0, 1, [2])
+    assert create_ci_test(name, d)(0, 1, (c for c in [2])) == want
+    assert want != create_ci_test(name, d)(0, 1, [])
+
+
+def test_plugin_cmi_follows_the_tests_canonical_layout():
+    from causalts.ci_tests.causallearn_tests import _plugin_cmi
+
+    rng = np.random.default_rng(3)
+    d = rng.integers(0, 4, (200, 5)).astype(float)
+    want = create_ci_test("gsquared", d)(1, 3, [4, 0])[1]
+    assert _plugin_cmi(d, 3, 1, np.array([4, 0]))[0] == want
+    assert _plugin_cmi(d, 1, 3, [0, 4])[0] == want
+    with pytest.raises(AssertionError, match="X, Y cannot be in condition_set"):
+        _plugin_cmi(d, 1, 3, [3])
+
+
+def _cl_pvalue(data, method, X, Y, S):
+    cit = pytest.importorskip("causallearn.utils.cit")
+    return float(cit.CIT(data, method)(X, Y, S))
+
+
+@pytest.mark.parametrize("name", ["chisq", "gsquared"])
+@pytest.mark.parametrize("labels", ["negative ints", "bool", "uint64 above 2**63"])
+def test_category_types_match_causallearn_exactly(name, labels):
+    rng = np.random.default_rng(5)
+    codes = rng.integers(0, 3, (240, 4))
+    codes[:, 1] = (codes[:, 0] + rng.integers(0, 2, 240)) % 3
+    if labels == "negative ints":
+        d = codes - 7
+    elif labels == "bool":
+        d = codes % 2 == 1
+    else:
+        d = (codes.astype(np.uint64) * np.uint64(2**62)) + np.uint64(2**63 - 1)
+    method = {"chisq": "chisq", "gsquared": "gsq"}[name]
+    ours = create_ci_test(name, d)
+    for X, Y, S in [(0, 1, []), (1, 0, [3, 2]), (0, 2, [1])]:
+        assert ours(X, Y, S)[0] == _cl_pvalue(d, method, X, Y, S), (X, Y, S)
+
+
+@pytest.mark.parametrize("name", ["chisq", "gsquared"])
+def test_causallearns_high_cardinality_branch_matches_exactly(name):
+    # causal-learn counts through np.unique once prod(cardinalities) >= 1e5.
+    rng = np.random.default_rng(6)
+    d = rng.integers(0, 8, (500, 8)).astype(float)
+    d[:, 1] = (d[:, 0] + rng.integers(0, 2, 500)) % 8
+    method = {"chisq": "chisq", "gsquared": "gsq"}[name]
+    ours = create_ci_test(name, d)
+    for X, Y, S in [(0, 1, [2, 3, 4]), (1, 0, [7, 6, 5, 4, 3, 2])]:
+        assert ours(X, Y, S)[0] == _cl_pvalue(d, method, X, Y, S), (X, Y, S)
+
+
+@pytest.mark.parametrize("name", ["chisq", "gsquared"])
+def test_strata_stay_apart_where_causallearns_key_overflows(name):
+    """A deliberate divergence: with 65 binary conditioning columns
+    causal-learn's int64 stratum key wraps and merges strata; ours keeps them
+    apart and equals causal-learn on one column holding the strata."""
+    rng = np.random.default_rng(7)
+    n, k = 400, 65
+    patterns = rng.integers(0, 2, (4, k - 1))
+    patterns[0], patterns[1] = 0, 1  # so every column takes both values
+    S = np.column_stack([rng.integers(0, 2, n), patterns[rng.integers(0, 4, n)]])
+    x = rng.integers(0, 2, n)
+    y = (x + S[:, 0] + rng.integers(0, 2, n)) % 2
+    d = np.column_stack([x, y, S]).astype(float)
+    cond = list(range(2, 2 + k))
+    strata = np.unique(S, axis=0, return_inverse=True)[1].ravel()
+    collapsed = np.column_stack([x, y, strata]).astype(float)
+    method = {"chisq": "chisq", "gsquared": "gsq"}[name]
+    ours = create_ci_test(name, d)(0, 1, cond)[0]
+    assert ours == _cl_pvalue(collapsed, method, 0, 1, [2])
+    assert ours != _cl_pvalue(d, method, 0, 1, cond)  # causal-learn merges strata
+
+
+@pytest.mark.parametrize(
+    "name, old_row",
+    [
+        # What causal-ts 0.29.0 (causal-learn 0.1.4.8 backed) cached for the
+        # overflow query below; the native test keeps the strata apart.
+        ("chisq", (0.6030001873352278, 0.007567363056001565)),
+        ("gsquared", (0.6010315046205554, 0.007567363056001565)),
+    ],
+)
+def test_rows_cached_by_the_causallearn_backed_release_are_not_reused(
+    name, old_row, tmp_path
+):
+    rng = np.random.default_rng(7)  # the overflow test's data
+    n, k = 400, 65
+    patterns = rng.integers(0, 2, (4, k - 1))
+    patterns[0], patterns[1] = 0, 1
+    S = np.column_stack([rng.integers(0, 2, n), patterns[rng.integers(0, 4, n)]])
+    x = rng.integers(0, 2, n)
+    y = (x + S[:, 0] + rng.integers(0, 2, n)) % 2
+    d = np.column_stack([x, y, S]).astype(float)
+    cond = list(range(2, 2 + k))
+
+    fresh = create_ci_test(name, d)(0, 1, cond)
+    assert fresh[0] != old_row[0]
+    seeded = create_ci_test(name, d, cache_dir=str(tmp_path))
+    key = seeded._get_array_hash(0, 1, cond)
+    pd.DataFrame(
+        [[key, f"{name}-cmi", *old_row]],
+        columns=["key", "param_hash", "pval", "stats"],
+    ).to_csv(seeded.cache_file, index=False)
+    assert create_ci_test(name, d, cache_dir=str(tmp_path))(0, 1, cond) == fresh

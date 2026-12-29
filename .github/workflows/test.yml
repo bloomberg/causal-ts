@@ -17,8 +17,8 @@ jobs:
       matrix:
         # The full extras matrix runs on Ubuntu (the default `os`, left out so the
         # existing check names stay unchanged); macOS and Windows run the core tests
-        # (with GRACE's torch and Lightning); no-torch runs with neither installed,
-        # torch-only with torch but not Lightning (torch tests run, grace tests skip).
+        # (with torch, through the `grace` extra); no-torch runs without torch, and
+        # torch-only with just the `torch` extra, proving GRACE needs nothing else.
         include:
           - python-version: "3.10"
             install-target: ".[dev,dowhy,tigramite]"
@@ -81,26 +81,48 @@ jobs:
       - name: install dependencies
         run: |
           python -m pip install --upgrade pip
-          # torch and Lightning are the `grace` extra; every profile but no-torch
-          # and torch-only adds it here, so install-target (part of the check
-          # names) is unchanged.
+          # Every profile but no-torch and torch-only adds `grace` (an alias of the
+          # `torch` extra) here, so install-target (part of the check names) is
+          # unchanged.
           target="${{ matrix.install-target }}"
           if [ "${{ matrix.profile }}" != "no-torch" ] && [ "${{ matrix.profile }}" != "torch-only" ]; then
             target="${target%]},grace]"
           fi
+          # The causal-learn extra likewise joins every profile but core, which
+          # tests the install without it. The all-extras and no-dowhy profiles get
+          # it through `recommended`, so the aggregate (and, on 3.14+, its DoWhy
+          # marker) is tested as users install it.
+          case "${{ matrix.profile }}" in
+            all-extras|no-dowhy) target="${target%]},recommended]" ;;
+            core) ;;
+            *) target="${target%]},causal-learn]" ;;
+          esac
           python -m pip install -e "$target"
+          # statsmodels is no causalts dependency, only the reference the parity
+          # tests compare against; core stays without it to prove the library
+          # runs without statsmodels.
+          if [ "${{ matrix.profile }}" != "core" ]; then
+            python -m pip install "statsmodels>=0.14"
+          fi
 
       - name: check that torch is not installed
         if: ${{ matrix.profile == 'no-torch' }}
         run: >-
           python -c "import importlib.util as u, sys;
-          sys.exit(any(u.find_spec(m) for m in ('torch', 'pytorch_lightning')))"
+          sys.exit(bool(u.find_spec('torch')))"
+
+      - name: check that the core profile has no optional integrations
+        if: ${{ matrix.profile == 'core' }}
+        run: >-
+          python -c "import importlib.util as u, sys;
+          sys.exit(any(u.find_spec(m) for m in ('causallearn', 'statsmodels')))"
 
       - name: check that torch is installed without Lightning
         if: ${{ matrix.profile == 'torch-only' }}
         run: >-
           python -c "import importlib.util as u, sys;
-          sys.exit(not u.find_spec('torch') or bool(u.find_spec('pytorch_lightning')))"
+          sys.exit(not u.find_spec('torch')
+          or any(u.find_spec(m) for m in ('pytorch_lightning', 'lightning')))"
 
       - name: run tests
         if: ${{ !(matrix.python-version == '3.12' && matrix.profile == 'all-extras') }}
@@ -115,3 +137,53 @@ jobs:
             echo "## Test coverage (line + branch, causalts/)"
             python -m coverage report --format=markdown --skip-covered
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The statsmodels 0.14 series: the parity tests (native ADF/KPSS/ACF/PACF,
+  # VAR/AR, ETS, HAC against statsmodels) on the oldest statsmodels series the
+  # docs support. statsmodels is only a test reference (no causalts code
+  # imports it). The matrix above resolves the latest release; reduction-order
+  # differences between releases can move exact ties (e.g. ADF's AIC lag
+  # choice), so 0.14 is tested separately. This is the newest 0.14.x, not
+  # 0.14.0, which no longer imports with current SciPy or pandas 3.
+  statsmodels-floor:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab
+        with:
+          egress-policy: audit
+
+      - name: check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]" "statsmodels==0.14.*"
+          python -c "import statsmodels; print('statsmodels', statsmodels.__version__)"
+
+      - name: run the statsmodels parity tests
+        run: |
+          python -m pytest -n auto -v --tb=short \
+            tests/test_tsa_native_parity.py tests/test_tsa_native.py \
+            tests/test_tetrad.py tests/test_forecast.py tests/test_ets_native.py \
+            tests/test_linearity.py tests/test_imputation.py \
+            tests/test_factor_parcorr.py tests/test_effects_dowhy_export.py
+
+      - name: run the other statsmodels-marked tests
+        run: python -m pytest tests/ -n auto -v --tb=short -m statsmodels

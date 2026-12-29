@@ -14,7 +14,6 @@ import pandas as pd
 import pytest
 
 torch = pytest.importorskip("torch")
-pytest.importorskip("pytorch_lightning")
 
 from causalts.grace.gated_discovery import (
     GatedCausalDiscovery,

@@ -79,6 +79,7 @@ def test_linear_lag0_links_with_laplace_noise_are_not_flagged(seed):
     assert res["global_pvalue"] > 0.01 and not res["is_nonlinear"]
 
 
+@pytest.mark.statsmodels
 def test_reset_pvalue_matches_statsmodels():
     import statsmodels.api as sm
     from statsmodels.stats.diagnostic import linear_reset

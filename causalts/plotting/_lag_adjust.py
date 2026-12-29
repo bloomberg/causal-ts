@@ -41,27 +41,8 @@ the true conditional means removed.
 
 import numpy as np
 
-from ..ci_tests._residual_score import _loo_ridge, blocked_folds
-
-
-class _LazyDcor:
-    """Import ``dcor`` on first use.
-
-    ``import dcor`` compiles or loads numba functions, so importing it with
-    ``causalts.plotting`` slowed the import and crashed parallel Sphinx builds,
-    whose workers raced on numba's cache.
-    """
-
-    def __getattr__(self, name):
-        if name.startswith("__"):
-            # Introspection (inspect.unwrap, doctest, autodoc) must not load numba.
-            raise AttributeError(name)
-        import dcor as _dcor
-
-        return getattr(_dcor, name)
-
-
-dcor = _LazyDcor()
+from ..ci_tests._folds_ridge import _loo_ridge, blocked_folds
+from ..utils import _dcor as dcor
 
 #: Significance level of the parent-selection test.
 PARENT_ALPHA = 0.01
@@ -192,11 +173,20 @@ def _block_pvalue(x, y, n_permutations, rng):
     b = int(np.ceil(np.sqrt(n)))
     starts = np.arange(0, n, b)
     observed = dcor.distance_correlation(x, y)
+    if np.isnan(observed):
+        return float("nan")
     count = 0
     for _ in range(n_permutations):
         yp = np.concatenate([y[s : s + b] for s in rng.permutation(starts)])
-        count += dcor.distance_correlation(x, yp) >= observed
+        count += _reaches(dcor.distance_correlation(x, yp), observed)
     return (1 + count) / (n_permutations + 1)
+
+
+def _reaches(stat, observed):
+    """Whether a permuted statistic counts against the observed one: at least
+    :func:`_dcor.tie_floor` (a tie in exact arithmetic counts however it
+    rounds), or ``nan`` (unresolved; counts, conservatively)."""
+    return not stat < dcor.tie_floor(observed)
 
 
 #: Above this many float64 entries (candidates x n x n) the max test falls
@@ -205,9 +195,39 @@ _MAX_STACK_ENTRIES = 1e7
 
 
 def _centered_distances(v):
-    """Double-centred distance matrix of a 1-D sample (as in distance covariance)."""
+    """Double-centred distance matrix of a 1-D sample (as in distance
+    covariance) of ``_dcor._pow2_scale(v)`` (exact; the scores are scale
+    free), and the bound on the relative error it puts on a dcor (see
+    :func:`_certified`)."""
+    v = dcor._pow2_scale(np.asarray(v, dtype=float))
     D = np.abs(v[:, None] - v[None, :])
-    return D - D.mean(0) - D.mean(1)[:, None] + D.mean()
+    return _certified(D - D.mean(0) - D.mean(1)[:, None] + D.mean(), v, False)
+
+
+def _certified(M, v, unbiased):
+    """``(M, rel)``: the float64-centred distance matrix ``M`` of ``v``, or its
+    double-double recomputation (:func:`_dcor.centred_distance_matrix`) when
+    float64 centring cannot certify ``_dcor``'s tolerance, which happens only
+    for samples dominated by a few extreme points. ``rel`` bounds the relative
+    error the matrix puts on a score. So the stacked route scores as
+    accurately as the per-candidate ``_dcor`` calls, and both routes reach the
+    same decisions. Well-conditioned samples keep ``M`` unchanged. ``v`` is
+    already scaled by a power of two (max |v| in [0.5, 1)), so subnormal and
+    near-overflow samples stay finite and their squares representable."""
+    n = len(v)
+    span = float(np.ptp(v))
+    if span == 0:
+        return M, 0.0
+    tol = dcor._tolerance(n)
+    per_entry = (2 * np.log2(n) + 4) * np.finfo(np.float64).eps
+    rel = dcor._centring_rel_error(n, span, np.einsum("ij,ij->", M, M), per_entry)
+    if rel <= tol / 2:
+        return M, rel
+    M = dcor.centred_distance_matrix(v, unbiased)  # v is scaled already
+    var = np.einsum("ij,ij->", M, M)
+    if var == 0:  # exactly zero (see _dcor._u_degenerate): scores 0, as there
+        return M, 0.0
+    return M, dcor._centring_rel_error(n, span, var, dcor._dd_per_entry(n))
 
 
 def _block_max_rejects(best, cands, y, n_permutations, rng, alpha):
@@ -235,44 +255,67 @@ def _block_max_rejects(best, cands, y, n_permutations, rng, alpha):
     count = 0
     if len(cands) * n * n > _MAX_STACK_ENTRIES:
         observed = dcor.distance_correlation(best, y)
+        if np.isnan(observed):
+            return False
         for _ in range(n_permutations):
             yp = np.concatenate([y[s : s + b] for s in rng.permutation(starts)])
-            if any(dcor.distance_correlation(c, yp) >= observed for c in cands):
+            if any(_reaches(dcor.distance_correlation(c, yp), observed) for c in cands):
                 count += 1
                 if settled(count):
                     return False
         return True
-    A = np.stack([_centered_distances(c).ravel() for c in cands])
+    A, rel_x = _stack(_centered_distances, cands)
     var_x = np.einsum("ij,ij->i", A, A)
-    B = _centered_distances(y)
+    B, rel_y = _centered_distances(y)
     var_y = np.einsum("ij,ij->", B, B)
     if var_y <= 0:
         return False
+    if rel_x + rel_y > dcor._tolerance(n):
+        return False  # unresolved, as a nan score on the other route
     scale = np.sqrt(np.where(var_x > 0, var_x, np.inf) * var_y)
-    Ab = _centered_distances(best).ravel()
+    Ab = _centered_distances(best)[0].ravel()
     var_b = Ab @ Ab
     if var_b <= 0:
         return False
     observed = (Ab @ B.ravel()) / np.sqrt(var_b * var_y)
+    del Ab
     idx = np.arange(n)
     for _ in range(n_permutations):
         perm = np.concatenate([idx[s : s + b] for s in rng.permutation(starts)])
         r2 = (A @ B[np.ix_(perm, perm)].ravel()) / scale
-        if r2.max() >= observed * (1 - 1e-12):
+        if _reaches(r2.max(), observed):
             count += 1
             if settled(count):
                 return False
     return True
 
 
+def _stack(centre, samples):
+    """``(A, rel)``: the centred matrices of ``samples`` as the rows of one
+    preallocated array (only one full matrix besides it is alive at a time),
+    and the largest of their error bounds."""
+    n = len(samples[0])
+    A = np.empty((len(samples), n * n))
+    rel = 0.0
+    for k, v in enumerate(samples):
+        M, r = centre(v)
+        A[k] = M.ravel()
+        del M  # before the next sample's temporaries
+        rel = max(rel, r)
+    return A, rel
+
+
 def _u_centered(v):
-    """U-centred distance matrix of a 1-D sample (as in unbiased dcor)."""
+    """U-centred distance matrix of a 1-D sample (as in unbiased dcor) of
+    ``_dcor._pow2_scale(v)`` (exact; the scores are scale free), and the
+    bound on the relative error it puts on a score (see :func:`_certified`)."""
+    v = dcor._pow2_scale(np.asarray(v, dtype=float))
     n = len(v)
     D = np.abs(v[:, None] - v[None, :])
     r = D.sum(1)
     U = D - r[:, None] / (n - 2) - r[None, :] / (n - 2) + r.sum() / ((n - 1) * (n - 2))
     np.fill_diagonal(U, 0.0)
-    return U
+    return _certified(U, v, True)
 
 
 def _pair_pvalue(X, y, n_permutations, rng, alpha=None):
@@ -294,24 +337,28 @@ def _pair_pvalue(X, y, n_permutations, rng, alpha=None):
     b = int(np.ceil(np.sqrt(n)))
     starts = np.arange(0, n, b)
 
-    def peak(yv):
-        return max(dcor.u_distance_correlation_sqr(X[:, c], yv) for c in range(m))
+    def peak(yv):  # nan if any candidate's score is unresolved
+        return np.max([dcor.u_distance_correlation_sqr(X[:, c], yv) for c in range(m)])
 
     if m * n * n > _MAX_STACK_ENTRIES:
         observed = peak(y)
+        if np.isnan(observed):
+            return float("nan")
         count = 0
         for _ in range(n_permutations):
             yp = np.concatenate([y[s : s + b] for s in rng.permutation(starts)])
-            count += peak(yp) >= observed - 1e-12 * abs(observed)
+            count += _reaches(peak(yp), observed)
             if _settled(count, n_permutations, alpha):
                 break
         return (1 + count) / (n_permutations + 1)
-    A = np.stack([_u_centered(X[:, c]).ravel() for c in range(m)])
+    A, rel_x = _stack(_u_centered, [X[:, c] for c in range(m)])
     var_x = np.einsum("ij,ij->i", A, A)
-    U = _u_centered(y)
+    U, rel_y = _u_centered(y)
     var_y = np.einsum("ij,ij->", U, U)
     if var_y <= 0:
         return 1.0
+    if rel_x + rel_y > dcor._tolerance(n):
+        return float("nan")  # unresolved, as on the per-candidate route
     scale = np.sqrt(np.where(var_x > 0, var_x, np.inf) * var_y)
     observed = ((A @ U.ravel()) / scale).max()
     idx = np.arange(n)
@@ -319,10 +366,25 @@ def _pair_pvalue(X, y, n_permutations, rng, alpha=None):
     for _ in range(n_permutations):
         perm = np.concatenate([idx[s : s + b] for s in rng.permutation(starts)])
         r2 = (A @ U[np.ix_(perm, perm)].ravel()) / scale
-        count += r2.max() >= observed - 1e-12 * abs(observed)
+        count += _reaches(r2.max(), observed)
         if _settled(count, n_permutations, alpha):
             break
     return (1 + count) / (n_permutations + 1)
+
+
+def _rank_key(x, y):
+    """Score for picking the best candidate: an unresolved (``nan``) score
+    never wins (``max`` with a ``nan`` key depends on the order)."""
+    s = dcor.u_distance_correlation_sqr(x, y)
+    return -np.inf if np.isnan(s) else s
+
+
+def _peak(sc):
+    """Index of the highest score, ignoring unresolved (``nan``) ones; None
+    when every score is unresolved (no lag is the peak)."""
+    if not np.isfinite(sc).any():
+        return None
+    return int(np.argmax(np.nan_to_num(sc, nan=-np.inf)))
 
 
 def _settled(count, n_permutations, alpha):
@@ -336,10 +398,12 @@ def _lag_pvalue(x, y, n_permutations, rng, alpha=None):
     b = int(np.ceil(np.sqrt(n)))
     starts = np.arange(0, n, b)
     observed = dcor.distance_correlation(x, y)
+    if np.isnan(observed):
+        return float("nan")
     count = 0
     for _ in range(n_permutations):
         yp = np.concatenate([y[s : s + b] for s in rng.permutation(starts)])
-        count += dcor.distance_correlation(x, yp) >= observed
+        count += _reaches(dcor.distance_correlation(x, yp), observed)
         if _settled(count, n_permutations, alpha):
             break
     return (1 + count) / (n_permutations + 1)
@@ -355,7 +419,9 @@ def _pair_marker_pvalues(sc, lag_p, pair_p):
     source the star can land on a neighbour of the true lag. These are not
     lag-level p-values (no FDR on them)."""
     pv = np.maximum(pair_p, lag_p)
-    pv[int(np.argmax(sc))] = pair_p
+    peak = _peak(sc)
+    if peak is not None:
+        pv[peak] = pair_p
     return pv
 
 
@@ -415,9 +481,7 @@ def parent_adjusted_scores(
             if not remaining:
                 break
             r = _residual(target, [col(*p) for p in sel], gap)
-            best = max(
-                remaining, key=lambda c: dcor.u_distance_correlation_sqr(col(*c), r)
-            )
+            best = max(remaining, key=lambda c: _rank_key(col(*c), r))
             if not _block_max_rejects(
                 col(*best),
                 [col(*c) for c in remaining],
@@ -530,7 +594,8 @@ def _score_pair(
     pair_p = _pair_pvalue(
         R[:, :-1], R[:, -1], n_permutations, np.random.default_rng(streams[0]), alpha
     )
-    peak = 1 + int(np.argmax(sc))
+    peak = _peak(sc)
+    peak = None if peak is None else 1 + peak
     if alpha is None:
         need = list(lags)
     elif pair_p < alpha:

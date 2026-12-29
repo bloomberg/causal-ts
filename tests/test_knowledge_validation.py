@@ -232,8 +232,7 @@ class _CG:
 
 
 def _pinned(records):
-    from causallearn.graph.GraphNode import GraphNode
-
+    from causalts._graph.GraphNode import GraphNode
     from causalts.cdnots.lag_groups import AnyLagGroups
 
     ag = AnyLagGroups({(0, 1): (1, 2)}, 3, ["X0", "X1", "X2"], [0, 1, 2])

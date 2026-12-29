@@ -241,8 +241,7 @@ def test_refused_anchor_is_not_re_decided_at_a_deeper_slice():
     """Raw knowledge forbidding B -> A in every slice: the refused lag-0 anchor
     decides the whole shift class, so lag 1 is removed with it, not oriented
     on its own."""
-    from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
-
+    from causalts._graph.BackgroundKnowledge import BackgroundKnowledge
     from causalts.cdnots.skeleton_discovery import c_lag_cnst, initialize_graph
 
     cg = initialize_graph(np.zeros((10, 6)), None)
@@ -268,8 +267,7 @@ def test_refused_anchor_is_not_re_decided_at_a_deeper_slice():
 def test_raw_knowledge_on_a_deeper_slice_orients_the_lag0_copy():
     """Raw knowledge naming only A(t-1) -> B(t-1) orients the whole shift class,
     including the lag-0 pair cg_tig reports."""
-    from causallearn.utils.PCUtils.BackgroundKnowledge import BackgroundKnowledge
-
+    from causalts._graph.BackgroundKnowledge import BackgroundKnowledge
     from causalts.cdnots.skeleton_discovery import c_lag_cnst, initialize_graph
 
     cg = initialize_graph(np.zeros((10, 6)), None)

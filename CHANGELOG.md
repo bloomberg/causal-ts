@@ -9,6 +9,83 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Upgrading from 0.29
+
+* **Fewer core dependencies.** causal-learn, statsmodels, dcor and PyTorch
+  Lightning are no longer installed by `pip install causalts`; results are
+  unchanged. CDNOTS, CDNOTS+, GRACE and REAP run on a copy of causal-learn's graph
+  classes (MIT, see NOTICE); the `fisherz`, `chisq` and `gsquared` CI tests,
+  the ADF / KPSS checks, the PACF lag suggestion, LUCID's HAC-OLS and Ljung-Box
+  filters, VAR-EM imputation, tetrad prewhitening and distance correlation use
+  causalts' own NumPy code, with the same p-values and scores. joblib, used but
+  not declared before, is now listed.
+* **New extras.** `causalts[recommended]` installs causal-learn, tigramite,
+  pyarrow, pydot and, on Python 3.13 or older, DoWhy (PyTorch is left out: install
+  the build for your hardware, then `causalts[torch]`). `causalts[causal-learn]`
+  is needed by the causal-learn bridge, `to_causallearn`, `varlingam_discovery`,
+  `granger_discovery` and `ges_discovery(engine="causal-learn")`, which say so
+  when it is missing. `causalts[graphviz]` (pydot) is needed by the Graphviz plot
+  layouts (`layout="neato"`, `"dot"`, and the neato candidate of `"auto"`), which
+  used to get pydot through causal-learn and otherwise fall back to the
+  non-Graphviz layouts. `causalts[grace]` is now the same as `causalts[torch]`.
+* `background_knowledge=` still takes causal-learn's `BackgroundKnowledge`, but
+  knowledge that names a node outside the CDNOTS window now raises (CDNOTS numbers
+  nodes from `X0`, causal-learn's own graphs from `X1`). `CdnotsResult.graph` and
+  `make_background_knowledge()` now hold the copied classes: their endpoints
+  compare equal to causal-learn's when ours is on the left, and graph methods
+  accept causal-learn nodes by name; for anything else (`isinstance`, `is`,
+  causal-learn's `pc` / `fci`) convert with `graph.G.to_causallearn()`.
+  `subgraph(nodes)` keeps every edge whatever the order of `nodes`
+  (causal-learn's swapped edges when they were not in the graph's order) and
+  raises `KeyError` for a node not in the graph. Results
+  pickled with 0.29 or earlier need causal-learn installed to load; knowledge
+  pickled by 0.29 keeps its rules. The causal-learn integrations need
+  causal-learn 0.1.4.8 or newer and say so when an older one is installed.
+* GRACE trains with a plain PyTorch loop instead of PyTorch Lightning, with
+  bit-identical gates, losses and graphs. `GatedCausalDiscovery` is now a
+  `torch.nn.Module`: the Lightning interfaces it inherited
+  (`load_from_checkpoint`, `save_hyperparameters`, `.log`, training with a
+  Lightning `Trainer`) are gone, `causalts.grace.gated_discovery` no longer
+  re-exports `Trainer`, `EarlyStopping` and `LightningModule`, and its
+  `state_dict()` also holds the skeleton, pinned-edge and own-lag masks
+  (`runtime_state()` / `load_runtime_state()`); a state dict saved before
+  loads into a model built with the same constructor arguments (loading one
+  warns). To move an old model (a pickle needs the old causalts and Lightning
+  to load), in the old environment save `model.state_dict()`,
+  `dict(model.hparams)`, `mlpp`, the `max_lags_per_pair` the old `hparams` left
+  out (`model._max_lags_scalar`, or `model._max_lags_tensor.cpu().numpy()`
+  when that is None), and the masks
+  `{"skeleton_mask": model._skeleton_mask, "pinned_mask": model._pinned_mask,
+  "ar_keep": model._ar_keep}`; here, rebuild with
+  `GatedCausalDiscovery(**hparams, max_lags_per_pair=mlpp)`,
+  `load_state_dict`, then `load_runtime_state(masks)`. Without `mlpp` a scalar
+  silently falls back to 1, which changes the lag-group penalty of further
+  training; without the masks, masked gates can reopen, pinned edges are no
+  longer forced and forbidden own lags feed the AR head. GRACE checks `device`
+  and `model_seed` (0 to `2**32 - 1`) before the skeleton step.
+* `CausalForecaster`'s univariate fallback fits its ETS candidates with an
+  in-house additive Holt-Winters; forecasts can differ slightly from the
+  statsmodels fits used before.
+* The deprecated `SYPI` class (`causalts.cedar.legacy`) is removed. Use
+  `run_cedar()` / `Cedar`, or pin `causalts<=0.29.0` to reproduce old SYPI runs.
+
+### Changed
+
+* `chisq` and `gsquared` are 2.5-3x faster per test (one count table gives both
+  the statistic and the p-value).
+* Distance correlation comes from an O(T log T) numba kernel, faster than `dcor`
+  and more accurate on series far from zero or dominated by a few extreme points.
+* Cedar, `inspect_df`, `causalts.plotting` and `causalts.confounders` no longer
+  import causal-learn, scikit-learn, statsmodels or tqdm, so they import faster.
+  CDNOTS runs without tqdm installed (no progress bar).
+
+### Fixed
+
+* Cedar's `circular_shift` / `permutation` lag p-values: a shuffle that leaves
+  a lag fewer than 10 complete rows (or, for `lag_method="lasso"`, a failed
+  fit) now counts against the observed score instead of scoring 0. On sparse
+  missing data such shuffles had made p as small as 1/(n_permutations+1).
+
 ## [0.29.0]
 
 ### Upgrading from 0.28

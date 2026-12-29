@@ -39,7 +39,9 @@ def tigramite_available() -> bool:
 def _require_tigramite(feature: str = "tigramite discovery"):
     if not tigramite_available():
         raise ImportError(
-            f"{feature} requires tigramite. Install with: pip install tigramite"
+            f"{feature} requires tigramite. Install with: pip install "
+            '"causalts[tigramite]" (or "causalts[recommended]" for the common '
+            "integrations)"
         )
 
 
@@ -616,7 +618,7 @@ def _impute_setup(
                 f"{sorted(_VAR_EM_KWARGS)}, got unknown {sorted(unknown)}"
             )
     if impute == "mi":
-        from .cdnots.phase3_utils import _mi_imputer_kwargs, _mi_settings
+        from .cdnots._prep import _mi_imputer_kwargs, _mi_settings
 
         mi_kw = _mi_settings(impute_kwargs, tau_max)
         # Before the no-NaN skip, as in CDNOTS and Cedar: an unsupported test
@@ -782,7 +784,7 @@ def _check_fdr_with_abstention(tig_df, cit, fdr_method, method):
 
 def _tig_impute_info(cit, impute):
     """``(impute_info, untested_queries)`` for run_pcmci / run_pcmciplus."""
-    from .cdnots.phase3_utils import _impute_info
+    from .cdnots._prep import _impute_info
 
     abstained = isinstance(cit, CITestAdapter) and cit._abstain
     counts = None

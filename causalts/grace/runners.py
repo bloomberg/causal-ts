@@ -388,13 +388,13 @@ def run_grace(
     _reject_foreign_kwargs(model_kwargs, "run_grace")
     n_c = 0
     if include_C and include_C_in_model and candidate_graph is not None:
-        from ..cdnots.phase3_utils import make_c_array
+        from ..cdnots._prep import make_c_array
 
         n_c = np.asarray(make_c_array(max_lag + 2, c_preset)).reshape(max_lag + 2, -1)
         n_c = n_c.shape[1]
     c_labels = None
     if n_c:
-        from ..cdnots.phase3_utils import _C_PRESET_LABELS
+        from ..cdnots._prep import _C_PRESET_LABELS
 
         c_labels = _C_PRESET_LABELS.get(c_preset)
     candidate_graph = _check_candidate_graph(

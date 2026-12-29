@@ -11,7 +11,7 @@ causal-ts [OPTIONS] COMMAND [ARGS]...
 | Flag | Default | Description |
 |------|---------|-------------|
 | `-o, --output-dir PATH` | `./causal_ts_output` | Base directory; each command writes a new timestamped folder in it (`generate_<timestamp>/`, `discover_<algorithm>_<timestamp>/`, …) |
-| `-s, --seed INT` | random (`generate`: 42) | Global random seed |
+| `-s, --seed INT` | random (`generate`: 42) | Global random seed, 0 to `2**32 - 1` |
 | `-d, --device TEXT` | auto | Compute device (`cpu`, `cuda`, `cuda:0`, `mps`) |
 | `-v, --verbose` | off | Verbose logging; repeating it (`-vv`) adds nothing more |
 | `-q, --quiet` | off | Suppress non-error output |
@@ -125,7 +125,7 @@ assumed (`assume_ar1=True`).
 
 ### GRACE- and REAP-specific
 
-`--algorithm reap` is REAP, the regression-based refinement; it is the same as `--algorithm grace --refine shrink`. The neural gates (`grace`, `grace-ss`) need `pip install "causalts[grace]"`; REAP needs no extra. Algorithms registered by third-party packages through the `causalts.algorithms` entry point also appear as `--algorithm` choices.
+`--algorithm reap` is REAP, the regression-based refinement; it is the same as `--algorithm grace --refine shrink`. The neural gates (`grace`, `grace-ss`) need `pip install "causalts[torch]"`; REAP needs no extra. Algorithms registered by third-party packages through the `causalts.algorithms` entry point also appear as `--algorithm` choices.
 
 | Flag | Default | Description |
 |------|---------|-------------|

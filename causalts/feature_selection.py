@@ -52,6 +52,7 @@ import pandas as pd
 from scipy import stats as _scipy_stats
 
 from ._warnings import external_stacklevel
+from .utils import _dcor as dcor
 
 # Roles a selected feature can play relative to the target.
 ROLE_PARENT = "parent"
@@ -400,9 +401,9 @@ def _self_dcor_scores(series, max_lag: int) -> dict[int, float]:
     *deterministic* strength in roughly ``[0, 1]`` that (a) captures nonlinear
     autoregression (unlike PACF / partial correlation) and (b) reflects the
     unique contribution of lag ``k`` beyond the shorter lags. Consistent with
-    CEDAR's own lag-importance metric (``dcor.u_distance_correlation_sqr``).
+    CEDAR's own lag-importance metric (unbiased squared distance correlation).
 
-    Returns {} if the series is too short or dcor is unavailable.
+    Returns {} if the series is too short.
 
     Missing values are dropped first and the lags are taken on the compacted
     series, so with gaps inside the series some pairs are not ``k`` time steps
@@ -416,10 +417,6 @@ def _self_dcor_scores(series, max_lag: int) -> dict[int, float]:
     x = x[~np.isnan(x)]
     T = x.size
     if T <= 2 * max_lag + 2:
-        return {}
-    try:
-        import dcor
-    except Exception:
         return {}
     if has_interior_gap:
         # Only once the scores are really computed.
@@ -936,8 +933,6 @@ def _score_cross_edges(df, target, feats, ci_test=None):
             xr = _resid(xm, Zm) if Zm is not None else xm
             yr = _resid(ym, Zm) if Zm is not None else ym
             try:
-                import dcor
-
                 s = float(dcor.u_distance_correlation_sqr(xr, yr))
                 score = max(0.0, s) if np.isfinite(s) else None
             except Exception:
