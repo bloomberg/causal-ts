@@ -9,6 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+* `varlingam` (`run_baseline`, `discover_df`, the CLI, `varlingam_discovery`) no longer
+  depends on the series' means: columns are centred before the fit. causal-learn fits
+  its VAR without a constant, so data with a nonzero mean gave wrong coefficients and
+  spurious edges.
+
 ## [0.29.0]
 
 ### Upgrading from 0.28
