@@ -52,10 +52,10 @@ def aggregate_weighted(
     score = np.zeros((d, d, max_lags), dtype=np.float64)
 
     for r, g in padded.items():
-        w = weights.get(r, 1.0) / total_weight
-        score += w * (g > 0).astype(np.float64)
+        score += weights.get(r, 1.0) * (g > 0).astype(np.float64)
 
-    return (score >= threshold).astype(np.int8)
+    # Divide once: adding up rounded shares can fall just short of the threshold.
+    return (score / total_weight >= threshold).astype(np.int8)
 
 
 def aggregate(
