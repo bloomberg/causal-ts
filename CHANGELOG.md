@@ -9,6 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+* `KSRegimeDetector` and `LeveneRegimeDetector` place a strong shift in a long series
+  at the split with the strongest evidence. When the p-value underflowed to 0 at
+  several candidate splits, the first of them was taken, which could be hundreds of
+  rows too early.
+
 ## [0.29.0]
 
 ### Upgrading from 0.28

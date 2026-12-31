@@ -109,6 +109,7 @@ def _binary_segmentation(
     min_segment: int,
     step: int,
     max_changepoints: int,
+    strength_fn=None,
 ) -> list[int]:
     """Recursive binary segmentation with an arbitrary two-sample test.
 
@@ -120,6 +121,9 @@ def _binary_segmentation(
     min_segment : minimum samples on each side of a candidate split
     step : stride between candidate split points
     max_changepoints : hard cap on number of breakpoints returned
+    strength_fn : callable(left, right) -> float, optional
+        Evidence for a split, comparable between splits of one segment. Ranks
+        the splits whose p-value underflows to 0; without it the first wins.
     """
     breakpoints: list[int] = []
 
@@ -131,6 +135,7 @@ def _binary_segmentation(
 
         best_p = 1.0
         best_pos = -1
+        best_strength = None
         for pos in range(lo + min_segment, hi - min_segment + 1, step):
             left = signal[lo:pos]
             right = signal[pos:hi]
@@ -138,7 +143,11 @@ def _binary_segmentation(
                 p = test_fn(left, right)
             except Exception:
                 continue
-            if p < best_p:
+            if p == 0 and strength_fn is not None:
+                strength = strength_fn(left, right)
+                if best_strength is None or strength > best_strength:
+                    best_p, best_pos, best_strength = p, pos, strength
+            elif p < best_p:
                 best_p = p
                 best_pos = pos
 
@@ -244,14 +253,21 @@ class LeveneRegimeDetector:
         self.volatility_window = volatility_window
         self.columns = columns
 
-    def _test_fn(self, left: np.ndarray, right: np.ndarray) -> float:
+    def _test(self, left: np.ndarray, right: np.ndarray) -> tuple[float, float]:
         if self.method == "levene":
-            _, p = levene(left, right, center="median")
+            stat, p = levene(left, right, center="median")
         elif self.method == "bartlett":
-            _, p = bartlett(left, right)
+            stat, p = bartlett(left, right)
         else:
             raise ValueError(f"Unknown method: {self.method!r}")
-        return float(p)
+        return float(stat), float(p)
+
+    def _test_fn(self, left: np.ndarray, right: np.ndarray) -> float:
+        return self._test(left, right)[1]
+
+    def _strength_fn(self, left: np.ndarray, right: np.ndarray) -> float:
+        # The null distribution is the same for every split of a segment.
+        return self._test(left, right)[0]
 
     def _get_signal(self, df: pd.DataFrame) -> np.ndarray:
         return _extract_univariate_signal(
@@ -270,6 +286,7 @@ class LeveneRegimeDetector:
             self.min_segment,
             self.step,
             self.max_changepoints,
+            self._strength_fn,
         )
 
     def assign(self, df: pd.DataFrame) -> np.ndarray:
@@ -344,6 +361,12 @@ class KSRegimeDetector:
         _, p = ks_2samp(left, right)
         return float(p)
 
+    @staticmethod
+    def _strength_fn(left: np.ndarray, right: np.ndarray) -> float:
+        # The asymptotic p-value depends on D * sqrt(n * m / (n + m)) only.
+        n, m = len(left), len(right)
+        return float(ks_2samp(left, right).statistic * np.sqrt(n * m / (n + m)))
+
     def _get_signal(self, df: pd.DataFrame) -> np.ndarray:
         return _extract_univariate_signal(
             df, self.columns, self.signal, self.volatility_window
@@ -357,6 +380,7 @@ class KSRegimeDetector:
             self.min_segment,
             self.step,
             self.max_changepoints,
+            self._strength_fn,
         )
 
     def assign(self, df: pd.DataFrame) -> np.ndarray:
