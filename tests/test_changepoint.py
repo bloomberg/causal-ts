@@ -135,6 +135,25 @@ def test_binary_segmentation_finds_planted_mean_shifts():
     assert _binary_segmentation(sig, t_test_p, 0.01, 151, 5, 10) == []
 
 
+@pytest.mark.parametrize(
+    "detector, df",
+    [
+        (KSRegimeDetector, _mean_shift(shift=6.0, n=3000, cp=1500)),
+        (LeveneRegimeDetector, _var_shift(scale=20.0, n=3000, cp=1500)),
+        (
+            lambda **kw: LeveneRegimeDetector(method="bartlett", **kw),
+            _var_shift(scale=20.0, n=3000, cp=1500),
+        ),
+    ],
+    ids=["ks", "levene", "bartlett"],
+)
+def test_strong_shift_is_placed_where_the_test_is_strongest(detector, df):
+    # The p-value underflows to 0.0 at many candidate splits around a strong
+    # shift; the first of them must not be taken for the changepoint.
+    det = detector(step=30, max_changepoints=1)
+    assert det._find_breakpoints(det._get_signal(df)) == [1500]
+
+
 def test_binary_segmentation_skips_failing_test_fn():
     def boom(left, right):
         raise RuntimeError("test failed")
