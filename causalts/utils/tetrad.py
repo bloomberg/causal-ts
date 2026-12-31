@@ -74,8 +74,11 @@ def wishart_tetrad_test(
             V[a, b] = (1.0 / n) * (S[p, r] * S[q, s] + S[p, s] * S[q, r])
 
     var_t = grad @ V @ grad
-    se_t = np.sqrt(max(var_t, 1e-15))
-    z = t / se_t
+    # The floor guards against rounding, relative to the variables' variances:
+    # a fixed one would dominate for data in small units (e.g. daily returns).
+    scale = S[i, i] * S[j, j] * S[k, k] * S[l, l]
+    se_t = np.sqrt(max(var_t, 1e-15 * scale))
+    z = t / se_t if se_t > 0 else 0.0  # a constant column: nothing to test
     pvalue = 2 * stats.norm.sf(abs(z))
     return float(t), float(z), float(pvalue)
 

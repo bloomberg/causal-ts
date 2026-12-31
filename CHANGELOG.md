@@ -9,6 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+* `wishart_tetrad_test`, `detect_confounded_clusters` and `check_tetrads` no longer
+  depend on the units of the data. A fixed floor on the variance of the tetrad made
+  every quartet "vanish" (p-value near 1) for data in small units, such as daily
+  returns.
+
 ## [0.29.0]
 
 ### Upgrading from 0.28

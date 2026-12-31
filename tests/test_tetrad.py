@@ -75,6 +75,26 @@ def test_wishart_tetrad_sign_flips_with_index_order():
     assert p2 == pytest.approx(p1)
 
 
+@pytest.mark.parametrize("scale", [1e-2, 1e-4, 1e3])
+def test_wishart_tetrad_does_not_depend_on_units(scale):
+    # Daily returns have a standard deviation near 0.01, so their tetrads are
+    # about 1e-8 of those of unit-variance data; z and p must not change.
+    X = _two_factor(1000, seed=1)
+    _, z, p = wishart_tetrad_test(np.cov(X.T), 1000, 0, 1, 2, 3)
+    assert p < 1e-10
+    units = scale * np.array([1.0, 2.0, 0.5, 1.0])
+    _, z_s, p_s = wishart_tetrad_test(np.cov((X * units).T), 1000, 0, 1, 2, 3)
+    assert z_s == pytest.approx(z)
+    assert p_s == pytest.approx(p)
+    assert detect_confounded_clusters(X * units)["n_vanishing"] == 0
+
+
+def test_wishart_tetrad_constant_column():
+    X = _two_factor(200, seed=1)
+    X[:, 0] = 3.0
+    assert wishart_tetrad_test(np.cov(X.T), 200, 0, 1, 2, 3) == (0.0, 0.0, 1.0)
+
+
 # --------------------------------------------------------------------------
 # detect_confounded_clusters / check_tetrads
 # --------------------------------------------------------------------------
