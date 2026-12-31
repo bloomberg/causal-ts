@@ -9,6 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+* `aggregate_weighted` no longer drops an edge whose weighted share equals the
+  threshold because of rounding, e.g. an edge found in all of six regimes with
+  `threshold=1.0`.
+
 ## [0.29.0]
 
 ### Upgrading from 0.28
