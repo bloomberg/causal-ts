@@ -629,3 +629,31 @@ def test_varlingam_warns_when_bic_fits_fewer_lags():
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         varlingam_discovery(X, max_lag=1)
+
+
+def test_varlingam_does_not_depend_on_the_series_means():
+    """A constant offset leaves the graph and the coefficients unchanged, and
+    the lagged ones match a VAR fitted with a constant."""
+    from statsmodels.tsa.api import VAR
+
+    rng = np.random.default_rng(0)
+    e = rng.uniform(-1.7, 1.7, size=(800, 3))
+    X = np.zeros_like(e)
+    for t in range(1, len(X)):
+        X[t] = 0.4 * X[t - 1] + e[t]
+        X[t, 1] += 0.5 * X[t - 1, 0]
+        X[t, 2] += 0.6 * X[t, 0]
+    df = pd.DataFrame(X, columns=list("abc"))
+    offset = np.array([20.0, -3.0, 1000.0])
+
+    base = run_baseline("varlingam", df, 1)
+    shifted = run_baseline("varlingam", df + offset, 1)
+    np.testing.assert_array_equal(shifted.cg_tig, base.cg_tig)
+    np.testing.assert_allclose(shifted.coefficients, base.coefficients, atol=1e-6)
+
+    # Lagged effects are (I - B0) A, with A from the VAR with a constant.
+    B0 = shifted.coefficients[:, :, 0].T
+    A = VAR((df + offset).to_numpy()).fit(1, trend="c").coefs[0]
+    np.testing.assert_allclose(
+        shifted.coefficients[:, :, 1].T, (np.eye(3) - B0) @ A, atol=0.01
+    )

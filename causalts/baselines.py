@@ -20,7 +20,8 @@ def varlingam_discovery(df, max_lag=1, threshold=0.05):
     """Run VARLiNGAM (Vector Autoregressive LiNGAM) discovery.
 
     Assumes linear, non-Gaussian noise. Returns instantaneous and lagged
-    causal effects via ICA decomposition.
+    causal effects via ICA decomposition. Each column is centred first, so the
+    result does not depend on the series' means.
 
     Parameters
     ----------
@@ -46,6 +47,9 @@ def varlingam_discovery(df, max_lag=1, threshold=0.05):
 
     data = df.values if isinstance(df, pd.DataFrame) else np.asarray(df)
     d = data.shape[1]
+    # causal-learn fits the VAR without a constant (trend="n"), so a nonzero
+    # mean would be absorbed by the lag coefficients and residuals.
+    data = data - data.mean(axis=0)
 
     model = VARLiNGAM(lags=max_lag)
     model.fit(data)
